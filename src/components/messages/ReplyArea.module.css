@@ -314,3 +314,30 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* 客户端工具调用行（AI 操作小程序） */
+.toolRow {
+  gap: 0;
+  height: 30px;
+  font: var(--dsw-font-markdown-small);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.toolName {
+  margin-right: 8px;
+  overflow: hidden;
+  font-family: var(--ds-font-family-code);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.toolStatus {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--dsw-alias-label-caption);
+}
+
+.toolStatusFailed {
+  color: var(--dsw-alias-state-error-primary);
+}

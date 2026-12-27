@@ -1,18 +1,38 @@
-# chat-demo
+# fde2e-chat-client
 
-English | [简体中文](README.zh-CN.md)
+Fork of [deepseek-ai/chat-demo](https://github.com/deepseek-ai/chat-demo), deployed at
+[chat.fde2e.com](https://chat.fde2e.com). Still a pure static frontend: no application
+backend is required.
 
-A static chat demo powered by the DeepSeek API. No application backend is required: the browser connects directly to the configured API service.
+Fork changes:
 
-You can [try the app online](https://deepseek-ai.github.io/chat-demo/) or download the archive from [Releases](https://github.com/deepseek-ai/deepseek-chat-demo/releases), extract it, and double-click `index.html` to use it locally without installation or a build. Enter your API key in Settings before your first chat.
+- Default gateway is the Anthropic-compatible `https://fde2e.aiweb.xin` (`/v1/messages`,
+  `/v1/models`); `API_ORIGIN` overrides it at build time.
+- Runtime config comes from Hive: `GET https://hive.fde2e.com/api/chat/public-config`
+  (`CHAT_CONFIG_URL` overrides). When an admin enables it in Hive (`/apps/chat`), visitors
+  chat without entering a key; otherwise the browser-local key in Settings is used.
+- Single-file HTML mini-apps run in a sandboxed iframe with a postMessage bridge: the AI
+  can drive them through DOM/semantic tools, apps can push chat messages or call the
+  model. See [MINIAPP.md](MINIAPP.md).
+- Removed DeepSeek-only backend features that the gateway does not expose (files API,
+  auto titles, ASR/TTS voice input/read-aloud, location settings); attachments are sent
+  inline as image/text blocks.
+
+## Features
+
+- Multiple conversations with renaming, deletion, prompt editing, regenerate, and message
+  branch switching (stored locally in IndexedDB).
+- Streaming replies, thinking, smart web search with citations, stop/continue.
+- Inline image/text attachments (paste, drag and drop, picker); Markdown, syntax
+  highlighting, KaTeX, Mermaid.
+- Simplified Chinese and English, light/dark themes, model picker, mini-app panel.
+- Import/export of chat history.
 
 ## Getting started
 
 Install Node.js 22.12+ and pnpm, then run:
 
 ```sh
-git clone https://github.com/deepseek-ai/chat-demo.git
-cd chat-demo
 pnpm install
 pnpm dev
 ```
@@ -25,51 +45,46 @@ To build the static site:
 pnpm build
 ```
 
-The output is written to `dist/`. Deploy it to a static web server or open `dist/index.html` directly. Opening the file directly requires browser support for storage on `file://` pages and an API service that permits their cross-origin requests.
-
-## Features
-
-- Multiple conversations with automatic titles, renaming, and deletion; edit prompts, regenerate replies, and switch between message branches.
-- Streaming replies, deep thinking, smart search, link reading, and source citations; stop generation or continue eligible replies.
-- Upload, paste, or drag and drop attachments; use voice input and read replies aloud. A live audio spectrum appears in the first row of the input area while recording on mobile.
-- Markdown, syntax highlighting, KaTeX math, and Mermaid diagrams.
-- Simplified Chinese and English, light and dark themes, mobile layouts, location settings, and chat history import and export.
+The output is written to `dist/` and can be served by any static web server. For local
+development against a different config endpoint, set `CHAT_CONFIG_URL` (empty string
+disables the remote config fetch) or `API_ORIGIN`.
 
 ## Data and storage
 
-Your API key and settings are stored in the browser's localStorage. Conversations and original attachments are stored in IndexedDB. Local data is isolated by browser profile and site origin. Sending messages, uploading attachments, and using speech features sends the relevant content to the configured API service.
+The API key (when configured locally) and settings live in the browser's localStorage.
+Conversations and attachments are stored in IndexedDB, isolated by browser profile and
+site origin. Messages, inline attachments and mini-app bridge actions are sent to the
+configured API service; mini-app files stay in IndexedDB (`fde2e-miniapp`).
 
-History import and export in Settings use ZIP archives. After confirmation and successful validation, importing replaces all local conversations and attachments. Exports include conversations and locally available original images, but exclude API keys, settings, and original non-image attachments. See the [history import/export documentation (Chinese)](src/services/chat/history/README.md) for the archive format and preservation details.
-
-Settings → Data → Delete all chats clears all local conversations, original attachments, and unsent drafts after confirmation. It stops ongoing replies and returns to a new chat. Your API key and settings are preserved; files already uploaded to the API service are not deleted.
+History import and export in Settings use ZIP archives. Importing replaces local
+conversations/attachments after validation. Settings → Data → Delete all chats clears
+local conversations, attachments and drafts; the API key and settings are preserved.
 
 ## Development
 
-| Command       | Description                  |
-| ------------- | ---------------------------- |
-| `pnpm dev`    | Start the development server |
-| `pnpm build`  | Build into `dist/`           |
-| `pnpm type`   | Run TypeScript type checks   |
-| `pnpm lint`   | Lint with oxlint             |
-| `pnpm format` | Format with oxfmt            |
-
-[rspack.config.ts](rspack.config.ts) uses `https://api.deepseek.com` by default. Use `createConfig({ apiOrigin, devServer })` to customize the API origin and development server proxy.
-
-Chat uses `deepseek-flash` by default through Anthropic-compatible Messages / Files APIs. Speech features use ASR / TTS endpoints. Requests include extensions for search, link reading, titles, and `latest_reminder`, so the configured service must support the corresponding capabilities. Supported attachment formats are determined by server-side validation.
+| Command       | Description                    |
+| ------------- | ------------------------------ |
+| `pnpm dev`    | Start the development server   |
+| `pnpm build`  | Build into `dist/`             |
+| `pnpm type`   | Run TypeScript type checks     |
+| `pnpm lint`   | Lint with oxlint               |
+| `pnpm format` | Format with oxfmt              |
 
 ```text
 src/
   app/                 Application layout, themes, and global styles
-  components/          Chat, settings, Markdown, and other UI components
+  components/          Chat, settings, mini-app panel, Markdown, and other UI
   i18n/                English and Chinese translations
   services/
-    api/               API requests, SSE, and protocol types
-    chat/              Conversations, message branches, storage, and history import/export
+    api/               Anthropic-compatible gateway requests, SSE, and protocol types
+    chat/              Conversations, tool loop, message branches, storage, import/export
+    miniapp/           Single-file HTML validation/injection, iframe bridge, storage, tools
+    config.ts          Runtime config (Hive public config → local key fallback)
     markdown/          Markdown parsing, syntax highlighting, and diagrams
-    speech/            Audio recording and read-aloud playback
   utils/               Shared utilities
 ```
 
 ## License
 
-[MIT](LICENSE). The build copies the license to `dist/LICENSE`; include it when distributing the app. Third-party dependencies are subject to their own licenses.
+[MIT](LICENSE). The build copies the license to `dist/LICENSE`; include it when
+distributing the app. Third-party dependencies are subject to their own licenses.

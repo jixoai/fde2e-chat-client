@@ -1,21 +1,13 @@
 import { translate, type TranslationMessage } from '../../i18n/index.js'
-import { resizeUploadImage } from '../../utils/resizeUploadImage.js'
 import { readMessageEvent } from './parseEvent.js'
 import { readServerSentEvents } from './sse.js'
 import type {
   ApiErrorBody,
   CreateMessageRequest,
-  FileObject,
-  FilePurpose,
+  MessageParam,
   MessageStreamEvent,
+  ModelInfo,
 } from './types.js'
-
-/** 构建期 API 地址，默认 https://api.deepseek.com；本地开发支持开发服务器代理 */
-export const API_ORIGIN = __API_ORIGIN__
-/** Anthropic 兼容接口的前缀 */
-const ANTHROPIC_BASE_URL = `${API_ORIGIN}/anthropic/v1`
-/** 引用 Files API 上传的图片、调用 Anthropic 兼容 Files API 时必须携带 */
-const FILES_BETA = 'files-api-2025-04-14'
 
 export type ApiErrorKind =
   /** 非 2xx 响应 */
@@ -83,74 +75,84 @@ export const request = async (url: string, init: RequestInit): Promise<Response>
   return response
 }
 
-const anthropicHeaders = (apiKey: string, beta: boolean): Record<string, string> => ({
-  // DeepSeek 兼容接口的鉴权方式，也可使用 Authorization: Bearer。
+/** 网关鉴权头：magpie 同时接受 Authorization: Bearer 与 x-api-key */
+const gatewayHeaders = (apiKey: string): Record<string, string> => ({
+  Authorization: `Bearer ${apiKey}`,
   'x-api-key': apiKey,
-  // Files API 和通过 file_id 引用图片时必传；纯文本聊天无需携带。
-  ...(beta ? { 'anthropic-beta': FILES_BETA } : {}),
+  'anthropic-version': '2023-06-01',
 })
 
-/** 用 GET /models 校验 API Key（不产生费用） */
-export const verifyApiKey = async (apiKey: string, signal?: AbortSignal): Promise<void> => {
-  await request(`${API_ORIGIN}/models`, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${apiKey}` },
-    signal,
-  })
-}
-
-/**
- * POST /anthropic/v1/files 上传附件（不设过期时间，会话里的历史附件一直可用）。
- * purpose 为 null 时不传该字段（图片）；purpose 必须排在 file 之前。
- */
-export const uploadFile = async (
+/** 用 GET /v1/models 校验 API Key（不产生费用）并返回模型元信息 */
+export const listModels = async (
   apiKey: string,
-  file: File,
-  purpose: FilePurpose | null,
+  baseUrl: string,
   signal?: AbortSignal
-): Promise<FileObject> => {
-  const form = new FormData()
-  if (purpose) {
-    form.append('purpose', purpose)
-  }
-  form.append('file', purpose === null ? await resizeUploadImage(file, signal) : file)
-  const response = await request(`${ANTHROPIC_BASE_URL}/files`, {
-    method: 'POST',
-    headers: anthropicHeaders(apiKey, true),
-    body: form,
+): Promise<ModelInfo[]> => {
+  const response = await request(`${baseUrl.replace(/\/+$/, '')}/v1/models`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${apiKey}`, 'x-api-key': apiKey },
     signal,
   })
-  return (await response.json()) as FileObject
-}
-
-/** DELETE /anthropic/v1/files/{file_id} */
-export const deleteFile = async (apiKey: string, fileId: string): Promise<void> => {
-  await request(`${ANTHROPIC_BASE_URL}/files/${encodeURIComponent(fileId)}`, {
-    method: 'DELETE',
-    headers: anthropicHeaders(apiKey, true),
+  const body: unknown = await response.json()
+  const data =
+    body !== null && typeof body === 'object' && Array.isArray((body as { data?: unknown }).data)
+      ? ((body as { data: unknown[] }).data as unknown[])
+      : []
+  return data.flatMap((item): ModelInfo[] => {
+    if (item === null || typeof item !== 'object') {
+      return []
+    }
+    const record = item as Record<string, unknown>
+    if (typeof record.id !== 'string') {
+      return []
+    }
+    const modalities = record.modalities
+    const input =
+      modalities !== null &&
+      typeof modalities === 'object' &&
+      Array.isArray((modalities as { input?: unknown }).input)
+        ? ((modalities as { input: unknown[] }).input as unknown[]).filter(
+            (value): value is string => typeof value === 'string'
+          )
+        : ['text']
+    return [
+      {
+        id: record.id,
+        displayName:
+          typeof record.display_name === 'string' && record.display_name
+            ? record.display_name
+            : record.id,
+        reasoning: record.reasoning === true,
+        inputModalities: input,
+      },
+    ]
   })
 }
 
-const hasFile = (body: CreateMessageRequest) =>
-  body.messages.some(
-    (message) =>
-      typeof message.content !== 'string' &&
-      message.content.some((block) => block.type === 'image' || block.type === 'document')
-  )
+/** 用 GET /v1/models 校验 API Key（不产生费用） */
+export const verifyApiKey = async (
+  apiKey: string,
+  baseUrl: string,
+  signal?: AbortSignal
+): Promise<void> => {
+  await request(`${baseUrl.replace(/\/+$/, '')}/v1/models`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${apiKey}`, 'x-api-key': apiKey },
+    signal,
+  })
+}
 
-/**
- * POST /anthropic/v1/messages（stream: true），逐个产出流式事件，收到 message_stop 时结束。
- * ping、保活注释与无法解析的内容不产出；中止请求时抛出 signal 的 AbortError。
- */
+/** POST /v1/messages（stream: true），逐个产出流式事件，收到 message_stop 时结束。 */
 export async function* streamMessage(
   apiKey: string,
+  baseUrl: string,
   body: CreateMessageRequest,
   signal: AbortSignal
 ): AsyncGenerator<MessageStreamEvent> {
-  const response = await request(`${ANTHROPIC_BASE_URL}/messages`, {
+  const response = await request(`${baseUrl.replace(/\/+$/, '')}/v1/messages`, {
     method: 'POST',
     headers: {
-      ...anthropicHeaders(apiKey, hasFile(body)),
+      ...gatewayHeaders(apiKey),
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
     },
@@ -187,4 +189,42 @@ export async function* streamMessage(
   }
   // 服务端没有提供错误内容时保持为空，不推测断流原因。
   throw new ApiError('interrupted', '')
+}
+
+/** POST /v1/messages（非流式）：供小程序宿主 chat 能力与工具子请求使用，返回纯文本。 */
+export const completeMessage = async (
+  apiKey: string,
+  baseUrl: string,
+  body: { model: string; system?: string; messages: MessageParam[]; max_tokens?: number },
+  signal?: AbortSignal
+): Promise<string> => {
+  const response = await request(`${baseUrl.replace(/\/+$/, '')}/v1/messages`, {
+    method: 'POST',
+    headers: { ...gatewayHeaders(apiKey), 'Content-Type': 'application/json' },
+    // 非流式用途（小程序 host-call / 小任务）关闭思考，避免 max_tokens 被思考耗尽而正文为空
+    body: JSON.stringify({ ...body, stream: false, thinking: { type: 'disabled' } }),
+    signal,
+  })
+  const payload: unknown = await response.json()
+  if (
+    payload === null ||
+    typeof payload !== 'object' ||
+    !Array.isArray((payload as { content?: unknown }).content)
+  ) {
+    throw new ApiError('protocol', '响应缺少 content')
+  }
+  const text = ((payload as { content: unknown[] }).content as unknown[])
+    .flatMap((block) => {
+      if (
+        block !== null &&
+        typeof block === 'object' &&
+        (block as { type?: unknown }).type === 'text' &&
+        typeof (block as { text?: unknown }).text === 'string'
+      ) {
+        return [(block as { text: string }).text]
+      }
+      return []
+    })
+    .join('')
+  return text
 }

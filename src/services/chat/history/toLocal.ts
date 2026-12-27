@@ -1,9 +1,5 @@
 import { isWebUrl } from '../../../utils/url.js'
-import type {
-  ServerToolUseBlock,
-  WebFetchResult,
-  WebFetchToolResultBlock,
-} from '../../api/types.js'
+import type { ServerToolUseBlock } from '../../api/types.js'
 import type {
   AssistantMessage,
   FileAttachment,
@@ -27,7 +23,6 @@ const time = (value: string) => Date.parse(value)
 
 const toFile = (file: FileEntry): FileAttachment => ({
   id: file.id,
-  serverId: null,
   name: file.file_name,
   size: file.file_size,
   isImage: file.is_image,
@@ -53,43 +48,12 @@ const toolBlocks = (
   {
     type: 'server_tool_use',
     id,
-    name: kind === 'read_link' ? 'deepseek_read_url' : 'deepseek_web_search',
+    name: 'web_search',
     input,
     kind,
-    caller: { type: 'direct' },
   },
   ...(result ? [result] : []),
 ]
-
-const fetchResult = (
-  toolUseId: string,
-  content: WebFetchToolResultBlock['content']
-): WebFetchToolResultBlock => ({
-  type: 'web_fetch_tool_result',
-  tool_use_id: toolUseId,
-  kind: 'deep_search',
-  content,
-})
-
-const fetched = (
-  url: string,
-  title: string | null,
-  publishedAt: string | null
-): WebFetchResult => ({
-  type: 'web_fetch_result',
-  url,
-  content: {
-    type: 'document',
-    source: { type: 'text', media_type: 'text/plain', data: '' },
-    title,
-  },
-  published_at: publishedAt,
-})
-
-const unavailable: WebFetchToolResultBlock['content'] = {
-  type: 'web_fetch_tool_result_error',
-  error_code: 'unavailable',
-}
 
 /**
  * 片段一次性转换为正式内容块，展示、请求和导出共用：
@@ -151,46 +115,10 @@ const toBlocks = (fragments: Fragment[], messageId: string): ReplyBlock[] => {
               }
         )
       case 'TOOL_OPEN':
-        if (!item.url || !isWebUrl(item.url)) {
-          return []
-        }
-        return toolBlocks(
-          id,
-          { action: 'open_page', url: item.url },
-          'deep_search',
-          item.status === 'WIP'
-            ? undefined
-            : fetchResult(
-                id,
-                item.status === 'FINISHED'
-                  ? fetched(item.url, item.title, item.published_at)
-                  : unavailable
-              )
-        )
       case 'TOOL_FIND':
-        return toolBlocks(
-          id,
-          { action: 'find_in_page', url: '', pattern: item.pattern ?? '' },
-          'deep_search',
-          item.status === 'WIP'
-            ? undefined
-            : fetchResult(id, item.status === 'FINISHED' ? fetched('', null, null) : unavailable)
-        )
       case 'READ_LINK':
-        return item.results.flatMap((result, resultIndex) => {
-          const url = result.url && isWebUrl(result.url) ? result.url : ''
-          if (!url && !result.signature.trim()) {
-            return []
-          }
-          const toolId = `${id}-${resultIndex}`
-          return toolBlocks(toolId, { action: 'read_link', url }, 'read_link', {
-            type: 'web_fetch_tool_result',
-            tool_use_id: toolId,
-            kind: 'read_link',
-            content: fetched(url, result.title ?? null, null),
-            signature: result.signature,
-          })
-        })
+        // 当前网关只有 web_search 服务端工具；DeepSeek 归档里的打开/查找/读链片段丢弃。
+        return []
       default:
         return []
     }

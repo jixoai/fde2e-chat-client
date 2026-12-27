@@ -1,0 +1,843 @@
+/**
+ * HTML 小程序（单文件 HTML）在 chat.fde2e.com 的宿主协议。
+ *
+ * 协议（parent ⇄ sandbox iframe，iframe 为 `<sandbox="allow-scripts">` opaque origin）：
+ *   in  { type: "fde2e:miniapp:tool", requestId, name, args }              宿主 → 页面（DOM/语义工具）
+ *   out { type: "fde2e:miniapp:result", requestId, ok, result | error }    页面 → 宿主
+ *   out { type: "fde2e:miniapp:ready", version, title, actions, state }    页面 → 宿主（首帧）
+ *   out { type: "fde2e:miniapp:semantic", version, actions, state }        页面 → 宿主（状态变化）
+ *   out { type: "fde2e:miniapp:host-call", requestId, name, args }         页面 → 宿主（能力白名单 chat）
+ *   in  { type: "fde2e:miniapp:host-result", requestId, ok, result | error }宿主 → 页面
+ *   out { type: "fde2e:miniapp:push-chat", requestId, text }               页面 → 宿主（主动触发 AI 对话）
+ *
+ * 页面可见 API：
+ *   window.FDE2E_HOST.call("chat", { prompt, system?, maxTokens? }) → Promise<{text}>
+ *   window.FDE2E_HOST.pushChat(text)                                → 向当前会话推送一条用户消息并触发 AI 回复
+ *   window.FDE2E_APP（兼容 window.FDE2E_GAME）= { listActions(), getState(), apply(action, args) }
+ *
+ * 安全边界：
+ * - 只接受来自当前 iframe 的消息；参数/结果有大小上限；页面文本一律按不可信数据处理。
+ * - 页面永远拿不到 API Key；host-call 的结果只带文本或稳定错误码。
+ */
+
+/** 注入的 runtime 版本；改协议时递增（inject 用它做幂等替换）。 */
+export const MINIAPP_RUNTIME_VERSION = 1
+
+export const MINIAPP_RUNTIME_SCRIPT_ID = 'fde2e-miniapp-bridge'
+export const MINIAPP_RUNTIME_MARKER_BEGIN = 'fde2e-miniapp-bridge begin'
+export const MINIAPP_RUNTIME_MARKER_END = 'fde2e-miniapp-bridge end'
+
+export const MINIAPP_TOOL_MESSAGE = 'fde2e:miniapp:tool'
+export const MINIAPP_READY_MESSAGE = 'fde2e:miniapp:ready'
+export const MINIAPP_SEMANTIC_MESSAGE = 'fde2e:miniapp:semantic'
+export const MINIAPP_RESULT_MESSAGE = 'fde2e:miniapp:result'
+export const MINIAPP_HOST_CALL_MESSAGE = 'fde2e:miniapp:host-call'
+export const MINIAPP_HOST_RESULT_MESSAGE = 'fde2e:miniapp:host-result'
+export const MINIAPP_PUSH_CHAT_MESSAGE = 'fde2e:miniapp:push-chat'
+
+/** 单文件 HTML 上限（UTF-8 字节） */
+export const MAX_HTML_APP_BYTES = 4 * 1024 * 1024
+
+/** 页面 → 宿主单条消息上限 */
+export const MAX_BRIDGE_MESSAGE_BYTES = 64 * 1024
+/** 单次工具结果交给模型的上限（UTF-8 字节） */
+export const MAX_TOOL_RESULT_BYTES = 8 * 1024
+/** 宿主 → 页面参数字符上限 */
+export const MAX_TOOL_ARGS_BYTES = 32 * 1024
+/** 普通工具超时 */
+export const TOOL_TIMEOUT_MS = 6_000
+/** html_wait 超时（等待本身最多 10s） */
+export const WAIT_TIMEOUT_MS = 12_000
+/** host-call chat 参数/结果上限 */
+export const HOST_CHAT_PROMPT_MAX_BYTES = 16 * 1024
+export const HOST_CHAT_SYSTEM_MAX_BYTES = 4 * 1024
+export const HOST_CHAT_MAX_TOKENS_MIN = 1
+export const HOST_CHAT_MAX_TOKENS_MAX = 1024
+export const HOST_CHAT_RESULT_MAX_BYTES = 64 * 1024
+export const HOST_CHAT_TIMEOUT_MS = 60_000
+export const HOST_CHAT_MAX_CONCURRENCY = 2
+/** push-chat 文本上限 */
+export const PUSH_CHAT_MAX_BYTES = 4 * 1024
+
+/**
+ * 注入到页面里的 runtime 源码（IIFE，重复执行安全）。
+ * 在 opaque origin 的 iframe 里运行，只通过 postMessage 与宿主说话。
+ */
+export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
+  "use strict";
+  var VERSION = __FDE2E_RUNTIME_VERSION__;
+  var TOOL_MESSAGE = "fde2e:miniapp:tool";
+  var READY_MESSAGE = "fde2e:miniapp:ready";
+  var SEMANTIC_MESSAGE = "fde2e:miniapp:semantic";
+  var RESULT_MESSAGE = "fde2e:miniapp:result";
+  var HOST_CALL_MESSAGE = "fde2e:miniapp:host-call";
+  var HOST_RESULT_MESSAGE = "fde2e:miniapp:host-result";
+  var PUSH_CHAT_MESSAGE = "fde2e:miniapp:push-chat";
+  var HOST_CAPABILITIES = ["chat"];
+  var HOST_TIMEOUT_MS = 60000;
+  var HOST_MAX_CONCURRENCY = 2;
+  var HOST_MAX_ARGS_BYTES = 32768;
+  var MAX_ARGS_CHARS = 32768;
+  var MAX_TEXT = 4000;
+  var MAX_ELEMENTS = 80;
+  var MAX_ACTION_NAMES = 24;
+  var ACTION_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
+  var INTERACTIVE = 'a[href],button,input,select,textarea,summary,[role="button"],[role="link"],[role="checkbox"],[role="switch"],[role="tab"],[role="menuitem"],[tabindex],[onclick]';
+
+  function byteLength(text) {
+    if (typeof TextEncoder !== "undefined") {
+      try { return new TextEncoder().encode(text).length; } catch (error) { /* fall through */ }
+    }
+    var bytes = 0;
+    for (var i = 0; i < text.length; i += 1) {
+      var code = text.charCodeAt(i);
+      if (code < 0x80) bytes += 1;
+      else if (code < 0x800) bytes += 2;
+      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) { bytes += 4; i += 1; }
+      else bytes += 3;
+    }
+    return bytes;
+  }
+
+  function hostReject(code, detail) {
+    return new Error(detail ? code + ": " + detail : code);
+  }
+  function validateHostChatArgs(payload) {
+    var prompt = payload.prompt;
+    if (typeof prompt !== "string" || prompt.replace(/\s+/g, "") === "") return "缺少 prompt";
+    if (byteLength(prompt) > 16384) return "prompt 超过 16KB";
+    if (payload.system !== undefined) {
+      if (typeof payload.system !== "string") return "system 必须是字符串";
+      if (byteLength(payload.system) > 4096) return "system 超过 4KB";
+    }
+    if (payload.maxTokens !== undefined) {
+      var max = payload.maxTokens;
+      if (typeof max !== "number" || !isFinite(max) || Math.floor(max) !== max) return "maxTokens 必须是整数";
+      if (max < 1 || max > 1024) return "maxTokens 超出 1..1024";
+    }
+    return "";
+  }
+  function hostCall(name, args) {
+    var hostPending = window.__FDE2E_MINIAPP_HOST_PENDING__;
+    var hostPendingByCap = window.__FDE2E_MINIAPP_HOST_PENDING_BY_CAP__;
+    var hostSeqRef = window.__FDE2E_MINIAPP_HOST_SEQ__;
+    return new Promise(function (resolve, reject) {
+      if (typeof name !== "string" || HOST_CAPABILITIES.indexOf(name) < 0) {
+        reject(hostReject("HOST_UNAVAILABLE", "未开放的宿主能力"));
+        return;
+      }
+      var payload = args === undefined ? {} : args;
+      if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+        reject(hostReject("HOST_UNAVAILABLE", "参数必须是对象"));
+        return;
+      }
+      var encoded;
+      try { encoded = JSON.stringify(payload); } catch (error) { encoded = null; }
+      if (encoded === null || byteLength(encoded) > HOST_MAX_ARGS_BYTES) {
+        reject(hostReject("HOST_UNAVAILABLE", "参数超过上限"));
+        return;
+      }
+      if (name === "chat") {
+        var problem = validateHostChatArgs(payload);
+        if (problem !== "") {
+          reject(hostReject("CHAT_FAILED", problem));
+          return;
+        }
+      }
+      var active = hostPendingByCap.value[name] || 0;
+      if (active >= HOST_MAX_CONCURRENCY) {
+        reject(hostReject("RATE_LIMITED", "同一能力最多 2 个在途请求"));
+        return;
+      }
+      hostSeqRef.value += 1;
+      var requestId = "h" + hostSeqRef.value + "-" + Date.now().toString(36);
+      var timer = setTimeout(function () {
+        if (!hostPending.value[requestId]) return;
+        delete hostPending.value[requestId];
+        hostPendingByCap.value[name] = Math.max(0, (hostPendingByCap.value[name] || 1) - 1);
+        reject(hostReject("HOST_TIMEOUT", "宿主请求超时"));
+      }, HOST_TIMEOUT_MS);
+      hostPending.value[requestId] = {
+        name: name,
+        timer: timer,
+        resolve: resolve,
+        reject: reject
+      };
+      hostPendingByCap.value[name] = active + 1;
+      post({ type: HOST_CALL_MESSAGE, requestId: requestId, name: name, args: payload });
+    });
+  }
+  function pushChat(text, options) {
+    if (typeof text !== "string" || text.replace(/\s+/g, "") === "") {
+      throw hostReject("CHAT_FAILED", "缺少 text");
+    }
+    if (byteLength(text) > 4096) {
+      throw hostReject("CHAT_FAILED", "text 超过 4KB");
+    }
+    var requestId = "p" + Date.now().toString(36) + "-" + Math.floor(Math.random() * 1e6);
+    var message = { type: PUSH_CHAT_MESSAGE, requestId: requestId, text: text };
+    if (options && typeof options === "object") {
+      if (typeof options.system === "string" && options.system !== "") {
+        message.system = options.system.slice(0, 2000);
+      }
+    }
+    post(message);
+    return { queued: true, requestId: requestId };
+  }
+  if (window.__FDE2E_MINIAPP_BRIDGE__ && window.__FDE2E_MINIAPP_BRIDGE__.version === VERSION) {
+    return;
+  }
+  window.__FDE2E_MINIAPP_BRIDGE__ = { version: VERSION };
+  var hostPendingRef = { value: {} };
+  var hostPendingByCapRef = { value: {} };
+  var hostSeqRef = { value: 0 };
+  window.__FDE2E_MINIAPP_HOST_PENDING__ = hostPendingRef;
+  window.__FDE2E_MINIAPP_HOST_PENDING_BY_CAP__ = hostPendingByCapRef;
+  window.__FDE2E_MINIAPP_HOST_SEQ__ = hostSeqRef;
+  var hostApi = {
+    call: hostCall,
+    pushChat: pushChat,
+    capabilities: HOST_CAPABILITIES.slice()
+  };
+  try {
+    Object.defineProperty(window, "FDE2E_HOST", { value: hostApi, configurable: true, writable: true });
+  } catch (error) {
+    window.FDE2E_HOST = hostApi;
+  }
+
+  function post(message) {
+    try {
+      if (window.parent && window.parent !== window) window.parent.postMessage(message, "*");
+    } catch (error) {
+      // 宿主页已关闭：没有可汇报的对象。
+    }
+  }
+
+  function clean(value, max) {
+    var text = String(value === undefined || value === null ? "" : value);
+    text = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, " ");
+    text = text.replace(/[ \t\r\n]+/g, " ").trim();
+    if (text.length > max) text = text.slice(0, Math.max(0, max - 1)) + "…";
+    return text;
+  }
+
+  function safeJson(value, depth, seen) {
+    if (depth < 0) return null;
+    var type = typeof value;
+    if (type === "string") return clean(value, 300);
+    if (type === "number" || type === "boolean" || value === null) return value;
+    if (type !== "object") return null;
+    if (seen.indexOf(value) >= 0) return null;
+    seen.push(value);
+    try {
+      if (Array.isArray(value)) {
+        var list = [];
+        for (var i = 0; i < value.length && i < 32; i += 1) list.push(safeJson(value[i], depth - 1, seen));
+        return list;
+      }
+      var out = {};
+      var keys = Object.keys(value);
+      for (var k = 0; k < keys.length && k < 32; k += 1) {
+        var key = clean(keys[k], 48);
+        if (key !== "") out[key] = safeJson(value[keys[k]], depth - 1, seen);
+      }
+      return out;
+    } catch (error) {
+      return null;
+    } finally {
+      seen.pop();
+    }
+  }
+
+  function cssPath(element) {
+    if (!element || element.nodeType !== 1) return "";
+    if (element.id) {
+      var id = String(element.id);
+      if (/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(id)) return "#" + id;
+    }
+    var testId = element.getAttribute && element.getAttribute("data-testid");
+    if (testId) return '[data-testid="' + String(testId).replace(/["\\]/g, "\\$&") + '"]';
+    var parts = [];
+    var node = element;
+    while (node && node.nodeType === 1 && node !== document.body && parts.length < 6) {
+      var tag = node.tagName.toLowerCase();
+      var parent = node.parentElement;
+      if (!parent) { parts.unshift(tag); break; }
+      var index = 1;
+      var sibling = node;
+      while ((sibling = sibling.previousElementSibling)) {
+        if (sibling.tagName === node.tagName) index += 1;
+      }
+      parts.unshift(tag + ":nth-of-type(" + index + ")");
+      node = parent;
+    }
+    return parts.join(" > ");
+  }
+
+  function isVisible(element) {
+    if (!element || !element.getBoundingClientRect) return false;
+    var rect = element.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    try {
+      var style = window.getComputedStyle(element);
+      if (style.display === "none" || style.visibility === "hidden") return false;
+    } catch (error) {
+      // 计算样式不可用时按可见处理（rect 已判断）。
+    }
+    return true;
+  }
+
+  function elementText(element) {
+    if (!element) return "";
+    var text = element.innerText;
+    if (typeof text !== "string") text = element.textContent;
+    return clean(text, 80);
+  }
+
+  function describe(element) {
+    if (!element) return null;
+    var rect = element.getBoundingClientRect();
+    var tag = element.tagName ? element.tagName.toLowerCase() : "";
+    var role = element.getAttribute ? element.getAttribute("role") || "" : "";
+    if (role === "" && tag === "a") role = "link";
+    if (role === "" && tag === "button") role = "button";
+    var out = {
+      tag: tag,
+      role: role,
+      text: elementText(element),
+      selector: cssPath(element),
+      x: Math.round(rect.left + rect.width / 2),
+      y: Math.round(rect.top + rect.height / 2),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height)
+    };
+    if (element.disabled === true) out.disabled = true;
+    if (element.type) out.type = clean(element.type, 24);
+    if (typeof element.checked === "boolean") out.checked = element.checked;
+    if (typeof element.value === "string" && element.value !== "" && element.type !== "password") {
+      out.value = clean(element.value, 120);
+    }
+    var placeholder = element.getAttribute ? element.getAttribute("placeholder") : "";
+    if (placeholder) out.placeholder = clean(placeholder, 80);
+    var name = element.getAttribute ? element.getAttribute("name") || element.getAttribute("aria-label") : "";
+    if (name) out.name = clean(name, 80);
+    return out;
+  }
+
+  function collectInteractive() {
+    var nodes;
+    try {
+      nodes = document.querySelectorAll(INTERACTIVE);
+    } catch (error) {
+      nodes = [];
+    }
+    var out = [];
+    var seen = [];
+    for (var i = 0; i < nodes.length && out.length < MAX_ELEMENTS; i += 1) {
+      var node = nodes[i];
+      if (!isVisible(node)) continue;
+      var item = describe(node);
+      if (item === null) continue;
+      var key = item.selector + "|" + item.text;
+      if (seen.indexOf(key) >= 0) continue;
+      seen.push(key);
+      out.push(item);
+    }
+    return out;
+  }
+
+  function scrollState() {
+    var doc = document.documentElement;
+    var body = document.body;
+    return {
+      x: Math.round(window.scrollX || window.pageXOffset || 0),
+      y: Math.round(window.scrollY || window.pageYOffset || 0),
+      height: Math.max(doc ? doc.scrollHeight : 0, body ? body.scrollHeight : 0),
+      width: Math.max(doc ? doc.scrollWidth : 0, body ? body.scrollWidth : 0),
+      viewportWidth: Math.round(window.innerWidth || 0),
+      viewportHeight: Math.round(window.innerHeight || 0)
+    };
+  }
+
+  function game() {
+    var candidate = window.FDE2E_APP || window.FDE2E_GAME;
+    if (!candidate || typeof candidate !== "object") return null;
+    if (typeof candidate.apply !== "function") return null;
+    return candidate;
+  }
+
+  function gameActions() {
+    var api = game();
+    if (api === null || typeof api.listActions !== "function") return [];
+    var raw;
+    try {
+      raw = api.listActions();
+    } catch (error) {
+      return [];
+    }
+    if (!Array.isArray(raw)) return [];
+    var out = [];
+    for (var i = 0; i < raw.length && out.length < MAX_ACTION_NAMES; i += 1) {
+      var entry = raw[i];
+      var name = typeof entry === "string" ? entry : entry && typeof entry.name === "string" ? entry.name : "";
+      if (!ACTION_PATTERN.test(name)) continue;
+      var description = entry && typeof entry.description === "string" ? clean(entry.description, 160) : "";
+      out.push({ name: name, description: description });
+    }
+    return out;
+  }
+
+  function gameState() {
+    var api = game();
+    if (api === null || typeof api.getState !== "function") return null;
+    try {
+      return safeJson(api.getState(), 4, []);
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function snapshot(args) {
+    var body = document.body;
+    var text = body ? (typeof body.innerText === "string" ? body.innerText : body.textContent) : "";
+    var element = document.activeElement && document.activeElement !== body ? describe(document.activeElement) : null;
+    var result = {
+      title: clean(document.title, 200),
+      text: clean(text, MAX_TEXT),
+      scroll: scrollState(),
+      interactive: collectInteractive(),
+      focused: element,
+      semantic: false
+    };
+    if (game() !== null) {
+      result.semantic = true;
+      result.actions = gameActions();
+      result.state = gameState();
+    }
+    return result;
+  }
+
+  function resolveTarget(args) {
+    if (args && typeof args.selector === "string" && args.selector !== "") {
+      try {
+        var found = document.querySelector(args.selector);
+        if (found) return found;
+      } catch (error) {
+        throw new Error("INVALID_SELECTOR");
+      }
+      throw new Error("TARGET_NOT_FOUND");
+    }
+    if (args && typeof args.text === "string" && args.text !== "") {
+      var wanted = args.text;
+      var nodes = document.querySelectorAll(INTERACTIVE);
+      var match = null;
+      for (var i = 0; i < nodes.length; i += 1) {
+        var node = nodes[i];
+        if (!isVisible(node)) continue;
+        var text = elementText(node);
+        if (text !== "" && text.indexOf(wanted) >= 0) {
+          if (match === null || text.length < elementText(match).length) match = node;
+        }
+      }
+      if (match) return match;
+      throw new Error("TARGET_NOT_FOUND");
+    }
+    var x = Number(args && args.x);
+    var y = Number(args && args.y);
+    if (isFinite(x) && isFinite(y)) {
+      var hit = document.elementFromPoint(x, y);
+      if (hit) return hit;
+      throw new Error("TARGET_NOT_FOUND");
+    }
+    throw new Error("TARGET_REQUIRED");
+  }
+
+  function mouseEvent(type, x, y, buttons) {
+    var init = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window,
+      clientX: x,
+      clientY: y,
+      screenX: x,
+      screenY: y,
+      button: 0,
+      buttons: buttons
+    };
+    try {
+      return new PointerEvent(type, {
+        bubbles: init.bubbles,
+        cancelable: init.cancelable,
+        composed: true,
+        pointerId: 1,
+        pointerType: "mouse",
+        isPrimary: true,
+        clientX: x,
+        clientY: y,
+        button: 0,
+        buttons: buttons
+      });
+    } catch (error) {
+      return new MouseEvent(type, init);
+    }
+  }
+
+  function activate(element, x, y) {
+    if (element.scrollIntoView) {
+      try {
+        element.scrollIntoView({ block: "center", inline: "center" });
+      } catch (error) {
+        element.scrollIntoView();
+      }
+    }
+    var rect = element.getBoundingClientRect();
+    var px = typeof x === "number" ? x : Math.round(rect.left + rect.width / 2);
+    var py = typeof y === "number" ? y : Math.round(rect.top + rect.height / 2);
+    var sequence = [
+      ["pointerover", 0],
+      ["pointerenter", 0],
+      ["pointerdown", 1],
+      ["mousedown", 1],
+      ["pointerup", 0],
+      ["mouseup", 0]
+    ];
+    for (var i = 0; i < sequence.length; i += 1) {
+      var event = mouseEvent(sequence[i][0], px, py, sequence[i][1]);
+      if (sequence[i][0].indexOf("pointer") === 0 && event.type === "MouseEvent") {
+        continue;
+      }
+      try {
+        element.dispatchEvent(event);
+      } catch (error) {
+        // 单个事件失败不阻断后续事件。
+      }
+    }
+    try {
+      if (typeof element.focus === "function") element.focus({ preventScroll: true });
+    } catch (error) {
+      // 不可聚焦元素（div）忽略。
+    }
+    try {
+      if (typeof element.click === "function") element.click();
+      else element.dispatchEvent(mouseEvent("click", px, py, 0));
+    } catch (error) {
+      try {
+        element.dispatchEvent(mouseEvent("click", px, py, 0));
+      } catch (ignored) {
+        // 目标已从 DOM 移除。
+      }
+    }
+    return { selector: cssPath(element), tag: element.tagName ? element.tagName.toLowerCase() : "", x: px, y: py };
+  }
+
+  function setValue(element, value, clear) {
+    var tag = element.tagName ? element.tagName.toLowerCase() : "";
+    if (tag === "select") {
+      element.value = value;
+      return;
+    }
+    if (element.isContentEditable) {
+      element.textContent = clear === false ? (element.textContent || "") + value : value;
+      return;
+    }
+    var next = clear === false ? String(element.value || "") + value : value;
+    var proto = tag === "textarea" ? window.HTMLTextAreaElement && HTMLTextAreaElement.prototype : window.HTMLInputElement && HTMLInputElement.prototype;
+    var descriptor = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
+    if (descriptor && typeof descriptor.set === "function") descriptor.set.call(element, next);
+    else element.value = next;
+  }
+
+  function fireInput(element, text) {
+    try {
+      element.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, data: text, inputType: "insertText" }));
+    } catch (error) {
+      element.dispatchEvent(new Event("input", { bubbles: true, cancelable: true }));
+    }
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  function typeText(args) {
+    var element = resolveTarget(args);
+    if (element.disabled === true) throw new Error("TARGET_DISABLED");
+    var text = clean(args.text, 2000);
+    try {
+      element.focus({ preventScroll: true });
+    } catch (error) {
+      element.focus();
+    }
+    setValue(element, text, args.clear !== false);
+    fireInput(element, text);
+    if (args.submit === true) submitForm(element);
+    return { selector: cssPath(element), length: text.length };
+  }
+
+  function submitForm(element) {
+    var form = element.form || (element.closest ? element.closest("form") : null);
+    if (!form) return false;
+    try {
+      if (typeof form.requestSubmit === "function") {
+        form.requestSubmit();
+      } else {
+        form.submit();
+      }
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function keyEvent(type, key, code) {
+    var event;
+    try {
+      event = new KeyboardEvent(type, { bubbles: true, cancelable: true, composed: true, key: key, code: code, view: window });
+    } catch (error) {
+      event = new Event(type, { bubbles: true, cancelable: true });
+    }
+    try {
+      Object.defineProperty(event, "keyCode", { get: function () { return keyCodeOf(key); } });
+      Object.defineProperty(event, "which", { get: function () { return keyCodeOf(key); } });
+    } catch (error) {
+      // 只读属性无法覆盖时保留标准字段。
+    }
+    return event;
+  }
+
+  function keyCodeOf(key) {
+    if (key === "Enter") return 13;
+    if (key === "Escape") return 27;
+    if (key === "Tab") return 9;
+    if (key === "Backspace") return 8;
+    if (key === "ArrowUp") return 38;
+    if (key === "ArrowDown") return 40;
+    if (key === "ArrowLeft") return 37;
+    if (key === "ArrowRight") return 39;
+    if (key.length === 1) return key.toUpperCase().charCodeAt(0);
+    return 0;
+  }
+
+  function pressKey(args) {
+    var key = clean(args.key, 24);
+    if (key === "") throw new Error("KEY_REQUIRED");
+    var element = null;
+    if (args.selector) {
+      element = resolveTarget(args);
+    } else {
+      element = document.activeElement && document.activeElement !== document.body ? document.activeElement : document.body;
+    }
+    var code = typeof args.code === "string" && args.code !== "" ? args.code : key.length === 1 ? "Key" + key.toUpperCase() : key;
+    try {
+      element.focus({ preventScroll: true });
+    } catch (error) {
+      // body 不可聚焦。
+    }
+    element.dispatchEvent(keyEvent("keydown", key, code));
+    if (key === "Enter" || key.length === 1) element.dispatchEvent(keyEvent("keypress", key, code));
+    element.dispatchEvent(keyEvent("keyup", key, code));
+    var submitted = key === "Enter" ? submitForm(element) : false;
+    return { key: key, selector: element === document.body ? "body" : cssPath(element), submitted: submitted };
+  }
+
+  function scrollToTarget(args) {
+    if (args && typeof args.selector === "string" && args.selector !== "") {
+      var element;
+      try {
+        element = document.querySelector(args.selector);
+      } catch (error) {
+        throw new Error("INVALID_SELECTOR");
+      }
+      if (!element) throw new Error("TARGET_NOT_FOUND");
+      var top = typeof args.y === "number" ? args.y : typeof args.x === "number" ? 0 : undefined;
+      if (args.to === "bottom") element.scrollTop = element.scrollHeight;
+      else if (args.to === "top") element.scrollTop = 0;
+      else if (top !== undefined) element.scrollTo({ top: top, left: typeof args.x === "number" ? args.x : 0, behavior: "auto" });
+      return { selector: cssPath(element), scrollTop: Math.round(element.scrollTop), scrollHeight: element.scrollHeight };
+    }
+    if (args && args.to === "bottom") window.scrollTo(0, Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0));
+    else if (args && args.to === "top") window.scrollTo(0, 0);
+    else window.scrollTo(typeof args.x === "number" ? args.x : window.scrollX || 0, typeof args.y === "number" ? args.y : window.scrollY || 0);
+    return scrollState();
+  }
+
+  function waitFor(args) {
+    var timeout = Math.min(Math.max(Number(args.timeout) || 5000, 100), 10000);
+    var started = Date.now();
+    var selector = typeof args.selector === "string" && args.selector !== "" ? args.selector : null;
+    var text = typeof args.text === "string" && args.text !== "" ? args.text : null;
+    var ms = typeof args.ms === "number" ? Math.min(Math.max(args.ms, 0), timeout) : null;
+    return new Promise(function (resolve) {
+      var timer = null;
+      function check() {
+        if (selector !== null && document.querySelector(selector)) { done(true); return; }
+        if (text !== null && document.body && String(document.body.innerText || "").indexOf(text) >= 0) { done(true); return; }
+        if (selector === null && text === null && ms !== null && Date.now() - started >= ms) { done(true); return; }
+        if (Date.now() - started >= timeout) { done(false); return; }
+        timer = setTimeout(check, 100);
+      }
+      function done(found) {
+        if (timer !== null) clearTimeout(timer);
+        resolve({ found: found, elapsedMs: Date.now() - started });
+      }
+      if (selector === null && text === null) {
+        if (ms === null) { resolve({ found: true, elapsedMs: 0 }); return; }
+        setTimeout(function () { resolve({ found: true, elapsedMs: Date.now() - started }); }, ms);
+        return;
+      }
+      check();
+    });
+  }
+
+  function focusTarget(args) {
+    var element = resolveTarget(args);
+    try {
+      element.focus({ preventScroll: false });
+    } catch (error) {
+      element.focus();
+    }
+    return { selector: cssPath(element), focused: document.activeElement === element };
+  }
+
+  function applyGameAction(name, args) {
+    var api = game();
+    if (api === null) throw new Error("SEMANTIC_UNAVAILABLE");
+    if (!ACTION_PATTERN.test(name)) throw new Error("INVALID_ACTION");
+    var value;
+    if (typeof api.apply === "function") {
+      if (api.apply.length >= 2) value = api.apply(name, args || {});
+      else value = api.apply({ action: name, args: args || {} });
+    }
+    var finish = function (resolved) {
+      var result = { ok: true, state: gameState() };
+      if (resolved !== undefined && typeof resolved !== "function") result.value = safeJson(resolved, 3, []);
+      return result;
+    };
+    if (value && typeof value.then === "function") {
+      return value.then(finish);
+    }
+    return finish(value);
+  }
+
+  function handleTool(data) {
+    var requestId = typeof data.requestId === "string" ? data.requestId.slice(0, 64) : "";
+    if (requestId === "") return;
+    var name = typeof data.name === "string" ? data.name.slice(0, 64) : "";
+    var args = data.args && typeof data.args === "object" && !Array.isArray(data.args) ? data.args : {};
+    var respond = function (ok, payload) {
+      post({ type: RESULT_MESSAGE, requestId: requestId, ok: ok, result: ok ? payload : undefined, error: ok ? undefined : String(payload && payload.message ? payload.message : payload).slice(0, 200) });
+    };
+    var size = 0;
+    try {
+      size = JSON.stringify(args).length;
+    } catch (error) {
+      respond(false, { message: "INVALID_ARGUMENTS" });
+      return;
+    }
+    if (size > MAX_ARGS_CHARS) {
+      respond(false, { message: "ARGUMENTS_TOO_LARGE" });
+      return;
+    }
+    if (name.indexOf("app:") === 0) {
+      try {
+        var actionValue = applyGameAction(name.slice(4), args);
+        if (actionValue && typeof actionValue.then === "function") {
+          actionValue.then(function (value) { respond(true, value); }, function (error) { respond(false, error); });
+        } else {
+          respond(true, actionValue);
+        }
+      } catch (error) {
+        respond(false, error);
+      }
+      return;
+    }
+    try {
+      if (name === "html_snapshot") respond(true, snapshot(args));
+      else if (name === "html_click") {
+        var target = resolveTarget(args);
+        if (target.disabled === true) throw new Error("TARGET_DISABLED");
+        respond(true, activate(target, typeof args.x === "number" ? args.x : undefined, typeof args.y === "number" ? args.y : undefined));
+      } else if (name === "html_type") respond(true, typeText(args));
+      else if (name === "html_key") respond(true, pressKey(args));
+      else if (name === "html_scroll") respond(true, scrollToTarget(args));
+      else if (name === "html_focus") respond(true, focusTarget(args));
+      else if (name === "html_wait") {
+        waitFor(args).then(function (value) { respond(true, value); }, function (error) { respond(false, error); });
+        return;
+      } else respond(false, { message: "UNKNOWN_TOOL" });
+    } catch (error) {
+      respond(false, error);
+    }
+  }
+
+  function handleHostResult(data) {
+    var requestId = typeof data.requestId === "string" ? data.requestId.slice(0, 64) : "";
+    if (requestId === "") return;
+    var hostPending = window.__FDE2E_MINIAPP_HOST_PENDING__;
+    var hostPendingByCap = window.__FDE2E_MINIAPP_HOST_PENDING_BY_CAP__;
+    if (!hostPending || !hostPendingByCap) return;
+    var pending = hostPending.value[requestId];
+    if (!pending) return;
+    delete hostPending.value[requestId];
+    clearTimeout(pending.timer);
+    hostPendingByCap.value[pending.name] = Math.max(0, (hostPendingByCap.value[pending.name] || 1) - 1);
+    if (data.ok === true) {
+      var result = data.result && typeof data.result === "object" && !Array.isArray(data.result) ? data.result : { text: "" };
+      if (typeof result.text !== "string") result = { text: "" };
+      pending.resolve({ text: result.text });
+      return;
+    }
+    var error = typeof data.error === "string" && data.error !== "" ? data.error.slice(0, 200) : "CHAT_FAILED";
+    pending.reject(new Error(error));
+  }
+
+  window.addEventListener("message", function (event) {
+    if (event.source !== window.parent) return;
+    var data = event.data;
+    if (!data || typeof data !== "object") return;
+    if (data.type === TOOL_MESSAGE) { handleTool(data); return; }
+    if (data.type === HOST_RESULT_MESSAGE) { handleHostResult(data); }
+  });
+
+  var lastAnnounced = "";
+  function semanticSignature() {
+    var actions = gameActions();
+    var state = gameState();
+    var text;
+    try { text = JSON.stringify({ actions: actions, state: state }); } catch (error) { text = ""; }
+    return text;
+  }
+  function announce(kind) {
+    var actions = gameActions();
+    var state = gameState();
+    try { lastAnnounced = JSON.stringify({ actions: actions, state: state }); } catch (error) { /* ignore */ }
+    post({ type: kind, version: VERSION, title: clean(document.title, 120), actions: actions, state: state });
+  }
+  function announceSemanticIfChanged() {
+    if (game() === null) return;
+    var next = semanticSignature();
+    if (next === "" || next === lastAnnounced) return;
+    lastAnnounced = next;
+    post({ type: SEMANTIC_MESSAGE, version: VERSION, actions: gameActions(), state: gameState() });
+  }
+
+  try {
+    Object.defineProperty(window, "fde2eAnnounceSemantic", { value: announceSemanticIfChanged, configurable: true, writable: true });
+  } catch (error) {
+    window.fde2eAnnounceSemantic = announceSemanticIfChanged;
+  }
+
+  function announceWhenReady() {
+    var start = function () {
+      announce(READY_MESSAGE);
+      setTimeout(function () { announceSemanticIfChanged(); }, 1200);
+      setTimeout(function () { announceSemanticIfChanged(); }, 2600);
+      if (typeof setInterval === "function") setInterval(announceSemanticIfChanged, 900);
+    };
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", start);
+      return;
+    }
+    start();
+  }
+
+  announceWhenReady();
+})();`.replace('__FDE2E_RUNTIME_VERSION__', String(MINIAPP_RUNTIME_VERSION))

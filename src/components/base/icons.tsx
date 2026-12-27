@@ -543,3 +543,15 @@ export const IconToastError16 = () => (
     />
   </svg>
 )
+
+
+/** 小程序图标：单文件 HTML 小应用入口 */
+export const IconAppOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path
+      d="M3.2 1.5h9.6c.94 0 1.7.76 1.7 1.7v9.6c0 .94-.76 1.7-1.7 1.7H3.2a1.7 1.7 0 0 1-1.7-1.7V3.2c0-.94.76-1.7 1.7-1.7Zm.1 1.4a.3.3 0 0 0-.3.3v9.6c0 .17.13.3.3.3h9.4a.3.3 0 0 0 .3-.3V3.2a.3.3 0 0 0-.3-.3H3.3Z"
+      fill="currentColor"
+    />
+    <path d="M4.6 5.2h2.2v2.2H4.6V5.2Zm4.6 3.4h2.2v2.2h-2.2V8.6ZM4.6 8.6h2.2v2.2H4.6V8.6Zm4.6-3.4h2.2v2.2h-2.2V5.2Z" fill="currentColor" />
+  </svg>
+)

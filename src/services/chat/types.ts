@@ -1,7 +1,6 @@
 import type { TranslationMessage } from '../../i18n/index.js'
 import type { ApiErrorKind } from '../api/client.js'
 import type {
-  ChatModel,
   MessageUsage,
   ServerToolBlock,
   StopDetails,
@@ -10,20 +9,15 @@ import type {
 } from '../api/types.js'
 
 /**
- * 消息附件。id 是本地标识（IndexedDB files 表的主键，原件按它存储，所有引用同一 id 的消息共用一份），
- * 导入的附件沿用导出产物里的文件 ID；本地没有原件的附件只展示文件名，不进入请求。
- * serverId 是 Files API 返回的 file_id，导入的数据或尚未上传成功的文件为 null，发送前补传。
+ * 消息附件（内联）：网关不支持 Files API，图片在发送时内联为 base64 image 块，
+ * 文本文件内联为 text 块；原件烧存在 IndexedDB files 表，按本地 id 引用。
  */
 export type FileAttachment = {
   id: string
-  serverId: string | null
-  /** 当前 serverId 对应的上传图片已确认符合长边限制。旧记录缺少此字段。 */
-  imageSizeChecked?: boolean
   name: string
   size: number
-  /** 附件类别；导入时沿用归档的 is_image，不由 MIME 识别结果决定。 */
   isImage: boolean
-  /** 具体 MIME；导入时没有原件或无法识别的为空字符串，不影响图片身份。 */
+  /** 具体 MIME；导入或识别失败时为空字符串 */
   mimeType: string
 }
 
@@ -42,7 +36,7 @@ export type UserMessage = MessageBranch & {
   createdAt: number
 }
 
-/** 思考块：thinking_delta 累积，签名随 signature_delta 到达；历史轮次的思考服务端会丢弃，不回传 */
+/** 思考块：thinking_delta 累积，签名随 signature_delta 到达；历史轮次的思考不回传 */
 export type ThinkingPart = {
   type: 'thinking'
   thinking: string
@@ -64,8 +58,22 @@ export type TextPart = {
   isTemplate?: boolean
 }
 
-/** 服务端工具调用与结果块按协议原样保存；历史请求只回传 read_link 调用与结果 */
-export type ReplyBlock = ThinkingPart | TextPart | ServerToolBlock
+/** 客户端工具调用（AI 控制 HTML 小程序 / 页面 DOM） */
+export type ClientToolCallPart = {
+  type: 'tool_use'
+  id: string
+  name: string
+  input: Record<string, unknown>
+  /** 流式累积中的 input JSON 片段，content_block_stop 时清空 */
+  partialInput?: string
+  /** 执行结果；尚未执行时为 undefined */
+  result?: string
+  isError?: boolean
+  status: 'running' | 'done' | 'error'
+}
+
+/** 服务端工具调用与结果块按协议原样保存（联网搜索） */
+export type ReplyBlock = ThinkingPart | TextPart | ServerToolBlock | ClientToolCallPart
 
 /**
  * pending：已发出请求，还没收到事件；streaming：正在接收；
@@ -78,30 +86,25 @@ export type AssistantMessage = MessageBranch & {
   role: 'assistant'
   createdAt: number
   /** 未记录模型时为 null，续写使用当前默认模型。 */
-  model: ChatModel | null
+  model: string | null
   /** 请求时是否开启深度思考 */
   thinking?: boolean
-  /** 请求时是否声明 deepseek_web_search；关闭时仍声明 deepseek_read_url */
+  /** 请求时是否声明联网搜索 */
   search?: boolean
-  /** 本轮请求的系统信息快照；各回答版本独立保存，续写沿用。历史消息中缺省的快照保持为空。 */
-  latestReminder?: string
-  /** 是否允许作为续写前缀；仍需满足回复状态与内容限制。 */
+  /** 是否允许作为续写前缀；仍需满足回复状态与内容限制 */
   prefix: boolean
   status: ReplyStatus
-  /** 可识别的内容块按接收顺序排列；续写产生的块追加在已有块之后 */
+  /** 可识别的内容块按接收顺序排列；多轮工具调用产生的块追加在已有块之后 */
   blocks: ReplyBlock[]
   stopReason?: StopReason
   stopDetails?: StopDetails
   /** 最近一次请求的用量，续写后更新 */
   usage?: MessageUsage
   error?: {
-    /** upload：发送前补传附件失败，请求没有发出 */
-    kind: ApiErrorKind | 'upload'
+    kind: ApiErrorKind
     message: string
     status?: number
     localMessage?: TranslationMessage
-    /** 仅 upload：重新上传是否可能成功（网络、限流、服务端繁忙）；过大、格式不支持为 false */
-    retryable?: boolean
   }
 }
 

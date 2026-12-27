@@ -66,3 +66,32 @@
     }
   }
 }
+
+/* 聊天列 + 右侧小程序面板并排 */
+.chatColumn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+}
+
+.content {
+  display: flex;
+  flex-direction: row;
+}
+
+.miniAppLauncher {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 15;
+}
+
+@media not all and (min-width: 768px) {
+  .miniAppLauncher {
+    top: 8px;
+    right: 8px;
+  }
+}

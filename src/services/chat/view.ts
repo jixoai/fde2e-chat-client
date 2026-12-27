@@ -3,7 +3,6 @@ import { isWebUrl } from '../../utils/url.js'
 import type {
   ServerToolKind,
   TextCitation,
-  WebFetchToolResultBlock,
   WebSearchResult,
   WebSearchToolResultBlock,
 } from '../api/types.js'
@@ -11,7 +10,7 @@ import type { AssistantMessage, ThinkingPart } from './types.js'
 
 /**
  * 由回复的内容块推导界面需要的结构：思考与工具步骤的时间线、带引用角标的正文、可引用的来源列表。
- * 只做纯计算，不改动内容块（内容块要原样回传）。
+ * 只做纯计算，不改动内容块。
  */
 
 export type Source = {
@@ -19,7 +18,7 @@ export type Source = {
   title: string
   /** 优先使用服务端站点名，没有时使用域名（去掉 www.） */
   siteName: string
-  /** 搜索结果为 RFC 3339，阅读链接为爬虫提取的原始日期 */
+  /** 搜索结果为 RFC 3339 */
   publishedAt: string | null
   /** 明文摘要与站点图标；缺少元数据时为 null */
   snippet: string | null
@@ -29,12 +28,6 @@ export type Source = {
 }
 
 export type ToolStatus = 'wip' | 'done' | 'failed'
-
-export const isDeepSearchKind = (kind: ServerToolKind) =>
-  kind === 'deep_search' || kind === 'deep_image_search'
-
-export const isImageSearchKind = (kind: ServerToolKind) =>
-  kind === 'image_search' || kind === 'deep_image_search'
 
 export type SearchStep = {
   type: 'search'
@@ -46,28 +39,21 @@ export type SearchStep = {
   status: ToolStatus
 }
 
-export type PageItem = {
-  id: string
-  url?: string
-  title: string
-  status: ToolStatus
-}
-
-export type OpenStep = { type: 'open'; pages: PageItem[] }
-
-export type FindStep = {
-  type: 'find'
-  patterns: { id: string; pattern: string; status: ToolStatus }[]
-}
-
-export type ReadLinkStep = { type: 'read_link'; links: PageItem[] }
-
 export type ThinkingStep = { type: 'thinking'; key: string; blocks: ThinkingPart[] }
+
+/** 客户端工具调用步骤（AI 操作 HTML 小程序 / 页面 DOM） */
+export type ToolStep = {
+  type: 'tool'
+  key: string
+  id: string
+  name: string
+  status: 'running' | 'done' | 'error'
+}
 
 /** 工具调用前输出的说明文字 */
 export type PreambleStep = { type: 'text'; key: string; markdown: string }
 
-export type Step = SearchStep | OpenStep | FindStep | ReadLinkStep | ThinkingStep | PreambleStep
+export type Step = SearchStep | ThinkingStep | PreambleStep | ToolStep
 
 export type ReplyView = {
   steps: Step[]
@@ -88,18 +74,15 @@ export const getSiteName = (url: string) => {
 }
 
 const getStatus = (
-  result: WebSearchToolResultBlock | WebFetchToolResultBlock | undefined,
+  result: WebSearchToolResultBlock | undefined,
   streaming: boolean
 ): ToolStatus => {
   if (!result) {
     return streaming ? 'wip' : 'failed'
   }
-  if (result.type === 'web_search_tool_result') {
-    return result.content.some((item) => item.type === 'web_search_tool_result_error')
-      ? 'failed'
-      : 'done'
-  }
-  return result.content.type === 'web_fetch_result' ? 'done' : 'failed'
+  return result.content.some((item) => item.type === 'web_search_tool_result_error')
+    ? 'failed'
+    : 'done'
 }
 
 const mergeStatus = (statuses: ToolStatus[]): ToolStatus =>
@@ -181,9 +164,9 @@ const joinTextBlocks = (
 }
 
 export const buildReplyView = (reply: AssistantMessage, streaming: boolean): ReplyView => {
-  const results = new Map<string, WebSearchToolResultBlock | WebFetchToolResultBlock>()
+  const results = new Map<string, WebSearchToolResultBlock>()
   for (const block of reply.blocks) {
-    if (block.type === 'web_search_tool_result' || block.type === 'web_fetch_tool_result') {
+    if (block.type === 'web_search_tool_result') {
       results.set(block.tool_use_id, block)
     }
   }
@@ -195,13 +178,13 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
   let mergedThinking: ThinkingStep | null = null
   let pendingText: { index: number; text: string; citations?: TextCitation[] }[] = []
 
-  // 来源编号按搜索结果、打开的网页在回复中出现的顺序，与正文引用无关
+  // 来源编号按搜索结果在回复中出现的顺序，与正文引用无关
   for (const block of reply.blocks) {
     if (block.type !== 'server_tool_use') {
       continue
     }
     const result = results.get(block.id)
-    if (result?.type === 'web_search_tool_result') {
+    if (result) {
       for (const item of result.content) {
         if (item.type === 'web_search_result') {
           const source = registry.add(item.url, item.title, item.page_age, item)
@@ -210,12 +193,6 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
           }
         }
       }
-    } else if (
-      result?.type === 'web_fetch_tool_result' &&
-      result.content.type === 'web_fetch_result' &&
-      block.kind === 'deep_search'
-    ) {
-      registry.add(result.content.url, result.content.content.title, result.content.published_at)
     }
   }
 
@@ -231,7 +208,7 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
   }
 
   reply.blocks.forEach((block, index) => {
-    // 模板统一由 describeReply 展示，不能混入模型正文或工具步骤前的说明文字。
+    // 模板统一由 describeReply 展示，不混入模型正文或步骤说明。
     if (block.type === 'text' && block.isTemplate) {
       return
     }
@@ -253,95 +230,51 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
       }
       return
     }
+    if (block.type === 'tool_use') {
+      // 客户端工具调用由 ReplyArea 的独立工具行展示；其前后的正文分段。
+      flushPreamble()
+      steps.push({
+        type: 'tool',
+        key: block.id,
+        id: block.id,
+        name: block.name,
+        status: block.status,
+      })
+      return
+    }
     if (block.type !== 'server_tool_use') {
       return
     }
     const result = results.get(block.id)
-    // 只有签名、没有明文 URL 的网页仍用于请求，但没有可展示的链接。
-    if (
-      block.input.action === 'read_link' &&
-      !block.input.url &&
-      !(
-        result?.type === 'web_fetch_tool_result' &&
-        result.content.type === 'web_fetch_result' &&
-        result.content.url
-      )
-    ) {
-      return
-    }
     flushPreamble()
     const { kind, input } = block
     const status = getStatus(result, streaming)
     const last = steps.at(-1)
 
-    if (input.action === 'search') {
-      const { queries } = input
-      const found =
-        result?.type === 'web_search_tool_result'
-          ? result.content.flatMap((item) =>
-              item.type === 'web_search_result'
-                ? (registry.add(item.url, item.title, item.page_age, item) ?? [])
-                : []
-            )
-          : []
-      // 普通搜索按种类聚合到首次出现的位置；边想边搜只合并相邻、同种类的调用。
-      const target = isDeepSearchKind(kind)
-        ? last?.type === 'search' && last.kind === kind
-          ? last
-          : null
-        : mergedSearch.get(kind)
-      if (target) {
-        target.queries.push(...queries)
-        target.results.push(...found.filter((source) => !target.results.includes(source)))
-        target.status = mergeStatus([target.status, status])
-      } else {
-        const step: SearchStep = {
-          type: 'search',
-          key: block.id,
-          kind,
-          queries: [...queries],
-          results: found,
-          status,
-        }
-        steps.push(step)
-        if (!isDeepSearchKind(kind)) {
-          mergedSearch.set(kind, step)
-        }
-      }
-      return
-    }
-
-    const fetched = result?.type === 'web_fetch_tool_result' ? result.content : null
-    const url = input.url || (fetched?.type === 'web_fetch_result' ? fetched.url : '')
-    const page: PageItem = {
-      id: block.id,
-      url: isWebUrl(url) ? url : undefined,
-      title: (fetched?.type === 'web_fetch_result' ? fetched.content.title : null) || input.url,
-      status,
-    }
-    if (input.action === 'read_link') {
-      // 阅读链接仅展示进行态；成功、失败或中止后隐藏，原始结果仍保留用于后续请求。
-      if (status !== 'wip') {
-        return
-      }
-      if (last?.type === 'read_link') {
-        last.links.push(page)
-      } else {
-        steps.push({ type: 'read_link', links: [page] })
-      }
-    } else if (input.action === 'open_page') {
-      if (last?.type === 'open') {
-        last.pages.push(page)
-      } else {
-        steps.push({ type: 'open', pages: [page] })
-      }
+    const { queries } = input
+    const found = result
+      ? result.content.flatMap((item) =>
+          item.type === 'web_search_result'
+            ? (registry.add(item.url, item.title, item.page_age, item) ?? [])
+            : []
+        )
+      : []
+    const target = last?.type === 'search' && last.kind === kind ? last : mergedSearch.get(kind)
+    if (target) {
+      target.queries.push(...queries)
+      target.results.push(...found.filter((source) => !target.results.includes(source)))
+      target.status = mergeStatus([target.status, status])
     } else {
-      const item = { id: block.id, pattern: input.pattern, status }
-      if (last?.type === 'find') {
-        last.patterns.push(item)
-      } else {
-        steps.push({ type: 'find', patterns: [item] })
+      const step: SearchStep = {
+        type: 'search',
+        key: block.id,
+        kind,
+        queries: [...queries],
+        results: found,
+        status,
       }
+      steps.push(step)
+      mergedSearch.set(kind, step)
     }
   })
 
@@ -393,16 +326,7 @@ export const getAreaTitle = (
   }
   const last = view.steps.at(-1)
   if (last?.type === 'search' && last.status === 'wip') {
-    return translate(isImageSearchKind(last.kind) ? 'imageSearching' : 'deepSearchSearching')
-  }
-  if (
-    (last?.type === 'open' && last.pages.some((page) => page.status === 'wip')) ||
-    (last?.type === 'find' && last.patterns.some((item) => item.status === 'wip'))
-  ) {
-    return translate('groupTitleToolOpen')
-  }
-  if (last?.type === 'read_link' && last.links.some((link) => link.status === 'wip')) {
-    return translate('readingLink')
+    return translate('deepSearchSearching')
   }
   return translate('messageThinking')
 }

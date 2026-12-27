@@ -75,45 +75,8 @@ const toolFragment = (tool: ServerToolUseBlock, result: ReplyBlock | undefined):
       },
     ]
   }
-  // 成功结果的 URL / 标题用于展示，加密页面签名原样保存供后续请求恢复上下文。
-  if (input.action === 'read_link') {
-    return result?.type === 'web_fetch_tool_result' &&
-      result.kind === 'read_link' &&
-      result.content.type === 'web_fetch_result' &&
-      result.signature?.trim()
-      ? [
-          {
-            type: 'READ_LINK',
-            results: [
-              {
-                ...(result.content.url || input.url
-                  ? { url: result.content.url || input.url }
-                  : {}),
-                title: result.content.content.title,
-                signature: result.signature,
-              },
-            ],
-          },
-        ]
-      : []
-  }
-  const content = result?.type === 'web_fetch_tool_result' ? result.content : undefined
-  const page = content?.type === 'web_fetch_result' ? content : undefined
-  const status = !content ? 'WIP' : page ? 'FINISHED' : 'FAILED'
-  if (input.action === 'find_in_page') {
-    return [{ type: 'TOOL_FIND', status, pattern: input.pattern }]
-  }
-  return [
-    {
-      type: 'TOOL_OPEN',
-      status,
-      url: input.url || page?.url || null,
-      title: page?.content.title ?? null,
-      snippet: page ? '' : null,
-      site_name: null,
-      published_at: page ? isoOrNull(page.published_at) : null,
-    },
-  ]
+  // 当前网关只有 web_search 服务端工具；其他 action 不导出。
+  return []
 }
 
 /**
@@ -125,7 +88,7 @@ const assistantFragments = (message: AssistantMessage): Fragment[] => {
   const { blocks } = message
   const results = new Map<string, ReplyBlock>()
   for (const block of blocks) {
-    if (block.type === 'web_search_tool_result' || block.type === 'web_fetch_tool_result') {
+    if (block.type === 'web_search_tool_result') {
       results.set(block.tool_use_id, block)
     }
   }

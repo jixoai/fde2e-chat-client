@@ -245,3 +245,12 @@
     line-height: 22px;
   }
 }
+
+.modelRow {
+  flex-shrink: 0;
+  padding: 0 0 6px;
+}
+
+.modelPicker {
+  max-width: 100%;
+}
