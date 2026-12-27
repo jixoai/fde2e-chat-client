@@ -27,7 +27,7 @@ import {
   toRequestMessages,
   type InlineFilePart,
 } from './reply.js'
-import { isImage, resolveMimeType } from '../attachments.js'
+import { getFileViewType, isAcceptedExt, isImage, resolveMimeType } from '../attachments.js'
 import {
   actionForToolName,
   bridgeMessage,
@@ -55,7 +55,7 @@ import {
   type UserMessage,
 } from './types.js'
 
-/** 所有生成请求统一携带的助手身份说明（可由 Hive 配置覆盖） */
+/** 所有生成请求统一携带的助手身份说明（Hive 管理员提示词与小程序 system 追加在其后） */
 const DEFAULT_SYSTEM_PROMPT = '该助手为 DeepSeek，由深度求索公司创造。'
 /** 保留最近打开的详情；当前会话、生成中及尚未成功保存的会话不淘汰。 */
 const SESSION_CACHE_LIMIT = 5
@@ -725,7 +725,7 @@ export const continueReply = (sessionId: string, messageId: string) => {
   void streamReply(sessionId, reply, { history: path.slice(0, -2), question, prefix: previous })
 }
 
-type Request = { history: Message[]; question: UserMessage; prefix?: AssistantMessage }
+type Request = { history: Message[]; question: UserMessage; prefix?: AssistantMessage; system?: string }
 
 /**
  * 附件内联：从 IndexedDB 原件读取，图片转 base64 image 块，文本文件转 text 块。
@@ -760,7 +760,7 @@ const prepareInlineFiles = async (
         type: 'image',
         source: { type: 'base64', media_type: media, data: dataUrl.slice(comma + 1) },
       })
-    } else {
+    } else if (isAcceptedExt(file.name) && !isImage(getFileViewType(file.name))) {
       const text = await blob.text().catch(() => '')
       if (!text) {continue}
       const clipped = text.length > MAX_INLINE_TEXT_CHARS ? `${text.slice(0, MAX_INLINE_TEXT_CHARS)}\n…（已截断）` : text
@@ -932,7 +932,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       request.prefix,
       resolveFile
     )
-    const systemParts = [config.systemPrompt || DEFAULT_SYSTEM_PROMPT]
+    const systemParts = [DEFAULT_SYSTEM_PROMPT]
+    if (config.systemPrompt) {systemParts.push(config.systemPrompt)}
+    if (request.system) {systemParts.push(request.system)}
     const miniAppContext = miniAppSystemContext()
     if (miniAppContext) {
       systemParts.push(miniAppContext)
@@ -1061,7 +1063,6 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
  * 若该会话正在生成则拒绝并返回 false。
  */
 export const pushChatFromMiniApp = (text: string, system?: string): boolean => {
-  void system
   if (get().importingHistory || !get().ready) {
     return false
   }
@@ -1110,7 +1111,11 @@ export const pushChatFromMiniApp = (text: string, system?: string): boolean => {
     updatedAt: now,
   }))
   persist(sessionId)
-  void streamReply(sessionId, reply, { history, question })
+  void streamReply(sessionId, reply, {
+    history,
+    question,
+    ...(system ? { system } : {}),
+  })
   return true
 }
 
