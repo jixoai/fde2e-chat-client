@@ -10,6 +10,13 @@
 
 export type ChatModel = string
 
+/** 模型配置的思考强度档位（Hive 配置下发，透传到 output_config.effort） */
+export const THINKING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+export type ThinkingEffort = (typeof THINKING_EFFORTS)[number]
+
+export const isThinkingEffort = (value: unknown): value is ThinkingEffort =>
+  typeof value === 'string' && (THINKING_EFFORTS as readonly string[]).includes(value)
+
 // ---------- 响应：内容块 ----------
 
 /** 正文引用：服务端把模型的引用标记还原为来源，挂在对应文本块上 */
@@ -162,6 +169,8 @@ export type CreateMessageRequest = {
   system?: string
   messages: MessageParam[]
   thinking: { type: 'enabled' | 'disabled' }
+  /** Anthropic 标准思考强度字段（Magpie 在 deepseek host 识别 output_config.effort）；仅模型配置了 thinkingEffort 且思考开启时携带 */
+  output_config?: { effort?: ThinkingEffort }
   tools?: ToolDef[]
   max_tokens?: number
 }

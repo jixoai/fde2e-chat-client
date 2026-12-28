@@ -7,8 +7,11 @@ import {
   ensureHiveKey,
   fetchHiveChatConfig,
   getHiveToken,
+  normalizeModelConfigs,
   setHiveKeyMeta,
   useHiveSession,
+  type ChatModelConfig,
+  type ChatModelOption,
   type HiveChatAccount,
   type HiveKeyInfo,
   type HiveRuntimeConfig,
@@ -27,8 +30,10 @@ export type GatewayConfig = {
   apiKey: string
   /** 默认模型 */
   model: string
-  /** 可选模型（来自 /v1/models 或 Hive 配置） */
+  /** 可选模型 id 列表（由 modelOptions 派生，保持顺序） */
   models: string[]
+  /** 可选模型完整配置（来自 Hive 配置或 /v1/models，已归一化） */
+  modelOptions: ChatModelOption[]
   systemPrompt: string
   /** 是否展示模型选择器；缺省 true */
   showModelSelector: boolean
@@ -38,10 +43,13 @@ export type PublicChatConfig = {
   enabled?: boolean
   baseUrl?: string
   model?: string
-  models?: string[]
+  models?: ChatModelConfig[]
   systemPrompt?: string
   /** 是否展示模型选择器；缺省 true */
   showModelSelector?: boolean
+  /** 分组信息（Hive 解析后下发，仅展示/传递，不参与前端模型解析） */
+  groupKey?: string
+  groupName?: string
 }
 
 type RuntimeConfigState = {
@@ -142,6 +150,34 @@ const readLocalModel = (): string | null => {
   }
 }
 
+/** 解析默认模型：runtime.model 有效（在 models 中；models 为空时直接采用）→ models[0] → DEFAULT_MODEL */
+const resolveDefaultModel = (runtimeModel: string | undefined, models: string[]): string => {
+  const candidate = runtimeModel?.trim()
+  if (models.length === 0) {
+    return candidate || DEFAULT_MODEL
+  }
+  if (candidate && models.includes(candidate)) {
+    return candidate
+  }
+  return models[0] || DEFAULT_MODEL
+}
+
+/** 记忆的旧模型 id 若不在当前可选列表（如分组变更后）则回退默认模型。 */
+const resolveActiveModel = (
+  remembered: string | null | undefined,
+  models: string[],
+  defaultModel: string
+): string => {
+  const candidate = remembered?.trim()
+  if (!candidate) {
+    return defaultModel
+  }
+  if (models.length === 0 || models.includes(candidate)) {
+    return candidate
+  }
+  return defaultModel
+}
+
 /** Resolve the session's own Magpie gateway key (creating it on first use). */
 const resolveHiveSession = async (): Promise<{
   config: GatewayConfig | null
@@ -198,14 +234,17 @@ const resolveHiveSession = async (): Promise<{
     return { config: null, runtime, keyError: keyError ?? '专属 Magpie Key 尚未绑定' }
   }
   const baseUrl = (key.baseUrl || runtime?.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '')
-  const models = runtime?.models?.filter((item) => typeof item === 'string' && item) ?? []
+  const modelOptions = normalizeModelConfigs(runtime?.models)
+  const models = modelOptions.map((option) => option.id)
+  const defaultModel = resolveDefaultModel(runtime?.model, models)
   return {
     config: {
       source: 'hive',
       baseUrl,
       apiKey: key.apiKey,
-      model: readLocalModel()?.trim() || runtime?.model?.trim() || models[0] || DEFAULT_MODEL,
+      model: resolveActiveModel(readLocalModel(), models, defaultModel),
       models,
+      modelOptions,
       systemPrompt: runtime?.systemPrompt?.trim() || '',
       showModelSelector: runtime?.showModelSelector !== false,
     },
@@ -236,7 +275,9 @@ const resolveConfig = async (): Promise<{
   const remote = await fetchPublicConfig()
   if (remote?.enabled) {
     const baseUrl = (remote.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '')
-    const models = remote.models?.filter((item) => typeof item === 'string' && item) ?? []
+    const modelOptions = normalizeModelConfigs(remote.models)
+    const models = modelOptions.map((option) => option.id)
+    const defaultModel = resolveDefaultModel(remote.model, models)
     const localKey = readLocalApiKey()?.trim()
     if (localKey) {
       return {
@@ -244,8 +285,9 @@ const resolveConfig = async (): Promise<{
           source: 'local',
           baseUrl,
           apiKey: localKey,
-          model: readLocalModel()?.trim() || remote.model?.trim() || models[0] || DEFAULT_MODEL,
+          model: resolveActiveModel(readLocalModel(), models, defaultModel),
           models,
+          modelOptions,
           systemPrompt: remote.systemPrompt?.trim() || '',
           showModelSelector: remote.showModelSelector !== false,
         },
@@ -253,9 +295,11 @@ const resolveConfig = async (): Promise<{
           enabled: true,
           baseUrl,
           model: remote.model?.trim() || '',
-          models,
+          models: modelOptions,
           systemPrompt: remote.systemPrompt?.trim() || '',
           showModelSelector: remote.showModelSelector !== false,
+          ...(remote.groupKey ? { groupKey: remote.groupKey } : {}),
+          ...(remote.groupName ? { groupName: remote.groupName } : {}),
         },
         keyError: hive.keyError,
       }
@@ -266,9 +310,11 @@ const resolveConfig = async (): Promise<{
         enabled: true,
         baseUrl,
         model: remote.model?.trim() || '',
-        models,
+        models: modelOptions,
         systemPrompt: remote.systemPrompt?.trim() || '',
         showModelSelector: remote.showModelSelector !== false,
+        ...(remote.groupKey ? { groupKey: remote.groupKey } : {}),
+        ...(remote.groupName ? { groupName: remote.groupName } : {}),
       },
       keyError: hive.keyError,
     }
@@ -282,6 +328,7 @@ const resolveConfig = async (): Promise<{
         apiKey: localKey,
         model: readLocalModel()?.trim() || DEFAULT_MODEL,
         models: [],
+        modelOptions: [],
         systemPrompt: '',
         showModelSelector: true,
       },
@@ -323,17 +370,36 @@ export const initRuntimeConfig = (): Promise<void> => {
         if (generation !== loadGeneration) {
           return
         }
-        const ids = infos.map((item) => item.id)
+        const infoById = new Map(infos.map((item) => [item.id, item]))
         useRuntimeConfig.setState((state) => {
           if (!state.config || state.config.apiKey !== config.apiKey) {
             return state
           }
+          // Hive 配置声明了 models 时保持其顺序与字段，仅用 /v1/models 补 displayName；
+          // 否则用 /v1/models 全集（id + displayName）。
+          const modelOptions: ChatModelOption[] =
+            state.config.modelOptions.length > 0
+              ? state.config.modelOptions.map((option) => {
+                  if (option.displayName) {
+                    return option
+                  }
+                  const info = infoById.get(option.id)
+                  return info?.displayName ? { ...option, displayName: info.displayName } : option
+                })
+              : infos.map((info) => ({ id: info.id, displayName: info.displayName }))
+          const models = modelOptions.map((option) => option.id)
+          const defaultModel = resolveDefaultModel(
+            useRuntimeConfig.getState().hiveRuntime?.model,
+            models
+          )
           return {
             modelInfos: infos,
             config: {
               ...state.config,
-              // Hive 配置声明了 models 时以管理员为准，否则用 /v1/models 的全集
-              models: state.config.models.length > 0 ? state.config.models : ids,
+              models,
+              modelOptions,
+              // 记住的模型 id 不在新列表（分组变更等）时回退默认模型
+              model: resolveActiveModel(state.config.model, models, defaultModel),
             },
           }
         })
@@ -372,6 +438,23 @@ export const reloadRuntimeConfig = async (): Promise<void> => {
 
 export const getGatewayConfig = (): GatewayConfig | null => useRuntimeConfig.getState().config
 
+/** 当前模型配置项（按 config.model 查 modelOptions）；找不到返回 undefined */
+export const getModelOption = (
+  config: Pick<GatewayConfig, 'model' | 'modelOptions'> | null,
+  model = config?.model
+): ChatModelOption | undefined => {
+  if (!config || !model) {
+    return undefined
+  }
+  const found = config.modelOptions.find((option) => option.id === model)
+  if (found) {
+    return found
+  }
+  // Hive 配置未列出的模型（如默认模型或旧记忆 id）：若 /v1/models 有元信息则构造选项
+  const info = useRuntimeConfig.getState().modelInfos.find((item) => item.id === model)
+  return info ? { id: model, displayName: info.displayName } : undefined
+}
+
 /** 切当前模型（持久化到本机，优先级高于默认模型）。 */
 export const setActiveModel = (model: string) => {
   try {
@@ -379,9 +462,29 @@ export const setActiveModel = (model: string) => {
   } catch {
     // 存储不可用时只在内存生效
   }
-  useRuntimeConfig.setState((state) =>
-    state.config ? { config: { ...state.config, model } } : state
-  )
+  useRuntimeConfig.setState((state) => {
+    if (!state.config) {
+      return state
+    }
+    const config = state.config
+    if (config.modelOptions.some((option) => option.id === model)) {
+      return { config: { ...config, model } }
+    }
+    // 当前模型不在列表时补一条选项，保证当前模型选项可查（displayName 取 /v1/models）
+    const info = state.modelInfos.find((item) => item.id === model)
+    const option: ChatModelOption = info?.displayName
+      ? { id: model, displayName: info.displayName }
+      : { id: model }
+    const modelOptions = [...config.modelOptions, option]
+    return {
+      config: {
+        ...config,
+        model,
+        modelOptions,
+        models: modelOptions.map((item) => item.id),
+      },
+    }
+  })
 }
 
 export { DEFAULT_BASE_URL, DEFAULT_MODEL, CHAT_CONFIG_URL, HIVE_API_ORIGIN, HIVE_ENABLED }

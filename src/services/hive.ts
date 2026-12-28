@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { isThinkingEffort, type ThinkingEffort } from './api/types.js'
 
 /**
  * Hive chat 登录会话与登录者专属 Magpie Key。
@@ -30,14 +31,78 @@ export type HiveKeyInfo = {
   created?: boolean
 }
 
+/**
+ * 模型配置项：Hive 后端（含分组继承解析后）下发的最终模型列表条目。
+ * 旧/兜底格式可能是 string[]；统一经 normalizeModelConfigs 归一化。
+ */
+export type ChatModelOption = {
+  id: string
+  displayName?: string
+  thinkingEffort?: ThinkingEffort | null
+  maxContextTokens?: number | null
+}
+
+/** 模型列表条目原始形态：字符串（仅 id）或结构化对象 */
+export type ChatModelConfig = string | ChatModelOption
+
+/**
+ * 向前兼容归一化模型配置列表：
+ * - string → { id }
+ * - 去除非法/空 id、重复 id（保留首次出现）
+ * - 忽略非法 thinkingEffort、非法 displayName（非字符串/空串）
+ * - maxContextTokens 仅接受正整数（忽略 <=0、非整数、非数字）
+ */
+export const normalizeModelConfigs = (input: unknown): ChatModelOption[] => {
+  if (!Array.isArray(input)) {
+    return []
+  }
+  const result: ChatModelOption[] = []
+  const seen = new Set<string>()
+  for (const item of input) {
+    let option: ChatModelOption | null = null
+    if (typeof item === 'string') {
+      const id = item.trim()
+      if (id) {
+        option = { id }
+      }
+    } else if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
+      const record = item as Record<string, unknown>
+      if (typeof record.id === 'string' && record.id.trim()) {
+        option = { id: record.id.trim() }
+        if (typeof record.displayName === 'string' && record.displayName.trim()) {
+          option.displayName = record.displayName.trim()
+        }
+        if (isThinkingEffort(record.thinkingEffort)) {
+          option.thinkingEffort = record.thinkingEffort
+        }
+        if (
+          typeof record.maxContextTokens === 'number' &&
+          Number.isInteger(record.maxContextTokens) &&
+          record.maxContextTokens > 0
+        ) {
+          option.maxContextTokens = record.maxContextTokens
+        }
+      }
+    }
+    if (option && !seen.has(option.id)) {
+      seen.add(option.id)
+      result.push(option)
+    }
+  }
+  return result
+}
+
 export type HiveRuntimeConfig = {
   enabled: boolean
   baseUrl?: string
   model?: string
-  models?: string[]
+  models?: ChatModelConfig[]
   systemPrompt?: string
   /** 是否展示模型选择器（管理员可关闭）；缺省 true */
   showModelSelector?: boolean
+  /** 登录者分组信息（仅展示用，不参与模型解析逻辑） */
+  groupKey?: string
+  groupName?: string
 }
 
 export type HiveChatConfigResponse = {

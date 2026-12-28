@@ -140,6 +140,8 @@ export const en = {
   uploadRetry: '{message}. Click to retry',
   chatInputPlaceholderChat: 'Enter a message',
   deactivatedThinkTooltip: 'Think before responding to solve reasoning problems',
+  deactivatedThinkTooltipWithEffort:
+    'Think before responding to solve reasoning problems (effort {effort})',
   thinkingSwitch: 'DeepThink',
   deactivatedSearchTooltip: 'Search the web when necessary',
   search: 'Search',

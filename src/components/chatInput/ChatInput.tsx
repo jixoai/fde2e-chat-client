@@ -27,6 +27,7 @@ import { ACCEPT } from '../../services/attachments.js'
 import { DraftAttachments } from './DraftAttachments.js'
 import { useTranslate } from '../../i18n/index.js'
 import { ModelPicker } from '../settings/ModelPicker.js'
+import { getModelOption, useRuntimeConfig } from '../../services/config.js'
 import styles from './ChatInput.module.css'
 
 /** 输入框：自适应高度的文本框 + 文件 + 深度思考与智能搜索开关 + 发送 / 停止 */
@@ -45,6 +46,12 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     (state) => sessionId !== null && Object.hasOwn(state.streaming, sessionId)
   )
   const thinking = useSettings((state) => state.thinking)
+  const config = useRuntimeConfig((state) => state.config)
+  // 当前模型的思考强度（仅用于提示，不改变开关交互；未配置时沿用原文案）
+  const thinkingEffort = getModelOption(config)?.thinkingEffort
+  const thinkTooltip = thinkingEffort
+    ? t('deactivatedThinkTooltipWithEffort', { effort: thinkingEffort })
+    : t('deactivatedThinkTooltip')
   const importingHistory = useChatStore((state) => state.importingHistory)
   const isMobile = useIsMobile()
   const search = useSettings((state) => state.search)
@@ -156,11 +163,15 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
       <div className={styles.functionRow}>
         {/* 深度思考 / 智能搜索开关，tooltip 在按钮上方 */}
         <div ref={togglesRef} className={styles.toggles}>
-          <Tooltip content={t('deactivatedThinkTooltip')}>
+          <Tooltip content={thinkTooltip}>
             <button
               type="button"
               className={clsx(styles.toggle, thinking && styles.selected)}
-              aria-label={t('thinkingSwitch')}
+              aria-label={
+                thinkingEffort
+                  ? `${t('thinkingSwitch')}（${thinkingEffort}）`
+                  : t('thinkingSwitch')
+              }
               aria-pressed={thinking}
               onClick={() => setThinking(!thinking)}
             >

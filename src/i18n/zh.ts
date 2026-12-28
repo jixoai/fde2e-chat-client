@@ -132,6 +132,7 @@ export const zh = {
   uploadRetry: '{message}，点击重试',
   chatInputPlaceholderChat: '请输入消息',
   deactivatedThinkTooltip: '先思考后回答，解决推理问题',
+  deactivatedThinkTooltipWithEffort: '先思考后回答，解决推理问题（强度 {effort}）',
   thinkingSwitch: '深度思考',
   deactivatedSearchTooltip: '按需搜索网页',
   search: '智能搜索',

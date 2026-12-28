@@ -9,7 +9,7 @@ import type {
   ToolDef,
   ToolResultParam,
 } from '../api/types.js'
-import { HIVE_ENABLED, getGatewayConfig, useRuntimeConfig } from '../config.js'
+import { HIVE_ENABLED, getGatewayConfig, getModelOption, useRuntimeConfig } from '../config.js'
 import { useSettings } from '../settings.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
 import * as db from './db.js'
@@ -28,6 +28,7 @@ import {
   type InlineFilePart,
 } from './reply.js'
 import { getFileViewType, isAcceptedExt, isImage, resolveMimeType } from '../attachments.js'
+import { buildThinkingFields, trimMessagesForContext } from './context.js'
 import {
   actionForToolName,
   bridgeMessage,
@@ -945,8 +946,20 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     const search = initial.search ?? false
     const tools = buildTools(search)
     const model = config.model
+    const modelOption = getModelOption(config, model)
+    // 用户思考开关开启且当前模型配置了合法 thinkingEffort 时，随请求带 output_config.effort；
+    // 开关关闭或无强度配置保持原行为（每轮工具循环使用同一份字段）
+    const thinking = initial.thinking ?? false
+    const thinkingFields = buildThinkingFields(thinking, modelOption?.thinkingEffort)
+    const maxContextTokens = modelOption?.maxContextTokens ?? null
+    // 固定开销（系统提示词 + 工具定义 JSON）计入上下文预算
+    const overheadChars = system.length + (tools.length > 0 ? JSON.stringify(tools).length : 0)
+    const overheadText = 'x'.repeat(overheadChars)
 
-    let roundMessages: MessageParam[] = baseMessages
+    let roundMessages: MessageParam[] = trimMessagesForContext(baseMessages, {
+      maxContextTokens,
+      overheadText,
+    })
     for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
       const startIndex = reply.blocks.length
       const blockIndexes = new Map<number, number>()
@@ -954,7 +967,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         model,
         system,
         messages: roundMessages,
-        thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
+        ...thinkingFields,
         max_tokens: DEFAULT_MAX_TOKENS,
         ...(tools.length > 0 ? { tools } : {}),
       }
@@ -1025,11 +1038,16 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         reply = settleReply(reply, 'done', Date.now())
         break
       }
-      roundMessages = [
-        ...roundMessages,
-        { role: 'assistant', content: assistantContent },
-        { role: 'user', content: executed.results },
-      ]
+      // 工具循环新增的消息同样计入 maxContextTokens 预算：
+      // 保留本轮完整配对（assistant tool_use + user tool_result），超预算时由裁剪函数整轮保护当前轮
+      roundMessages = trimMessagesForContext(
+        [
+          ...roundMessages,
+          { role: 'assistant', content: assistantContent },
+          { role: 'user', content: executed.results },
+        ],
+        { maxContextTokens, overheadText }
+      )
     }
   } catch (error) {
     if (controller.signal.aborted) {

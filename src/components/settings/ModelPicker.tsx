@@ -17,28 +17,34 @@ export const ModelPicker = ({ className }: { className?: string }) => {
     if (!config) {
       return []
     }
-    const list = config.models ?? []
-    if (list.length === 0 && !config.model) {
+    const options = config.modelOptions ?? []
+    // 列表为空且无默认模型时不渲染
+    if (options.length === 0 && !config.model) {
       return []
     }
     const infos = new Map(modelInfos.map((info) => [info.id, info]))
-    return list.map((id) => {
-      const info = infos.get(id)
-      const name = info?.displayName || id
-      return { value: id, label: name === id ? id : `${name} (${id})` }
+    return options.map((option) => {
+      const info = infos.get(option.id)
+      // 显示名优先级：Hive 配置 displayName → /v1/models displayName → id（不再拼 (id) 后缀）
+      const label = option.displayName || info?.displayName || option.id
+      return { value: option.id, label }
     })
   }, [config, modelInfos])
 
   if (!config || config.showModelSelector === false || options.length === 0) {
     return null
   }
+  const infos = new Map(modelInfos.map((info) => [info.id, info]))
+  const currentOption = config.modelOptions?.find((option) => option.id === config.model)
+  const currentLabel =
+    currentOption?.displayName || infos.get(config.model)?.displayName || config.model
   return (
     <Select
       ariaLabel={t('modelSelectLabel')}
       className={className}
       value={config.model}
       options={options}
-      placeholder={config.model}
+      placeholder={currentLabel}
       onChange={(value) => setActiveModel(value)}
     />
   )
