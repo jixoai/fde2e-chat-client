@@ -2,9 +2,29 @@
 
 [English](README.md) | 简体中文
 
-基于 DeepSeek API 的静态聊天示例。无需应用后端，浏览器直接请求配置的 API 服务。
+fork 自 [deepseek-ai/chat-demo](https://github.com/deepseek-ai/chat-demo)，部署在
+[chat.fde2e.com](https://chat.fde2e.com)。仍是纯静态前端，无需应用后端。
 
-点击 [在线体验](https://deepseek-ai.github.io/chat-demo/) 即可使用，也可以前往 [Releases](https://github.com/deepseek-ai/deepseek-chat-demo/releases) 下载压缩包，解压后双击 `index.html` 在本地使用，无需安装或构建。首次使用时，请在设置中填写 API Key。
+Fork 变更：
+
+- 默认网关为 Anthropic 兼容的 `https://fde2e.aiweb.xin`（`/v1/messages`、`/v1/models`），构建时可用 `API_ORIGIN` 覆盖。
+- 登录走 Hive 的 OIDC 授权码 + PKCE（公共客户端 `chat-web`，scope `openid profile`），
+  再用 OIDC access token 换取 chat 站点 Bearer 会话（`POST /api/chat/auth/oidc/exchange`）；
+  chat 页面不直接收密码。首次使用时 Hive 为登录者创建并绑定专属 Magpie Key
+  （`/api/chat/key/ensure`），从不暴露共享管理员 Key。匿名
+  `GET https://hive.fde2e.com/api/chat/public-config` 只含模型/提示词配置。
+- 模型配置由 Hive 下发：每条模型含 `id`、`displayName`、`thinkingEffort`
+  （`low`/`medium`/`high`/`xhigh`/`max` 或 null）、`maxContextTokens`（或 null）。
+  模型选择器只在输入框行内显示 `displayName`（依次回退 `/v1/models` 显示名、id）；
+  思考开关开启且模型配置了 `thinkingEffort` 时请求带 `thinking: { type: "enabled" }`
+  与 `output_config: { effort }`，关闭时只带 `thinking: { type: "disabled" }`；
+  `maxContextTokens` 非空时按估算 token 截断最早的完整对话轮次。Hive 可通过
+  `showModelSelector` 隐藏选择器。
+- 单文件 HTML 小程序：内置 3D 中国象棋（仅人类与智能体对弈）等预设，支持导入、
+  postMessage 桥接、工具调用与 `pushChat`；设置中的「小程序调试面板」默认关闭，开启后
+  显示贴边浮动球，可查看日志、手动调用工具/触发推送。详见 [MINIAPP.md](MINIAPP.md)。
+- 移除网关不提供的 DeepSeek 专属功能（文件 API、自动标题、语音输入/朗读、位置设置）；
+  附件以内联图片/文本块发送。
 
 ## 运行
 
@@ -29,19 +49,18 @@ pnpm build
 
 ## 功能
 
-- 多会话、自动标题、重命名与删除；编辑提问、重新生成和切换消息分支。
-- 流式回答、深度思考、智能搜索、链接阅读与来源引用；支持停止和符合条件的继续生成。
-- 附件上传、粘贴与拖拽，语音输入和回复朗读；移动端录音时输入框首行显示实时频谱。
-- Markdown、代码高亮、KaTeX 公式和 Mermaid 图表。
-- 简体中文与英文、浅色与深色主题、移动端布局、位置设置、历史导入导出。
+- 多会话、重命名与删除；编辑提问、重新生成和切换消息分支（IndexedDB 本地存储）。
+- 流式回答、深度思考（含模型思考强度）、智能搜索与引用、停止/继续。
+- 附件粘贴、拖拽与选择（图片/文本内联）；Markdown、代码高亮、KaTeX、Mermaid。
+- 简体中文与英文、浅色/深色主题、移动端布局、输入框行内模型选择器、小程序面板与调试抽屉、顶部 fde2e LOGO、历史导入导出。
 
 ## 数据
 
-API Key 和设置保存在浏览器 localStorage，会话及附件原件保存在 IndexedDB，本地数据按浏览器用户配置和站点源（origin）隔离。发送对话、上传附件和使用语音功能时，相应内容会提交给配置的 API 服务。
+Hive chat 会话令牌与设置保存在浏览器 localStorage，登录者专属 Magpie Key 仅在当前页面内存中持有（不落盘）；会话及附件原件保存在 IndexedDB，本地数据按浏览器用户配置和站点源（origin）隔离。发送对话、上传附件时，相应内容会提交给配置的 API 服务；小程序文件保存在 IndexedDB（`fde2e-miniapp`）。
 
 设置中的历史导入导出使用 ZIP 格式。导入会在确认并校验成功后替换全部本地会话和附件；导出包含会话与本地可用的图片原件，不包含 API Key、设置或非图片附件原件。格式与保留范围见[历史导入导出](src/services/chat/history/README.md)。
 
-设置 → 数据管理 → 删除所有对话，会在确认后清空全部本地会话、附件原件和未发送的草稿，停止正在生成的回复并回到新对话。API Key 和其他设置保留，已上传到 API 服务的文件不受影响。
+设置 → 数据管理 → 删除所有对话，会在确认后清空全部本地会话、附件原件和未发送的草稿，停止正在生成的回复并回到新对话。设置保留，已上传到 API 服务的文件不受影响。
 
 ## 开发
 
@@ -53,20 +72,20 @@ API Key 和设置保存在浏览器 localStorage，会话及附件原件保存�
 | `pnpm lint`   | oxlint 检查         |
 | `pnpm format` | oxfmt 格式化        |
 
-[rspack.config.ts](rspack.config.ts) 默认连接 `https://api.deepseek.com`。`createConfig({ apiOrigin, devServer })` 支持自定义 API 地址和开发服务器代理。
-
-聊天默认使用 `deepseek-flash`，通过 Anthropic 兼容的 Messages / Files API 通信；语音使用 ASR / TTS 接口。请求使用搜索、链接阅读、标题和 `latest_reminder` 等扩展，接入服务需支持相应能力。附件实际支持的格式以服务端校验为准。
+[rspack.config.ts](rspack.config.ts) 默认连接 `https://fde2e.aiweb.xin`，`CHAT_CONFIG_URL` / `HIVE_API_ORIGIN` 可覆盖 Hive 端点（`HIVE_API_ORIGIN` 置空即关闭 Hive 登录并回退浏览器本地 Key）。`createConfig({ apiOrigin, devServer })` 支持自定义 API 地址和开发服务器代理。
 
 ```text
 src/
   app/                 应用布局、主题与全局样式
-  components/          聊天、设置、Markdown 等界面组件
+  components/          聊天、设置、小程序面板与调试、Markdown 等界面组件
   i18n/                中英文文案
   services/
     api/               API 请求、SSE 与协议类型
-    chat/              会话、消息分支、本地存储与历史导入导出
+    chat/              会话、消息分支、工具循环、上下文/思考字段、本地存储与历史导入导出
+    miniapp/           单文件 HTML 校验/注入、iframe 桥接、预设、调试日志
+    config.ts          运行时配置（Hive 登录 → 专属 Magpie Key → 本地 Key 回退，模型选项归一/默认回退）
+    hive.ts            Hive OIDC（PKCE）登录、chat 会话与专属 Key 端点
     markdown/          Markdown 解析、代码高亮与图表
-    speech/            录音与朗读
   utils/               通用工具
 ```
 

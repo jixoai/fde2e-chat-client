@@ -8,9 +8,12 @@ application backend.
 
 ## Import and storage
 
-- Import an `.html` / `.htm` file from the "小程序" panel. Files are validated
-  (single file, no relative/resource URLs, size ≤ 4 MB) and stored in IndexedDB
-  database `fde2e-miniapp` (store `apps`).
+- Open a built-in preset from the "小程序" panel (3D Xiangqi human-vs-AI, Gomoku,
+  Dou Dizhu, Guandan, dice, math exercise) or import an `.html` / `.htm` file. Presets
+  use the same validation/injection/storage path as imports and deduplicate by content
+  hash (existing records keep their meta). Files are validated (single file, no
+  relative/resource URLs, size ≤ 4 MB) and stored in IndexedDB database `fde2e-miniapp`
+  (store `apps`).
 - Before rendering, the host injects the bridge runtime script (id
   `fde2e-miniapp-bridge`) and strips any previous copy so reloads are
   idempotent.
@@ -83,6 +86,19 @@ results are marked untrusted and clamped to 8 KB.
 Limits: tool args ≤ 32 KB, tool result ≤ 8 KB, tool timeout 6 s
 (`html_wait` 12 s), bridge message ≤ 64 KB, `pushChat` text ≤ 4 KB.
 
+## Debug panel
+
+Settings → "小程序调试面板" (localStorage `chat-demo:miniapp-debug`, off by default).
+When enabled, an edge-docked floating ball appears; clicking it opens a drawer with:
+
+- log tabs/filter by category (tool, semantic, host-call, push-chat, error, lifecycle),
+  ring buffer of the latest 300 entries, secrets (apiKey/token/authorization/password/
+  secret/cookie) redacted, payloads clamped;
+- manual invocation: call DOM or semantic tools, `pushChat`, reload the active app,
+  refresh and inspect the active app snapshot (`getState`/actions).
+
+The panel only instruments the host bridge when the switch is on.
+
 ## Host-side chat loop
 
 For each chat turn the host sends the conversation plus tool definitions to
@@ -92,20 +108,39 @@ host executes each client tool (iframe bridge or DOM tool) and appends
 
 ## Runtime configuration
 
-The host resolves its gateway config at startup:
+The host resolves its gateway config at startup. Login uses Hive's OIDC
+authorization-code flow with PKCE (public client `chat-web`, scopes `openid profile`,
+redirect `${origin}/`): the browser saves `state` + `code_verifier` in sessionStorage,
+redirects to `https://hive.fde2e.com/oauth/authorize`, exchanges the code at
+`POST /oauth/token`, then exchanges the OIDC access token for the chat-site Bearer token
+at `POST /api/chat/auth/oidc/exchange`. The OIDC token is held only in memory; the chat
+token is stored in localStorage (`chat-demo:hive-token`). There is no password form in
+the chat client.
 
-1. If the visitor is signed in to Hive (`POST https://hive.fde2e.com/api/chat/auth/login`),
-   the host fetches the user's own Magpie gateway key via `POST /api/chat/key/ensure`
-   (created and bound on first use to the default Magpie instance, `fde2e.aiweb.xin`)
-   and reads `{ config: { baseUrl, model, models, systemPrompt } }` from
-   `GET /api/chat/config`. The key belongs to the logged-in user only; response
-   bodies never contain a shared administrator key.
+1. If the visitor is signed in to Hive, the host fetches the user's own Magpie gateway
+   key via `POST /api/chat/key/ensure` (created and bound on first use to the Magpie
+   service bound in Hive config) and reads
+   `{ config: { enabled, baseUrl, showModelSelector, model, models: ChatModelConfig[],
+   systemPrompt, groupKey }, key, account }` from `GET /api/chat/config`, where
+   `ChatModelConfig = { id, displayName, thinkingEffort, maxContextTokens }` (all four
+   fields always present; null means unset). The key belongs to the logged-in user only;
+   response bodies never contain a shared administrator key.
 2. Otherwise `GET https://hive.fde2e.com/api/chat/public-config` (built-in default;
-   override with `CHAT_CONFIG_URL` at build time) returns model/prompt settings only.
-   If a browser-local API key (`chat-demo:api-key`) is configured in Settings, it is
-   used as a fallback.
+   override with `CHAT_CONFIG_URL` at build time) returns the resolved anonymous
+   (`normal` group) model/prompt settings and `groupKey`. If a browser-local API key
+   (`chat-demo:api-key`) is configured in Settings, it is used as a fallback.
 3. With Hive disabled (`HIVE_API_ORIGIN` empty at build time), only the local key
    fallback applies.
+
+Model behavior: the picker displays `displayName` only (no `(id)` suffix). Thinking on
+plus a configured `thinkingEffort` sends `thinking: { type: "enabled" }` and
+`output_config: { effort }`; thinking off sends only `thinking: { type: "disabled" }`.
+A non-null `maxContextTokens` trims estimated tokens of the oldest full rounds client
+side (system prompt/tools counted) while keeping the current question and tool pairing.
+`models: []` means use the gateway `/v1/models` list; when Hive supplies models, that
+order and any display names from Hive take priority, and missing display names are
+filled from `/v1/models`. A remembered model id that is no longer offered falls back to
+the configured default (`config.model` → first model → built-in default).
 
 `API_ORIGIN` (default `https://fde2e.aiweb.xin`) sets the default gateway, and
 `HIVE_API_ORIGIN` (derived from `CHAT_CONFIG_URL`) sets the Hive API origin used for

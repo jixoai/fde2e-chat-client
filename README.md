@@ -8,13 +8,29 @@ Fork changes:
 
 - Default gateway is the Anthropic-compatible `https://fde2e.aiweb.xin` (`/v1/messages`,
   `/v1/models`); `API_ORIGIN` overrides it at build time.
-- Users sign in with their Hive account (username/email + password). On first use Hive
-  binds the logged-in user to the default Magpie instance (`fde2e.aiweb.xin`) and creates
-  that user's own Magpie gateway key; chat.fde2e.com fetches it per session from Hive
-  (`/api/chat/key/ensure`) and never exposes a shared administrator key. The anonymous
-  `GET https://hive.fde2e.com/api/chat/public-config` only carries model/prompt settings.
-  `CHAT_CONFIG_URL` / `HIVE_API_ORIGIN` override the Hive endpoints at build time; an
-  empty `HIVE_API_ORIGIN` disables Hive login and falls back to a browser-local key.
+- Users sign in through Hive's OIDC authorization-code + PKCE flow (public client
+  `chat-web`, scopes `openid profile`) and exchange the OIDC access token for a chat-site
+  Bearer session (`POST /api/chat/auth/oidc/exchange`); the chat page never asks for a
+  password directly. On first use Hive binds the logged-in user to the configured Magpie
+  service and creates that user's own Magpie gateway key; chat.fde2e.com fetches it per
+  session from Hive (`/api/chat/key/ensure`) and never exposes a shared administrator key.
+  The anonymous `GET https://hive.fde2e.com/api/chat/public-config` only carries
+  model/prompt settings. `CHAT_CONFIG_URL` / `HIVE_API_ORIGIN` override the Hive endpoints
+  at build time; an empty `HIVE_API_ORIGIN` disables Hive login and falls back to a
+  browser-local key.
+- Model configuration comes from Hive: each model entry has `id`, `displayName`,
+  `thinkingEffort` (`low`/`medium`/`high`/`xhigh`/`max` or null) and `maxContextTokens`
+  (or null). The model picker shows only `displayName` (falling back to `/v1/models`
+  display name, then id). When the thinking toggle is on and the selected model defines a
+  `thinkingEffort`, the request carries `thinking: { type: "enabled" }` plus
+  `output_config: { effort }`; with thinking off only `thinking: { type: "disabled" }` is
+  sent. A non-null `maxContextTokens` trims the oldest full conversation rounds before
+  sending. The same picker lives in the composer row and can be hidden by Hive
+  (`showModelSelector`).
+- Built-in single-file HTML mini-app presets (3D Xiangqi human-vs-AI, Gomoku, Dou Dizhu,
+  Guandan, dice, math) open from the mini-app panel; Settings → Mini-app debug panel is
+  off by default and, when enabled, adds an edge-docked floating ball that opens the debug
+  drawer (tool/semantic/host-call/push-chat logs, manual tool calls, push-chat, reload).
 - Single-file HTML mini-apps run in a sandboxed iframe with a postMessage bridge: the AI
   can drive them through DOM/semantic tools, apps can push chat messages or call the
   model. See [MINIAPP.md](MINIAPP.md).
@@ -29,7 +45,8 @@ Fork changes:
 - Streaming replies, thinking, smart web search with citations, stop/continue.
 - Inline image/text attachments (paste, drag and drop, picker); Markdown, syntax
   highlighting, KaTeX, Mermaid.
-- Simplified Chinese and English, light/dark themes, model picker, mini-app panel.
+- Simplified Chinese and English, light/dark themes, composer model picker, mini-app
+  panel with presets and debug drawer, fde2e brand mark in the header.
 - Import/export of chat history.
 
 ## Getting started
@@ -83,8 +100,10 @@ src/
     api/               Anthropic-compatible gateway requests, SSE, and protocol types
     chat/              Conversations, tool loop, message branches, storage, import/export
     miniapp/           Single-file HTML validation/injection, iframe bridge, storage, tools
-    config.ts          Runtime config (Hive login → own Magpie key → local key fallback)
-    hive.ts            Hive chat auth session (Bearer token) + own-key endpoints
+    config.ts          Runtime config (Hive login → own Magpie key → local key fallback,
+                       model option normalization/default fallback)
+    hive.ts            Hive OIDC (PKCE) login, chat session, own-key + runtime config
+    chat/context.ts    Thinking fields (output_config.effort) + context-token trimming
     markdown/          Markdown parsing, syntax highlighting, and diagrams
   utils/               Shared utilities
 ```
