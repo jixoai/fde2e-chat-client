@@ -21,7 +21,7 @@ import {
   startHiveOidcLogin,
   type HiveOidcCallbackResult,
 } from '../services/hive.js'
-import { setMiniAppPanelOpen, useMiniApp } from '../services/miniapp/host.js'
+import { closeMiniApp, setMiniAppPanelOpen, useMiniApp } from '../services/miniapp/host.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
 import { closeSearchPanel } from '../components/search/searchPanelState.js'
 import { SessionView } from '../components/session/SessionView.js'
@@ -86,6 +86,9 @@ export const App = () => {
   const runtimeReady = useRuntimeConfig((state) => state.ready)
   const config = useRuntimeConfig((state) => state.config)
   const loadError = useRuntimeConfig((state) => state.loadError)
+  // Hive 模式下未登录/登录失效（配置为空）时，即使当前有历史会话也展示登录引导，
+  // 不渲染 SessionView 或输入框（会话失效不回退本地 Key）。
+  const showHiveGate = HIVE_ENABLED && runtimeReady && !config
   const [oidcChecking, setOidcChecking] = useState(() => hasHiveOidcCallbackParams())
   const [oidcError, setOidcError] = useState<string | null>(null)
   const [oidcRedirecting, setOidcRedirecting] = useState(false)
@@ -102,6 +105,13 @@ export const App = () => {
 
   // 搜索结果面板只属于当前会话
   useEffect(closeSearchPanel, [activeId])
+  // 回到 Hive 登录引导时收起小程序面板，避免未登录状态下残留在右侧
+  useEffect(() => {
+    if (showHiveGate) {
+      setMiniAppPanelOpen(false)
+      closeMiniApp()
+    }
+  }, [showHiveGate])
   // 移动端选中会话、切换布局后收起抽屉
   useEffect(closeMobileSider, [activeId, isMobile])
 
@@ -234,7 +244,7 @@ export const App = () => {
                     ) : null}
                   </div>
                 </div>
-              ) : session ? (
+              ) : session && !showHiveGate ? (
                 <SessionView
                   session={session}
                   streaming={streaming}
@@ -243,7 +253,7 @@ export const App = () => {
               ) : (
                 <Welcome />
               )}
-              {!panelOpen ? (
+              {!panelOpen && !showHiveGate ? (
                 <div className={styles.miniAppLauncher}>
                   <Tooltip content={t('miniAppButton')} placement="bottom">
                     <button

@@ -406,6 +406,12 @@ export const initRuntimeConfig = (): Promise<void> => {
         if (generation !== loadGeneration) {
           return
         }
+        // Hive 配置已声明 models 时，/v1/models 仅用于补 displayName；其失败（例如
+        // 余额为 0 被 Magpie off-key 的 401）不应阻塞对话或弹出模型列表错误横幅，
+        // 实际对话请求会把网关错误映射为余额不足提示。
+        if (config.source === 'hive' && config.modelOptions.length > 0) {
+          return
+        }
         const message = error instanceof Error ? error.message : String(error)
         useRuntimeConfig.setState({ loadError: message })
       }
