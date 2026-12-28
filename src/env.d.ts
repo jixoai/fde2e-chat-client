@@ -5,6 +5,12 @@ declare module '*.module.css' {
 
 declare module '*.css' {}
 
+/** 单文件 HTML 预设经 asset/source 导入为字符串 */
+declare module '*.html' {
+  const html: string
+  export default html
+}
+
 /** 公开 API 的地址，见 rspack.config.ts 的 createConfig */
 declare const __API_ORIGIN__: string
 

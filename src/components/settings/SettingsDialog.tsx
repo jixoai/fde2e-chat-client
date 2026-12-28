@@ -20,6 +20,7 @@ import { useIsMobile } from '../../app/viewport.js'
 import { useChatStore } from '../../services/chat/store.js'
 import {
   setLocale,
+  setMiniappDebug,
   setThemePreference,
   useSettings,
   type ThemePreference,
@@ -100,6 +101,7 @@ const SettingsContent = ({
             <>
               <ThemeSetting />
               <LocaleSetting />
+              <MiniAppDebugSetting />
             </>
           ) : (
             <>
@@ -303,6 +305,33 @@ const ThemeSetting = () => {
         ))}
       </div>
     </div>
+  )
+}
+
+/** 小程序调试面板开关（默认关闭；开启后页面显示调试浮球） */
+const MiniAppDebugSetting = () => {
+  const t = useTranslate()
+  const enabled = useSettings((state) => state.miniappDebug)
+  const label = t('miniAppDebugSettingLabel')
+  return (
+    <SettingCell
+      label={label}
+      description={t('miniAppDebugSettingDescription')}
+      status={null}
+      action={
+        <button
+          type="button"
+          role="switch"
+          aria-checked={enabled}
+          aria-label={label}
+          className={clsx(styles.switch, enabled && styles.switchOn)}
+          data-testid="miniapp-debug-switch"
+          onClick={() => setMiniappDebug(!enabled)}
+        >
+          <span className={styles.switchThumb} />
+        </button>
+      }
+    />
   )
 }
 

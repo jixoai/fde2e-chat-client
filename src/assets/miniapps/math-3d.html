@@ -1,0 +1,1845 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#F6F4EE">
+<title>加法练习 · 3D</title>
+<meta name="description" content="加法练习 · 3D：暖光书桌上的象牙数字积木与深绿玻璃结果牌，两位数口算与挑战。">
+<meta name="application-name" content="加法练习 · 3D">
+<meta name="fde2e-app-id" content="html-add000000001">
+<link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdCb3g9JzAgMCA2NCA2NCc+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSdnJyB4MT0nMCcgeTE9JzAnIHgyPScxJyB5Mj0nMSc+PHN0b3Agb2Zmc2V0PScwJyBzdG9wLWNvbG9yPScjMUM2QjUzJy8+PHN0b3Agb2Zmc2V0PScxJyBzdG9wLWNvbG9yPScjMEIzRDJFJy8+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+PHJlY3Qgd2lkdGg9JzY0JyBoZWlnaHQ9JzY0JyByeD0nMTYnIGZpbGw9J3VybCgjZyknLz48cmVjdCB4PSc0LjUnIHk9JzQuNScgd2lkdGg9JzU1JyBoZWlnaHQ9JzU1JyByeD0nMTIuNScgZmlsbD0nbm9uZScgc3Ryb2tlPScjRThCRjdBJyBzdHJva2Utb3BhY2l0eT0nLjgnIHN0cm9rZS13aWR0aD0nMS41Jy8+PHRleHQgeD0nMzInIHk9JzQ1JyBmb250LWZhbWlseT0nU29uZ3RpIFNDLFNUU29uZyxzZXJpZicgZm9udC1zaXplPSczMicgZm9udC13ZWlnaHQ9JzcwMCcgdGV4dC1hbmNob3I9J21pZGRsZScgZmlsbD0nI0ZGRjNEOCc+5YqgPC90ZXh0Pjwvc3ZnPg==">
+<script>
+(function () {
+  try {
+    var dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+  } catch (error) {
+    document.documentElement.setAttribute("data-theme", "light");
+  }
+})();
+</script>
+<style>
+:root {
+  color-scheme: light;
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --font-serif: "Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC", "SimSun", Georgia, serif;
+  --bg: #F6F4EE;
+  --ink: #14201B;
+  --ink-strong: #0B1511;
+  --muted: #5B675F;
+  --faint: #77827B;
+  --card: #FFFFFF;
+  --glass-bg: rgba(255, 255, 255, .74);
+  --glass-strong: rgba(255, 255, 255, .9);
+  --glass-border: rgba(20, 32, 27, .12);
+  --glass-highlight: rgba(255, 255, 255, .85);
+  --glass-shadow: 0 18px 50px rgba(20, 32, 27, .14);
+  --brand: #0F7A5A;
+  --brand-ink: #0B3D2E;
+  --brand-soft: #DDF3E8;
+  --brand-line: #A9D9C6;
+  --gold: #B07A2A;
+  --gold-strong: #8A5A22;
+  --gold-hi: #F2D29A;
+  --gold-line: #D9BD86;
+  --danger: #B3261E;
+  --ivory: #F7F0E3;
+  --focus: #B07A2A;
+  --btn-soft: rgba(20, 32, 27, .045);
+  --pill-bg: rgba(255, 255, 255, .62);
+  --status-dot: #B07A2A;
+  --desk: #F3E9D8;
+  --desk-deep: #E9D8BC;
+  --paper: #F7EFE1;
+  --paper-hi: #FFF9ED;
+  --paper-line: rgba(20, 32, 27, .05);
+  --lamp: rgba(255, 236, 196, .9);
+  --wood-edge: #B98A50;
+  --wood-edge-2: #8F6030;
+  --block-ivory: linear-gradient(150deg, #FFFDF6 0%, #F8F0E0 56%, #EADCC2 100%);
+  --block-side-a: #F1CA8E;
+  --block-side-b: #E3AC5C;
+  --block-side-c: #B97B32;
+  --block-ink: #14201B;
+  --plaque-a: #1C6450;
+  --plaque-b: #0C3A2D;
+  --plaque-c: #082A21;
+  --plaque-gold: #F0CF96;
+  --plaque-ink: #FFF3D8;
+  --key-bg: #FBF6EC;
+  --sheet-bg: rgba(255, 255, 255, .9);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0B100E;
+  --ink: #EDF4F0;
+  --ink-strong: #F7FBF8;
+  --muted: #A4B0AA;
+  --faint: #7F8D86;
+  --card: #101714;
+  --glass-bg: linear-gradient(155deg, rgba(23, 50, 44, .8), rgba(7, 18, 16, .92));
+  --glass-strong: rgba(16, 23, 20, .94);
+  --glass-border: rgba(255, 255, 255, .13);
+  --glass-highlight: rgba(255, 255, 255, .18);
+  --glass-shadow: 0 30px 90px rgba(0, 0, 0, .42);
+  --brand: #52E0AC;
+  --brand-ink: #52E0AC;
+  --brand-soft: #162B23;
+  --brand-line: #2C6B55;
+  --gold: #E8BF7A;
+  --gold-strong: #C8924B;
+  --gold-hi: #FFD89A;
+  --gold-line: #6B502B;
+  --danger: #FF6A5A;
+  --btn-soft: rgba(255, 255, 255, .055);
+  --pill-bg: rgba(16, 30, 25, .6);
+  --desk: #0B100E;
+  --desk-deep: #050A08;
+  --paper: #111814;
+  --paper-hi: #18211C;
+  --paper-line: rgba(255, 255, 255, .045);
+  --lamp: rgba(255, 214, 154, .16);
+  --wood-edge: #3A2C1B;
+  --wood-edge-2: #241B10;
+  --block-ivory: linear-gradient(150deg, #FFFDF6 0%, #F7EDD9 56%, #E4D3B3 100%);
+  --block-ink: #14201B;
+  --plaque-a: #1E7059;
+  --plaque-b: #0B3D2E;
+  --plaque-c: #041B14;
+  --key-bg: #FBF6EC;
+  --sheet-bg: linear-gradient(155deg, rgba(23, 50, 44, .96), rgba(7, 18, 16, .98));
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { height: 100%; background: var(--bg); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; overflow-x: clip; }
+body {
+  margin: 0;
+  min-height: 100dvh;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  background:
+    radial-gradient(60% 46% at 42% 16%, var(--lamp), transparent 66%),
+    radial-gradient(110% 86% at 50% 46%, transparent 46%, rgba(92, 60, 26, .2) 100%),
+    linear-gradient(var(--paper-line) 1px, transparent 1px) 0 0 / 28px 28px,
+    linear-gradient(90deg, var(--paper-line) 1px, transparent 1px) 0 0 / 28px 28px,
+    var(--desk);
+  background-attachment: fixed;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  -webkit-tap-highlight-color: transparent;
+  overflow-x: hidden;
+}
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: radial-gradient(110% 86% at 50% 46%, transparent 46%, rgba(92, 60, 26, .18) 100%);
+}
+:root[data-theme="dark"] body::before { background: radial-gradient(110% 82% at 50% 44%, transparent 38%, rgba(0, 0, 0, .5) 100%); }
+button { font: inherit; color: inherit; }
+button, .digit-block { -webkit-tap-highlight-color: transparent; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.glass {
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-highlight);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: blur(22px) saturate(140%);
+}
+.icon-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+.ic { width: 20px; height: 20px; display: block; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.app { position: relative; z-index: 1; min-height: 100dvh; display: flex; flex-direction: column; }
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 10px 16px;
+  border-radius: 0 0 20px 20px;
+  border-top: 0;
+}
+.brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 0 1 auto; }
+.seal {
+  width: 40px; height: 40px; flex: 0 0 auto;
+  display: grid; place-items: center;
+  border-radius: 12px;
+  background: linear-gradient(145deg, #29755E 0%, #136149 46%, #0B3D2E 100%);
+  border: 1.5px solid #C8924B;
+  color: #FFF3D8;
+  font: 700 22px/1 var(--font-serif);
+  letter-spacing: .02em;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .32), inset 0 -2px 4px rgba(0, 0, 0, .3), 0 8px 20px rgba(11, 61, 46, .28);
+}
+.brand-copy { min-width: 0; }
+.brand h1 {
+  margin: 0;
+  font: 700 18px/1.15 var(--font-serif);
+  letter-spacing: .02em;
+  white-space: nowrap;
+  color: var(--ink-strong);
+}
+.brand h1 .b3d { color: var(--gold); font-size: .72em; letter-spacing: .08em; }
+.brand-sub { margin: 2px 0 0; font-size: 11px; line-height: 1.2; color: var(--muted); white-space: nowrap; }
+.status-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  min-width: 0;
+  margin-left: 6px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--pill-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-highlight);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+}
+.status-pill .dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--status-dot);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-dot) 20%, transparent);
+  flex: 0 0 auto;
+}
+.status-pill.working .dot { animation: pulse-dot 1s ease-in-out infinite; }
+.top-actions { display: flex; gap: 6px; flex: 0 0 auto; margin-left: auto; }
+.icon-btn {
+  width: 44px; height: 44px; flex: 0 0 auto;
+  display: grid; place-items: center;
+  border-radius: 14px;
+  border: 1px solid var(--glass-border);
+  background: var(--btn-soft);
+  color: var(--ink);
+  cursor: pointer;
+  transition: transform .12s ease, background-color .18s ease, border-color .18s ease;
+}
+.icon-btn:hover { background: color-mix(in srgb, var(--btn-soft) 55%, var(--brand-soft)); border-color: var(--brand-line); }
+.icon-btn:active { transform: scale(.96); }
+.icon-btn[aria-pressed="false"] { color: var(--danger); }
+.layout {
+  width: 100%;
+  max-width: 1240px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 306px;
+  gap: 20px;
+  padding: 0 20px 26px;
+  align-items: start;
+}
+.stage {
+  position: relative;
+  min-width: 0;
+  min-height: calc(100dvh - 80px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 8px 6px 18px;
+  isolation: isolate;
+}
+.stage::before {
+  content: "";
+  position: absolute;
+  inset: -2% -4% 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(54% 38% at 46% 8%, rgba(255, 230, 181, .42), transparent 72%),
+    radial-gradient(46% 30% at 50% 86%, rgba(0, 0, 0, .1), transparent 74%);
+}
+:root[data-theme="dark"] .stage::before { background: radial-gradient(50% 34% at 46% 6%, rgba(232, 191, 122, .13), transparent 74%); }
+.stage-head {
+  width: min(800px, 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+.mode-switch {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--pill-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-highlight);
+}
+.mode-switch button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color .18s ease, color .18s ease;
+}
+.mode-switch button[aria-pressed="true"] {
+  background: var(--card);
+  color: var(--brand-ink);
+  box-shadow: 0 2px 8px rgba(20, 32, 27, .1), inset 0 0 0 1px var(--gold-line);
+}
+:root[data-theme="dark"] .mode-switch button[aria-pressed="true"] { color: var(--gold-hi); background: #16211C; }
+.desk-scene {
+  width: min(800px, 100%);
+  perspective: 1300px;
+  perspective-origin: 50% 20%;
+  padding: 6px 0 20px;
+}
+.desk-card {
+  position: relative;
+  transform: rotateX(11deg);
+  transform-origin: 50% 100%;
+  transform-style: preserve-3d;
+  border-radius: 30px;
+  padding: clamp(18px, 2.8vw, 32px) clamp(16px, 2.8vw, 30px) clamp(16px, 2.2vw, 24px);
+  background:
+    linear-gradient(178deg, rgba(255, 255, 255, .7), transparent 32%),
+    linear-gradient(152deg, #FFF9ED 0%, #F7EFE1 58%, #EADFC8 100%);
+  border: 1px solid color-mix(in srgb, var(--gold-line) 42%, var(--glass-border));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .92),
+    inset 0 -1px 0 rgba(120, 84, 40, .14),
+    0 6px 0 rgba(201, 160, 107, .5),
+    0 13px 0 #B98A50,
+    0 19px 0 #8F6030,
+    0 36px 60px rgba(73, 46, 18, .30);
+  isolation: isolate;
+}
+:root[data-theme="dark"] .desk-card {
+  background:
+    linear-gradient(178deg, rgba(255, 255, 255, .08), transparent 34%),
+    linear-gradient(152deg, #16201B 0%, #111814 58%, #0C1310 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .13),
+    inset 0 -1px 0 rgba(0, 0, 0, .4),
+    0 6px 0 rgba(38, 29, 17, .8),
+    0 13px 0 var(--wood-edge),
+    0 19px 0 var(--wood-edge-2),
+    0 36px 64px rgba(0, 0, 0, .55);
+}
+.desk-card::before {
+  content: "";
+  position: absolute;
+  inset: 10px;
+  border-radius: 22px;
+  border: 1px solid color-mix(in srgb, var(--gold-line) 34%, transparent);
+  opacity: .6;
+  pointer-events: none;
+}
+.desk-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 30px;
+  background:
+    radial-gradient(52% 44% at 22% 0%, var(--lamp), transparent 70%),
+    linear-gradient(var(--paper-line) 1px, transparent 1px) 0 0 / 24px 24px,
+    linear-gradient(90deg, var(--paper-line) 1px, transparent 1px) 0 0 / 24px 24px;
+  opacity: .5;
+  pointer-events: none;
+  z-index: -1;
+}
+.sum-row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(10px, 2vw, 22px);
+  flex-wrap: wrap;
+}
+.operand { display: flex; flex-direction: column; align-items: center; gap: 11px; }
+.digit-block {
+  position: relative;
+  width: clamp(120px, 14vw, 136px);
+  aspect-ratio: 1;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  border-radius: 24px;
+  cursor: pointer;
+  transform-style: preserve-3d;
+  transform: rotateX(15deg) rotateY(-13deg);
+  transition: transform .2s cubic-bezier(.22, 1, .36, 1), filter .18s ease;
+  will-change: transform;
+}
+.digit-block:hover { transform: rotateX(13deg) rotateY(-11deg) translateY(-2px); }
+.digit-block:active { transform: rotateX(16deg) rotateY(-12deg) translateY(3px) scale(.985); }
+.block-layer {
+  position: absolute;
+  inset: 0;
+  border-radius: 24px;
+  background: linear-gradient(150deg, var(--block-side-a), var(--block-side-b) 58%, var(--block-side-c));
+  transform: translateZ(calc(var(--i, 0) * 2.4px));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .35);
+  pointer-events: none;
+}
+.block-top {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  border-radius: 24px;
+  background: var(--block-ivory);
+  transform: translateZ(26px);
+  box-shadow:
+    inset 0 2px 2px rgba(255, 255, 255, .95),
+    inset 0 -4px 7px rgba(133, 92, 43, .18),
+    inset 0 0 0 1px rgba(140, 100, 50, .28),
+    0 1px 0 rgba(120, 86, 40, .28),
+    0 12px 18px rgba(73, 46, 18, .3);
+  pointer-events: none;
+  transition: box-shadow .18s ease;
+}
+.block-top::after {
+  content: "";
+  position: absolute;
+  inset: 8%;
+  border-radius: 18px;
+  border: 1px solid rgba(140, 100, 50, .2);
+  pointer-events: none;
+}
+.digit-block.active .block-top {
+  box-shadow:
+    inset 0 2px 2px rgba(255, 255, 255, .95),
+    inset 0 -4px 7px rgba(133, 92, 43, .18),
+    inset 0 0 0 1px rgba(140, 100, 50, .28),
+    0 0 0 2px var(--gold),
+    0 0 0 5px color-mix(in srgb, var(--gold) 18%, transparent),
+    0 0 26px rgba(232, 191, 122, .4);
+}
+.block-kicker { font-size: 11px; font-weight: 700; letter-spacing: .16em; color: rgba(76, 56, 28, .66); }
+.block-digit {
+  font: 700 clamp(52px, 6.4vw, 62px)/1.05 var(--font-serif);
+  color: var(--block-ink);
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, .95), 0 -1px 1px rgba(90, 60, 20, .25);
+  letter-spacing: .02em;
+}
+.block-shadow {
+  position: absolute;
+  left: 5%;
+  right: 5%;
+  bottom: -15%;
+  height: 22%;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at 50% 50%, rgba(52, 31, 10, .42), transparent 72%);
+  filter: blur(9px);
+  transform: translateZ(-1px);
+  pointer-events: none;
+  z-index: -1;
+}
+.plus-sign {
+  font: 400 clamp(44px, 5.6vw, 54px)/1 var(--font-serif);
+  background: linear-gradient(145deg, #FFE7B0 0%, #E1A952 55%, #B17A35 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 4px 0 #9A6A2C) drop-shadow(0 8px 10px rgba(73, 46, 18, .28));
+  transform: translateY(-8px);
+  user-select: none;
+}
+.eq-sign {
+  font: 400 clamp(24px, 3vw, 34px)/1 var(--font-serif);
+  color: var(--muted);
+  opacity: .5;
+  transform: translateY(-8px);
+  user-select: none;
+}
+.result-plaque {
+  position: relative;
+  width: clamp(190px, 24vw, 240px);
+  min-height: 168px;
+  flex: 0 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 16px 18px;
+  border-radius: 24px;
+  background:
+    linear-gradient(150deg, rgba(255, 255, 255, .16), transparent 34%),
+    linear-gradient(135deg, var(--plaque-a) 0%, var(--plaque-b) 60%, var(--plaque-c) 100%);
+  border: 1.5px solid #E8BF7A;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 240, 210, .28),
+    inset 0 -24px 44px rgba(0, 0, 0, .24),
+    0 10px 0 #083327,
+    0 18px 0 #06261E,
+    0 26px 32px rgba(30, 20, 6, .34);
+  color: var(--plaque-ink);
+  overflow: hidden;
+  transform: rotateX(10deg) rotateY(6deg);
+  transform-style: preserve-3d;
+  transition: transform .18s ease, border-color .18s ease, box-shadow .2s ease;
+}
+.result-plaque::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(112deg, transparent 22%, rgba(255, 255, 255, .16) 44%, transparent 62%);
+  transform: translateX(-120%);
+  pointer-events: none;
+}
+.result-plaque.pop { animation: plaque-pop .32s cubic-bezier(.2, .9, .3, 1); }
+.result-plaque.pop::before { animation: plaque-shine .55s ease-out; }
+.result-plaque.correct { border-color: var(--gold-hi); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .34), inset 0 -24px 44px rgba(0, 0, 0, .24), 0 14px 30px rgba(11, 61, 46, .32), 0 0 28px rgba(232, 191, 122, .34); }
+.result-plaque.wrong { border-color: color-mix(in srgb, var(--danger) 70%, var(--gold-line)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22), inset 0 -24px 44px rgba(0, 0, 0, .3), 0 14px 30px rgba(90, 20, 14, .3); }
+.plaque-kicker { font-size: 11px; font-weight: 700; letter-spacing: .2em; color: var(--plaque-gold); opacity: .86; }
+.plaque-value {
+  font: 700 clamp(56px, 7vw, 64px)/1 var(--font-serif);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .01em;
+  background: linear-gradient(176deg, #FFF8E8 0%, #F4D9A8 58%, #E2B76D 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 2px 1px rgba(0, 0, 0, .3));
+  max-width: 100%;
+}
+.result-plaque.wrong .plaque-value { background: linear-gradient(176deg, #FFE9E2, #FFB7A6 60%, #E97C66); -webkit-background-clip: text; background-clip: text; }
+.plaque-meta { font-size: 11.5px; line-height: 1.35; color: rgba(255, 243, 216, .78); font-variant-numeric: tabular-nums; text-align: center; max-width: 100%; }
+.result-plaque.wrong .plaque-meta { color: #FFC7BA; }
+.btn {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 18px;
+  border-radius: 14px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-bg);
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: transform .12s ease, filter .16s ease, border-color .16s ease, background-color .16s ease;
+}
+.btn:hover { filter: brightness(1.03); border-color: var(--gold-line); }
+.btn:active { transform: scale(.985) translateY(1px); }
+.btn.gold {
+  border: 1px solid rgba(255, 236, 196, .62);
+  background: linear-gradient(148deg, #F8DCA6 0%, #E9BD75 46%, #C8924B 100%);
+  color: #2B1B07;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .6), 0 6px 14px rgba(160, 108, 42, .24);
+}
+.btn.soft { background: var(--btn-soft); }
+.btn.ghost { background: transparent; color: var(--muted); }
+.btn.block { width: 100%; }
+.btn .ic { width: 18px; height: 18px; }
+.keypad {
+  width: min(430px, 100%);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.keypad button {
+  min-height: 58px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--gold-line) 46%, var(--glass-border));
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, .6), transparent 48%),
+    var(--key-bg);
+  color: var(--ink);
+  font: 650 22px/1 var(--font-serif);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .9), 0 3px 0 #D8B27A, 0 7px 10px rgba(20, 32, 27, .1);
+  transition: transform .1s ease, border-color .15s ease, background-color .15s ease, box-shadow .1s ease;
+  touch-action: manipulation;
+}
+:root[data-theme="dark"] .keypad button {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, .12), transparent 48%),
+    #18211C;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16), 0 3px 0 #3A2C1B, 0 7px 12px rgba(0, 0, 0, .35);
+}
+.keypad button:hover { border-color: var(--gold-line); }
+.keypad button:active { transform: translateY(2px); background: var(--brand-soft); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .7), 0 1px 0 #D8B27A; }
+.keypad .key-sub { font: 650 13px/1 var(--font-sans); letter-spacing: .08em; color: var(--muted); }
+.keypad .key-go {
+  font: 700 14px/1.15 var(--font-sans);
+  background: linear-gradient(148deg, #F8DCA6 0%, #E9BD75 46%, #C8924B 100%);
+  color: #2B1B07;
+  border-color: rgba(255, 236, 196, .62);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .6), 0 4px 0 #9A6A2C, 0 8px 14px rgba(160, 108, 42, .22);
+}
+.keypad .key-go:active { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .6), 0 2px 0 #9A6A2C; }
+.stage-hint { margin: -2px 0 0; font-size: 11.5px; line-height: 1.5; color: var(--muted); text-align: center; }
+.panel { display: flex; flex-direction: column; gap: 14px; position: sticky; top: 82px; min-width: 0; }
+.panel-fold { display: block; }
+.panel-fold > summary { display: none; }
+.panel-fold-body { display: flex; flex-direction: column; gap: 14px; }
+.tips-card > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  list-style: none;
+  cursor: pointer;
+  font: 700 15px/1.2 var(--font-serif);
+  letter-spacing: .03em;
+}
+.tips-card > summary::-webkit-details-marker { display: none; }
+.tips-card > summary::after { content: "▾"; color: var(--muted); font-size: 12px; transition: transform .18s ease; }
+.tips-card[open] > summary::after { transform: rotate(180deg); }
+.tips-card > p { margin-top: 10px; }
+.pcard {
+  padding: 15px;
+  border-radius: 20px;
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-highlight);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: blur(22px) saturate(140%);
+}
+.pcard-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.pcard h2 { margin: 0; font: 700 15px/1.2 var(--font-serif); letter-spacing: .03em; }
+.mini-badge { padding: 3px 8px; border-radius: 999px; background: var(--brand-soft); border: 1px solid var(--brand-line); color: var(--brand-ink); font-size: 11px; font-weight: 700; letter-spacing: .06em; white-space: nowrap; }
+:root[data-theme="dark"] .mini-badge { color: var(--gold-hi); border-color: var(--gold-line); background: #17231D; }
+.history-chips { display: flex; flex-direction: column; gap: 6px; max-height: 252px; overflow-y: auto; padding-right: 2px; scrollbar-width: thin; }
+.history-empty { margin: 0; padding: 6px 2px; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.history-chip {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 44px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: var(--btn-soft);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .15s ease, background-color .15s ease;
+}
+.history-chip:hover { border-color: var(--gold-line); background: var(--card); }
+.hc-eq { font-weight: 650; letter-spacing: .01em; }
+.hc-tag { flex: 0 0 auto; font-size: 11px; font-weight: 700; letter-spacing: .1em; color: var(--brand); }
+.hc-tag.bad { color: var(--danger); }
+.stats-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.stat-cell { padding: 9px 6px; border-radius: 12px; background: var(--btn-soft); text-align: center; border: 1px solid var(--glass-border); }
+.stat-cell b { display: block; font: 700 22px/1.15 var(--font-serif); color: var(--ink-strong); font-variant-numeric: tabular-nums; }
+.stat-cell span { display: block; margin-top: 2px; font-size: 11px; letter-spacing: .08em; color: var(--muted); }
+.tips-card p { margin: 0; font-size: 11.5px; line-height: 1.65; color: var(--muted); }
+.tips-card kbd { display: inline-block; min-width: 17px; padding: 1px 4px; border-radius: 4px; border: 1px solid var(--glass-border); background: var(--btn-soft); color: var(--ink); font: 600 11px/1.3 var(--font-sans); text-align: center; }
+.text-btn { border: 0; background: transparent; color: var(--muted); font-size: 11px; font-weight: 650; cursor: pointer; min-height: 44px; padding: 0 4px; }
+.text-btn:hover { color: var(--danger); }
+.sheet-backdrop { position: fixed; inset: 0; z-index: 60; background: rgba(6, 16, 12, .38); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
+.sheet {
+  position: fixed;
+  z-index: 61;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(392px, 88vw);
+  padding: 18px 18px calc(20px + env(safe-area-inset-bottom));
+  background: var(--sheet-bg);
+  border-left: 1px solid var(--glass-border);
+  box-shadow: -30px 0 80px rgba(0, 0, 0, .28);
+  -webkit-backdrop-filter: blur(26px) saturate(140%);
+  backdrop-filter: blur(26px) saturate(140%);
+  transform: translateX(calc(100% + 24px));
+  transition: transform .28s cubic-bezier(.22, 1, .36, 1);
+  overflow-y: auto;
+}
+.sheet.open { transform: translateX(0); }
+.sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.sheet-head h2 { margin: 0; font: 700 20px/1.2 var(--font-serif); letter-spacing: .04em; }
+.sheet-section { padding: 14px 0; border-bottom: 1px solid var(--glass-border); }
+.sheet-section:last-of-type { border-bottom: 0; }
+.sheet-section h3 { margin: 0 0 10px; font-size: 12px; letter-spacing: .12em; color: var(--muted); font-weight: 650; }
+.seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 4px; border-radius: 13px; background: var(--btn-soft); border: 1px solid var(--glass-border); }
+.seg button { min-height: 44px; border: 0; border-radius: 10px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 650; cursor: pointer; white-space: nowrap; }
+.seg button[aria-pressed="true"] { background: var(--card); color: var(--brand-ink); box-shadow: 0 2px 8px rgba(20, 32, 27, .1), inset 0 0 0 1px var(--gold-line); }
+:root[data-theme="dark"] .seg button[aria-pressed="true"] { background: #16211C; color: var(--gold-hi); }
+.seg.two { grid-template-columns: 1fr 1fr; }
+.switch-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 2px 0; }
+.switch-row b { display: block; font-size: 13px; font-weight: 650; }
+.switch-row small { display: block; margin-top: 1px; font-size: 11px; color: var(--muted); }
+.switch {
+  width: 54px; height: 44px; flex: 0 0 auto;
+  padding: 0; border: 0; border-radius: 999px;
+  background: var(--btn-soft);
+  box-shadow: inset 0 0 0 1px var(--glass-border);
+  cursor: pointer; position: relative;
+  transition: background-color .18s ease;
+}
+.switch::after { content: ""; position: absolute; left: 5px; top: 7px; width: 30px; height: 30px; border-radius: 50%; background: #fff; box-shadow: 0 2px 6px rgba(0, 0, 0, .22); transition: transform .18s ease; }
+.switch[aria-pressed="true"] { background: var(--brand); box-shadow: inset 0 0 0 1px var(--brand-line); }
+.switch[aria-pressed="true"]::after { transform: translateX(14px); }
+.sheet-actions { display: flex; flex-direction: column; gap: 8px; }
+.sheet-actions .btn { width: 100%; }
+.sheet-note { margin: 8px 0 0; font-size: 11.5px; line-height: 1.65; color: var(--muted); }
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(26px + env(safe-area-inset-bottom));
+  z-index: 80;
+  max-width: min(88vw, 460px);
+  padding: 10px 15px;
+  border-radius: 13px;
+  background: var(--glass-strong);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
+  opacity: 0;
+  transform: translate(-50%, 10px);
+  pointer-events: none;
+  transition: opacity .18s ease, transform .18s ease;
+}
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+.fatal { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 20px; background: color-mix(in srgb, var(--bg) 72%, transparent); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+.fatal-card { width: min(420px, 100%); padding: 22px; border-radius: 20px; background: var(--glass-strong); border: 1px solid var(--glass-border); box-shadow: var(--glass-shadow); text-align: center; }
+.fatal-card h2 { margin: 0 0 8px; font: 700 20px/1.3 var(--font-serif); }
+.fatal-card p { margin: 0 0 16px; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.boot { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; background: var(--bg); transition: opacity .36s ease, visibility .36s ease; }
+.boot.done { opacity: 0; visibility: hidden; pointer-events: none; }
+.boot-inner { display: flex; flex-direction: column; align-items: center; gap: 14px; color: var(--muted); font-size: 12px; letter-spacing: .12em; }
+.boot-seal { width: 58px; height: 58px; display: grid; place-items: center; border-radius: 18px; background: linear-gradient(145deg, #29755E, #0B3D2E); border: 1.5px solid #C8924B; color: #FFF3D8; font: 700 30px/1 var(--font-serif); box-shadow: 0 12px 30px rgba(11, 61, 46, .28); animation: boot-breathe 1.6s ease-in-out infinite; }
+.boot-lines { display: flex; gap: 6px; }
+.boot-lines i { width: 30px; height: 4px; border-radius: 99px; background: var(--glass-border); animation: boot-bar 1.2s ease-in-out infinite; }
+.boot-lines i:nth-child(2) { animation-delay: .15s; }
+.boot-lines i:nth-child(3) { animation-delay: .3s; }
+.spark { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; border-radius: 50%; background: var(--gold-hi); box-shadow: 0 0 8px rgba(242, 210, 154, .9); pointer-events: none; animation: spark-fly .82s cubic-bezier(.16, .84, .36, 1) forwards; }
+@keyframes pulse-dot { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(.8); } }
+@keyframes plaque-pop { 0% { transform: scale(.965); } 58% { transform: scale(1.018); } 100% { transform: scale(1); } }
+@keyframes plaque-shine { 0% { transform: translateX(-120%); } 100% { transform: translateX(120%); } }
+@keyframes spark-fly { 0% { opacity: 1; transform: translate(-50%, -50%) scale(1); } 100% { opacity: 0; transform: translate(calc(-50% + var(--dx, 0px)), calc(-50% + var(--dy, -60px))) scale(.2); } }
+@keyframes boot-breathe { 0%, 100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-4px) scale(1.02); } }
+@keyframes boot-bar { 0%, 100% { opacity: .4; transform: scaleX(.7); } 50% { opacity: 1; transform: scaleX(1); } }
+@media (max-width: 1023px) {
+  .layout { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 0 12px calc(96px + var(--host-clear, 0px)); }
+  .stage { min-height: auto; padding: 6px 2px 10px; gap: 13px; }
+  .panel { position: static; display: grid; grid-template-columns: 1fr 1fr; align-items: start; }
+  .mode-card, .history-card { grid-column: auto; }
+  .tips-card { grid-column: 1 / -1; }
+  .history-chips { max-height: 230px; }
+}
+@media (max-width: 700px) {
+  .topbar { padding: 8px 10px; gap: 8px; border-radius: 0 0 16px 16px; }
+  .seal { width: 36px; height: 36px; border-radius: 11px; font-size: 20px; }
+  .brand { gap: 8px; }
+  .brand h1 { font-size: 16px; }
+  .brand h1 .b3d { display: none; }
+  .brand-sub { display: none; }
+  .status-pill { min-height: 34px; padding: 0 8px; font-size: 11px; margin-left: 0; max-width: 154px; }
+  .top-actions { gap: 5px; }
+  .icon-btn { width: 44px; height: 44px; border-radius: 13px; }
+  .stage-head { width: 100%; padding: 0 2px; justify-content: center; }
+  .mode-switch button { min-height: 44px; padding: 0 11px; font-size: 11.5px; }
+  .desk-scene { padding: 2px 0 14px; }
+  .desk-card { border-radius: 24px; padding: 16px 14px 14px; transform: rotateX(8deg); }  .desk-card::before { inset: 7px; border-radius: 18px; }
+  .sum-row { gap: 8px 10px; }
+  .digit-block { width: 96px; border-radius: 20px; }
+  .block-layer { border-radius: 20px; }
+  .block-top { border-radius: 20px; }
+  .block-kicker { font-size: 11px; }
+  .plus-sign { font-size: 38px; transform: translateY(-6px); }
+  .eq-sign { display: none; }
+  .result-plaque { flex: 1 1 100%; width: 100%; min-height: 108px; border-radius: 20px; padding: 10px 14px 12px; gap: 0; }
+  .plaque-value { font-size: 52px; }
+  .keypad { width: 100%; gap: 7px; }
+  .keypad button { min-height: 56px; border-radius: 14px; font-size: 21px; }
+  .stage-hint { font-size: 11px; max-width: 360px; }
+  .panel { display: flex; flex-direction: column; }
+  .panel-fold { display: block; }
+  .panel-fold > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    list-style: none;
+    cursor: pointer;
+    min-height: 48px;
+    margin-bottom: 10px;
+    padding: 0 14px;
+    border-radius: 16px;
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    box-shadow: inset 0 1px 0 var(--glass-highlight);
+    font: 700 14px/1.2 var(--font-serif);
+  }
+  .panel-fold > summary::-webkit-details-marker { display: none; }
+  .panel-fold > summary::after { content: "▾"; color: var(--muted); font-size: 12px; }
+  .panel-fold[open] > summary { margin-bottom: 12px; }
+  .panel-fold[open] > summary::after { transform: rotate(180deg); }
+  .history-chips { flex-direction: row; overflow-x: auto; overflow-y: hidden; max-height: none; padding-bottom: 5px; }
+  .history-chip { flex: 0 0 auto; width: auto; min-width: 148px; }
+  .toast { bottom: calc(22px + env(safe-area-inset-bottom) + var(--host-clear, 0px)); }
+  .sheet {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-height: 86dvh;
+    border-left: 0;
+    border-radius: 24px 24px 0 0;
+    transform: translateY(calc(100% + 24px));
+    box-shadow: 0 -24px 70px rgba(0, 0, 0, .28);
+  }
+  .sheet.open { transform: translateY(0); }
+}
+@media (max-width: 430px) {
+  .brand h1 { font-size: 15px; }
+  .status-pill { max-width: 150px; }
+  .stage-head { gap: 8px; }
+  .mode-switch button { padding: 0 9px; }
+  .digit-block { width: 92px; }
+  .block-digit { font-size: 46px; }
+  .keypad button { min-height: 54px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .boot-seal, .boot-lines i { animation: none; }
+  .result-plaque.pop { animation: none; }
+}
+</style>
+</head>
+<body>
+<svg class="icon-sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></symbol>
+  <symbol id="i-volume-x" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h10"/><path d="M18 6h2"/><path d="M4 12h4"/><path d="M12 12h8"/><path d="M4 18h12"/><path d="M20 18h0"/><path d="M14 4v4"/><path d="M8 10v4"/><path d="M16 16v4"/></symbol>
+  <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 3v6h6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.46 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+</svg>
+
+<div class="app">
+  <header class="topbar glass">
+    <div class="brand">
+      <span class="seal" aria-hidden="true">加</span>
+      <div class="brand-copy">
+        <h1>加法练习 <span class="b3d">· 3D</span></h1>
+        <p class="brand-sub">两位数 · 0–99</p>
+      </div>
+    </div>
+    <div class="status-pill" id="status-pill">
+      <span class="dot"></span>
+      <span id="status-text">选两个数字开始</span>
+    </div>
+    <div class="top-actions">
+      <button class="icon-btn" id="sound-btn" type="button" data-sound-toggle aria-pressed="true" aria-label="关闭声音" title="关闭声音">
+        <svg class="ic" aria-hidden="true"><use href="#i-volume"></use></svg>
+      </button>
+      <button class="icon-btn" id="settings-btn" type="button" data-action="open-settings" aria-label="设置" aria-haspopup="dialog" aria-controls="sheet" title="设置">
+        <svg class="ic" aria-hidden="true"><use href="#i-sliders"></use></svg>
+      </button>
+      <button class="icon-btn" id="new-btn" type="button" data-action="reset" aria-label="重置练习" title="重置练习">
+        <svg class="ic" aria-hidden="true"><use href="#i-rotate"></use></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="stage" aria-label="加法练习舞台">
+      <div class="stage-head">
+        <div class="mode-switch" role="group" aria-label="练习模式">
+          <button type="button" data-mode="practice" aria-pressed="true">练习</button>
+          <button type="button" data-mode="challenge" aria-pressed="false">口算挑战</button>
+        </div>
+      </div>
+
+      <div class="desk-scene">
+        <div class="desk-card" id="stage-card">
+          <div class="sum-row">
+            <div class="operand">
+              <button class="digit-block active" id="block-a" type="button" data-select="a" aria-label="加数 A，点击选择，当前为空" aria-pressed="true">
+                <span class="block-shadow" aria-hidden="true"></span>
+                <span id="layers-a" aria-hidden="true"></span>
+                <span class="block-top">
+                  <span class="block-kicker" id="kicker-a">加数 A</span>
+                  <span class="block-digit" id="digit-a">–</span>
+                </span>
+              </button>
+            </div>
+
+            <span class="plus-sign" aria-hidden="true">+</span>
+
+            <div class="operand">
+              <button class="digit-block" id="block-b" type="button" data-select="b" aria-label="加数 B，点击选择，当前为空" aria-pressed="false">
+                <span class="block-shadow" aria-hidden="true"></span>
+                <span id="layers-b" aria-hidden="true"></span>
+                <span class="block-top">
+                  <span class="block-kicker" id="kicker-b">加数 B</span>
+                  <span class="block-digit" id="digit-b">–</span>
+                </span>
+              </button>
+            </div>
+
+            <span class="eq-sign" aria-hidden="true">=</span>
+
+            <div class="result-plaque" id="result-plaque" aria-live="polite">
+              <span class="plaque-kicker" id="plaque-kicker">和</span>
+              <span class="plaque-value" id="result-value">?</span>
+              <span class="plaque-meta" id="plaque-meta">等待输入</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="keypad" id="keypad" role="group" aria-label="数字键盘">
+        <button type="button" data-key="1">1</button>
+        <button type="button" data-key="2">2</button>
+        <button type="button" data-key="3">3</button>
+        <button type="button" data-key="4">4</button>
+        <button type="button" data-key="5">5</button>
+        <button type="button" data-key="6">6</button>
+        <button type="button" data-key="7">7</button>
+        <button type="button" data-key="8">8</button>
+        <button type="button" data-key="9">9</button>
+        <button class="key-sub" type="button" data-key="clear">清空算式</button>
+        <button type="button" data-key="0">0</button>
+        <button class="key-go" type="button" data-key="submit" id="key-submit">= 求和</button>
+      </div>
+      <p class="stage-hint" id="stage-hint">点积木或直接输入两位数，结果会自动出现</p>
+    </section>
+
+    <aside class="panel" aria-label="练习记录与统计">
+      <details class="panel-fold" open>
+        <summary class="panel-fold-head">最近记录与统计</summary>
+        <div class="panel-fold-body">
+          <section class="pcard history-card">
+            <div class="pcard-head">
+              <h2>最近算式</h2>
+              <button class="text-btn" type="button" data-action="clear-history">清空记录</button>
+            </div>
+            <div class="history-chips" id="history-list">
+              <p class="history-empty">还没有算式。输入两个数字，结果会自动出现。</p>
+            </div>
+          </section>
+
+          <section class="pcard">
+            <div class="pcard-head"><h2>练习统计</h2><span class="mini-badge" id="best-badge">最佳 0 连对</span></div>
+            <div class="stats-row">
+              <div class="stat-cell"><b id="stat-completed">0</b><span>完成</span></div>
+              <div class="stat-cell"><b id="stat-streak">0</b><span>连对</span></div>
+              <div class="stat-cell"><b id="stat-accuracy">—</b><span>正确率</span></div>
+            </div>
+          </section>
+
+          <details class="pcard tips-card">
+            <summary>小提示</summary>
+            <p>点积木或直接输入两位数，结果会自动出现；清空算式不会清除统计。键盘：<kbd>Backspace</kbd> 删除，<kbd>Enter</kbd> 求和。</p>
+          </details>
+        </div>
+      </details>
+    </aside>
+  </main>
+</div>
+
+<div class="sheet-backdrop" id="sheet-backdrop" hidden></div>
+<aside class="sheet" id="sheet" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+  <div class="sheet-head">
+    <h2 id="sheet-title">设置</h2>
+    <button class="icon-btn" type="button" data-action="close-settings" aria-label="关闭设置"><svg class="ic" aria-hidden="true"><use href="#i-x"></use></svg></button>
+  </div>
+
+  <section class="sheet-section">
+    <h3>外观</h3>
+    <div class="seg" role="group" aria-label="主题">
+      <button type="button" data-theme-opt="system" aria-pressed="true">跟随系统</button>
+      <button type="button" data-theme-opt="light" aria-pressed="false">浅色</button>
+      <button type="button" data-theme-opt="dark" aria-pressed="false">深色</button>
+    </div>
+  </section>
+
+  <section class="sheet-section">
+    <h3>声音</h3>
+    <div class="switch-row">
+      <div><b>音效</b><small>按键、求和与对错提示</small></div>
+      <button class="switch" type="button" data-sound-toggle aria-pressed="true" aria-label="切换音效"></button>
+    </div>
+  </section>
+
+  <section class="sheet-section">
+    <h3>重置</h3>
+    <div class="sheet-actions">
+      <button class="btn soft" type="button" data-action="reset">重置输入与统计</button>
+    </div>
+    <p class="sheet-note">加数范围 0–99，结果自动计算。页面不依赖本地存储，所有记录仅保留在当前页面。</p>
+  </section>
+</aside>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="fatal" id="fatal" hidden>
+  <div class="fatal-card">
+    <h2>页面遇到一点问题</h2>
+    <p id="fatal-detail">练习页暂时无法继续，请重试。</p>
+    <button class="btn gold block" type="button" data-action="retry">重新加载</button>
+  </div>
+</div>
+<div class="boot" id="boot">
+  <div class="boot-inner">
+    <span class="boot-seal" aria-hidden="true">加</span>
+    <span>正在铺开书桌</span>
+    <span class="boot-lines" aria-hidden="true"><i></i><i></i><i></i></span>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var APP_ID = "html-add000000001";
+  var SIZE_MAX = 99;
+  var state = {
+    a: null,
+    b: null,
+    result: null,
+    active: "a",
+    mode: "practice",
+    history: [],
+    completed: 0,
+    attempts: 0,
+    correct: 0,
+    streak: 0,
+    bestStreak: 0,
+    status: "idle",
+    lastSolvedAt: null,
+    lastCommitKey: "",
+    soundOn: true,
+    themePref: "system",
+    theme: "light",
+    challenge: null
+  };
+  var reduceMotion = false;
+  var audio = null;
+  var timers = { compute: 0, commit: 0, pop: 0, toast: 0, shake: 0 };
+
+  function $(selector, root) { return (root || document).querySelector(selector); }
+  function clamp(value, min, max) { return Math.max(min, Math.min(max, value)); }
+  function randomInt(min, max) { return min + Math.floor(Math.random() * (max - min + 1)); }
+  function isIntInRange(value, min, max) {
+    return typeof value === "number" && isFinite(value) && Math.floor(value) === value && value >= min && value <= max;
+  }
+  function cancelTimers() {
+    if (timers.compute) { clearTimeout(timers.compute); timers.compute = 0; }
+    if (timers.commit) { clearTimeout(timers.commit); timers.commit = 0; }
+  }
+  function later(key, fn, delay) {
+    if (timers[key]) clearTimeout(timers[key]);
+    timers[key] = setTimeout(function () { timers[key] = 0; fn(); }, delay);
+  }
+
+  /* -------------------- audio -------------------- */
+  function ensureAudio() {
+    if (audio) return audio;
+    try {
+      var Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return null;
+      audio = new Ctx();
+    } catch (error) {
+      audio = null;
+    }
+    return audio;
+  }
+  function tone(freq, duration, options) {
+    if (!state.soundOn) return;
+    var ctx = ensureAudio();
+    if (!ctx) return;
+    try {
+      if (ctx.state === "suspended") ctx.resume();
+      var opts = options || {};
+      var osc = ctx.createOscillator();
+      var gain = ctx.createGain();
+      var t = ctx.currentTime;
+      osc.type = opts.type || "sine";
+      osc.frequency.setValueAtTime(freq, t);
+      if (opts.glide) osc.frequency.exponentialRampToValueAtTime(opts.glide, t + duration);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(opts.gain || 0.07, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + duration + 0.02);
+    } catch (error) { /* audio is optional */ }
+  }
+  function playKey() { tone(660, 0.055, { type: "triangle", gain: 0.03 }); }
+  function playClick() { tone(520, 0.06, { type: "triangle", gain: 0.028 }); }
+  function playNext() { tone(440, 0.08, { type: "sine", gain: 0.04 }); }
+  function playSolve() {
+    tone(523.25, 0.18, { type: "sine", gain: 0.065 });
+    setTimeout(function () { tone(783.99, 0.26, { type: "sine", gain: 0.055 }); }, 88);
+    setTimeout(function () { tone(1046.5, 0.3, { type: "sine", gain: 0.035 }); }, 172);
+  }
+  function playWrong() { tone(220, 0.26, { type: "sawtooth", gain: 0.04, glide: 138 }); }
+  function playRibbon() {
+    tone(659.25, 0.16, { type: "triangle", gain: 0.05 });
+    setTimeout(function () { tone(987.77, 0.3, { type: "triangle", gain: 0.045 }); }, 120);
+  }
+
+  /* -------------------- theme / sound -------------------- */
+  function prefersDark() {
+    try { return !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches); }
+    catch (error) { return false; }
+  }
+  function applyTheme() {
+    var dark = state.themePref === "dark" || (state.themePref === "system" && prefersDark());
+    state.theme = dark ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", state.theme);
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", dark ? "#0B100E" : "#F6F4EE");
+    renderSheet();
+  }
+  function setThemePref(pref) {
+    if (pref !== "system" && pref !== "light" && pref !== "dark") return;
+    state.themePref = pref;
+    applyTheme();
+    playClick();
+  }
+  function setSound(on) {
+    state.soundOn = !!on;
+    renderSound();
+    if (state.soundOn) playClick();
+  }
+  function toggleSound() { setSound(!state.soundOn); }
+  function renderSound() {
+    var buttons = document.querySelectorAll("[data-sound-toggle]");
+    for (var i = 0; i < buttons.length; i += 1) {
+      var button = buttons[i];
+      button.setAttribute("aria-pressed", state.soundOn ? "true" : "false");
+      if (button.id === "sound-btn") {
+        button.setAttribute("aria-label", state.soundOn ? "关闭声音" : "打开声音");
+        button.setAttribute("title", state.soundOn ? "关闭声音" : "打开声音");
+        var use = button.querySelector("use");
+        if (use) use.setAttribute("href", state.soundOn ? "#i-volume" : "#i-volume-x");
+      } else {
+        button.setAttribute("aria-label", state.soundOn ? "关闭音效" : "打开音效");
+      }
+    }
+  }
+
+  /* -------------------- toast / effects -------------------- */
+  function toast(message) {
+    var el = $("#toast");
+    if (!el) return;
+    el.textContent = message;
+    el.classList.add("show");
+    later("toast", function () { el.classList.remove("show"); }, 2200);
+  }
+  function pulseResult() {
+    var plaque = $("#result-plaque");
+    if (!plaque) return;
+    plaque.classList.remove("pop");
+    void plaque.offsetWidth;
+    plaque.classList.add("pop");
+    later("pop", function () { plaque.classList.remove("pop"); }, 420);
+  }
+  function shakeStage() {
+    var card = $("#stage-card");
+    if (!card || reduceMotion) return;
+    card.classList.remove("shake");
+    void card.offsetWidth;
+    card.classList.add("shake");
+    later("shake", function () { card.classList.remove("shake"); }, 320);
+  }
+  function burst() {
+    if (reduceMotion) return;
+    var plaque = $("#result-plaque");
+    if (!plaque) return;
+    for (var i = 0; i < 14; i += 1) {
+      var spark = document.createElement("span");
+      spark.className = "spark";
+      spark.style.setProperty("--dx", (Math.random() * 160 - 80).toFixed(1) + "px");
+      spark.style.setProperty("--dy", (Math.random() * -100 - 18).toFixed(1) + "px");
+      spark.style.animationDelay = (Math.random() * 0.08).toFixed(2) + "s";
+      plaque.appendChild(spark);
+      (function (el) { setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 980); })(spark);
+    }
+  }
+
+  /* -------------------- input logic -------------------- */
+  function bothReady() { return state.a !== null && state.b !== null; }
+  function activeSide() { return state.active === "b" ? "b" : "a"; }
+  function inputChanged() {
+    cancelTimers();
+    if (state.mode !== "practice") { render(); return; }
+    if (bothReady()) {
+      state.status = "computing";
+      timers.compute = setTimeout(function () {
+        timers.compute = 0;
+        if (state.mode !== "practice" || !bothReady()) return;
+        state.result = state.a + state.b;
+        state.status = "solved";
+        render();
+        pulseResult();
+      }, 120);
+      timers.commit = setTimeout(function () {
+        timers.commit = 0;
+        if (state.mode !== "practice" || !bothReady()) return;
+        commit({ record: true });
+      }, 1000);
+    } else {
+      state.result = null;
+      state.status = "idle";
+    }
+    render();
+  }
+  function appendPracticeDigit(digit) {
+    var side = activeSide();
+    var value = state[side];
+    if (value === null || value === 0 || String(value).length >= 2) value = digit;
+    else value = value * 10 + digit;
+    state[side] = clamp(value, 0, SIZE_MAX);
+    if (side === "a" && String(state.a).length >= 2 && state.b === null) state.active = "b";
+    playKey();
+    inputChanged();
+  }
+  function backspace() {
+    if (state.mode === "challenge" && state.challenge) {
+      if (state.challenge.status !== "asking") return;
+      state.challenge.answer = state.challenge.answer.slice(0, -1);
+      playKey();
+      render();
+      return;
+    }
+    var side = activeSide();
+    var value = state[side];
+    if (value === null) return;
+    var text = String(value);
+    state[side] = text.length <= 1 ? null : parseInt(text.slice(0, -1), 10);
+    playKey();
+    inputChanged();
+  }
+  function selectSide(side) {
+    if (state.mode !== "practice") { toast("挑战模式：题目已固定，用键盘输入答案"); return; }
+    if (side !== "a" && side !== "b") return;
+    state.active = side;
+    playClick();
+    render();
+  }
+
+  /* -------------------- practice commit -------------------- */
+  function commit(options) {
+    options = options || {};
+    cancelTimers();
+    if (!bothReady()) {
+      toast("先输入两个加数");
+      shakeStage();
+      return false;
+    }
+    state.result = state.a + state.b;
+    state.status = "solved";
+    var key = state.a + "+" + state.b;
+    var shouldRecord = options.record !== false && (options.force || key !== state.lastCommitKey);
+    if (shouldRecord) {
+      state.lastCommitKey = key;
+      state.completed += 1;
+      state.attempts += 1;
+      state.correct += 1;
+      state.streak += 1;
+      if (state.streak > state.bestStreak) state.bestStreak = state.streak;
+      state.lastSolvedAt = Date.now();
+      state.history.unshift({ a: state.a, b: state.b, result: state.result, ok: true, guess: null, at: state.lastSolvedAt });
+      state.history = state.history.slice(0, 8);
+      playSolve();
+      burst();
+      if (state.streak > 0 && state.streak % 10 === 0) {
+        playRibbon();
+        toast(state.streak + " 连对 · 手感正好");
+      }
+    } else {
+      playClick();
+    }
+    render();
+    pulseResult();
+    return true;
+  }
+
+  /* -------------------- challenge -------------------- */
+  function newChallenge(quiet) {
+    cancelTimers();
+    state.mode = "challenge";
+    var a = randomInt(2, 98);
+    var b = randomInt(2, 98);
+    if (a + b > 198) b = 198 - a;
+    state.challenge = { a: a, b: b, answer: "", status: "asking", guess: null };
+    state.a = a;
+    state.b = b;
+    state.result = null;
+    state.active = null;
+    state.status = "idle";
+    state.lastCommitKey = "";
+    if (!quiet) { playNext(); toast("口算挑战 · 输入答案后提交"); }
+    render();
+  }
+  function appendAnswerDigit(digit) {
+    var challenge = state.challenge;
+    if (!challenge) return;
+    if (challenge.status !== "asking") {
+      newChallenge(true);
+      challenge = state.challenge;
+    }
+    if (!challenge) return;
+    var next = (challenge.answer + String(digit)).replace(/^0+(?=\d)/, "").slice(0, 3);
+    challenge.answer = next;
+    playKey();
+    render();
+  }
+  function submitChallenge() {
+    var challenge = state.challenge;
+    if (!challenge) { newChallenge(); return; }
+    if (challenge.status !== "asking") { newChallenge(); return; }
+    if (challenge.answer === "") {
+      toast("先输入你的答案");
+      shakeStage();
+      return;
+    }
+    var guess = parseInt(challenge.answer, 10);
+    var answer = challenge.a + challenge.b;
+    var ok = guess === answer;
+    state.attempts += 1;
+    state.completed += 1;
+    state.lastSolvedAt = Date.now();
+    state.history.unshift({ a: challenge.a, b: challenge.b, result: answer, ok: ok, guess: guess, at: state.lastSolvedAt });
+    state.history = state.history.slice(0, 8);
+    challenge.guess = guess;
+    if (ok) {
+      state.correct += 1;
+      state.streak += 1;
+      if (state.streak > state.bestStreak) state.bestStreak = state.streak;
+      challenge.status = "correct";
+      state.result = answer;
+      state.status = "solved";
+      playSolve();
+      burst();
+      if (state.streak > 0 && state.streak % 10 === 0) {
+        playRibbon();
+        toast(state.streak + " 连对 · 手感正好");
+      }
+    } else {
+      state.streak = 0;
+      challenge.status = "wrong";
+      state.result = answer;
+      state.status = "solved";
+      playWrong();
+      shakeStage();
+    }
+    render();
+    pulseResult();
+  }
+  function setMode(mode, quiet) {
+    if (mode !== "practice" && mode !== "challenge") return { ok: false, error: "INVALID_ARGS" };
+    if (mode === "challenge") {
+      state.mode = "challenge";
+      if (!state.challenge || state.challenge.status === "correct" || state.challenge.status === "wrong") {
+        newChallenge(true);
+      } else {
+        state.a = state.challenge.a;
+        state.b = state.challenge.b;
+        state.result = null;
+        state.active = null;
+        render();
+      }
+      if (!quiet) toast("已切换到口算挑战");
+      return { ok: true, mode: "challenge" };
+    }
+    cancelTimers();
+    state.mode = "practice";
+    state.challenge = null;
+    state.active = "a";
+    state.status = bothReady() ? "solved" : "idle";
+    state.result = bothReady() ? state.a + state.b : null;
+    state.lastCommitKey = bothReady() ? state.a + "+" + state.b : "";
+    render();
+    if (!quiet) toast("已切换到练习模式");
+    return { ok: true, mode: "practice" };
+  }
+
+  /* -------------------- clear / reset / history -------------------- */
+  function clearInputs() {
+    cancelTimers();
+    if (state.mode === "challenge" && state.challenge) {
+      state.challenge.answer = "";
+      render();
+      playClick();
+      return;
+    }
+    state.a = null;
+    state.b = null;
+    state.result = null;
+    state.active = "a";
+    state.status = "idle";
+    state.lastCommitKey = "";
+    render();
+    playClick();
+  }
+  function resetAll(quiet) {
+    cancelTimers();
+    state.a = null;
+    state.b = null;
+    state.result = null;
+    state.active = "a";
+    state.mode = "practice";
+    state.challenge = null;
+    state.history = [];
+    state.completed = 0;
+    state.attempts = 0;
+    state.correct = 0;
+    state.streak = 0;
+    state.bestStreak = 0;
+    state.status = "idle";
+    state.lastSolvedAt = null;
+    state.lastCommitKey = "";
+    render();
+    if (!quiet) { playClick(); toast("练习已重置"); }
+  }
+  function clearHistory() {
+    state.history = [];
+    state.lastCommitKey = "";
+    render();
+    toast("算式记录已清空");
+  }
+  function loadHistory(index) {
+    var item = state.history[index];
+    if (!item) return;
+    cancelTimers();
+    state.mode = "practice";
+    state.challenge = null;
+    state.a = item.a;
+    state.b = item.b;
+    state.result = item.result;
+    state.active = "b";
+    state.status = "solved";
+    state.lastCommitKey = item.a + "+" + item.b;
+    playClick();
+    render();
+    pulseResult();
+    toast("已回填：" + item.a + " + " + item.b + " = " + item.result);
+  }
+
+  /* -------------------- sheet -------------------- */
+  function openSheet() {
+    var sheet = $("#sheet");
+    var backdrop = $("#sheet-backdrop");
+    if (!sheet || !backdrop) return;
+    sheet.classList.add("open");
+    sheet.setAttribute("aria-hidden", "false");
+    backdrop.hidden = false;
+    document.body.classList.add("sheet-open");
+    playClick();
+  }
+  function closeSheet() {
+    var sheet = $("#sheet");
+    var backdrop = $("#sheet-backdrop");
+    if (!sheet || !backdrop) return;
+    sheet.classList.remove("open");
+    sheet.setAttribute("aria-hidden", "true");
+    backdrop.hidden = true;
+    document.body.classList.remove("sheet-open");
+  }
+
+  /* -------------------- render -------------------- */
+  function renderStatus() {
+    var pill = $("#status-pill");
+    var text = $("#status-text");
+    if (!pill || !text) return;
+    var label = "选两个数字开始";
+    var tone = "var(--gold)";
+    pill.classList.remove("working");
+    if (state.mode === "challenge" && state.challenge) {
+      var challenge = state.challenge;
+      if (challenge.status === "asking") {
+        label = "口算 " + challenge.a + "+" + challenge.b;
+        tone = "var(--brand)";
+      } else if (challenge.status === "correct") {
+        label = "答对 · 连对 " + state.streak;
+        tone = "var(--brand)";
+      } else {
+        label = "答错 · 连对已归零";
+        tone = "var(--danger)";
+      }
+    } else if (state.status === "computing") {
+      label = "计算中…";
+      pill.classList.add("working");
+    } else if (state.status === "solved" && state.result !== null) {
+      label = "已完成 " + state.completed + " 题 · 连对 " + state.streak;
+    } else if (state.a !== null || state.b !== null) {
+      label = "再输入一个加数";
+    }
+    text.textContent = label;
+    pill.style.setProperty("--status-dot", tone);
+  }
+  function renderBlocks() {
+    var challenge = state.mode === "challenge" ? state.challenge : null;
+    var aText = state.a === null ? "–" : String(state.a);
+    var bText = state.b === null ? "–" : String(state.b);
+    var digitA = $("#digit-a");
+    var digitB = $("#digit-b");
+    if (digitA) digitA.textContent = aText;
+    if (digitB) digitB.textContent = bText;
+    var kickerA = $("#kicker-a");
+    var kickerB = $("#kicker-b");
+    if (kickerA) kickerA.textContent = challenge ? "题目 A" : "加数 A";
+    if (kickerB) kickerB.textContent = challenge ? "题目 B" : "加数 B";
+    var blockA = $("#block-a");
+    var blockB = $("#block-b");
+    if (blockA) {
+      blockA.classList.toggle("active", !challenge && state.active === "a");
+      blockA.setAttribute("aria-pressed", !challenge && state.active === "a" ? "true" : "false");
+      blockA.setAttribute("aria-label", "加数 A，当前 " + (state.a === null ? "空" : state.a) + (challenge ? "，挑战题目不可修改" : "，点击选择"));
+    }
+    if (blockB) {
+      blockB.classList.toggle("active", !challenge && state.active === "b");
+      blockB.setAttribute("aria-pressed", !challenge && state.active === "b" ? "true" : "false");
+      blockB.setAttribute("aria-label", "加数 B，当前 " + (state.b === null ? "空" : state.b) + (challenge ? "，挑战题目不可修改" : "，点击选择"));
+    }
+  }
+  function renderPlaque() {
+    var plaque = $("#result-plaque");
+    var kicker = $("#plaque-kicker");
+    var value = $("#result-value");
+    var meta = $("#plaque-meta");
+    if (!plaque || !kicker || !value || !meta) return;
+    var challenge = state.mode === "challenge" ? state.challenge : null;
+    plaque.classList.remove("filled", "correct", "wrong", "asking");
+    if (challenge) {
+      if (challenge.status === "asking") {
+        kicker.textContent = "你的答案";
+        value.textContent = challenge.answer === "" ? "?" : challenge.answer;
+        meta.textContent = challenge.a + " + " + challenge.b + " = ?";
+        plaque.classList.add("asking");
+      } else if (challenge.status === "correct") {
+        kicker.textContent = "和";
+        value.textContent = String(challenge.a + challenge.b);
+        meta.textContent = "答对了 · 完成 +1";
+        plaque.classList.add("filled", "correct");
+      } else {
+        kicker.textContent = "正确答案";
+        value.textContent = String(challenge.a + challenge.b);
+        meta.textContent = challenge.guess === null ? "下一题继续" : "你答了 " + challenge.guess + " · 下一题继续";
+        plaque.classList.add("filled", "wrong");
+      }
+      return;
+    }
+    if (state.result !== null && state.a !== null && state.b !== null) {
+      kicker.textContent = "和";
+      value.textContent = String(state.result);
+      var carry = (state.a % 10) + (state.b % 10) >= 10;
+      meta.textContent = carry ? "个位满十 · 向十位进 1" : "直接输入下一个两位数继续";
+      plaque.classList.add("filled");
+    } else if (state.a !== null || state.b !== null) {
+      kicker.textContent = "和";
+      value.textContent = "?";
+      meta.textContent = "再输入一个加数";
+    } else {
+      kicker.textContent = "和";
+      value.textContent = "?";
+      meta.textContent = "等待输入";
+    }
+  }
+  function renderHistory() {
+    var list = $("#history-list");
+    if (!list) return;
+    if (!state.history.length) {
+      list.innerHTML = '<p class="history-empty">还没有算式。输入两个数字，结果会自动出现。</p>';
+      return;
+    }
+    var html = "";
+    for (var i = 0; i < state.history.length; i += 1) {
+      var item = state.history[i];
+      html += '<button class="history-chip" type="button" data-history="' + i + '" title="回填 ' + item.a + ' + ' + item.b + '">' +
+        '<span class="hc-eq">' + item.a + " + " + item.b + " = " + item.result + '</span>' +
+        '<span class="hc-tag' + (item.ok === false ? " bad" : "") + '">' + (item.ok === false ? "错过" : "完成") + '</span>' +
+        "</button>";
+    }
+    list.innerHTML = html;
+  }
+  function renderStats() {
+    var completed = $("#stat-completed");
+    var streak = $("#stat-streak");
+    var accuracy = $("#stat-accuracy");
+    if (completed) completed.textContent = String(state.completed);
+    if (streak) streak.textContent = String(state.streak);
+    if (accuracy) accuracy.textContent = state.attempts ? Math.round(state.correct / state.attempts * 100) + "%" : "—";
+    var best = $("#best-badge");
+    if (best) best.textContent = "最佳 " + state.bestStreak + " 连对";
+  }
+  function renderModes() {
+    var buttons = document.querySelectorAll("[data-mode]");
+    for (var i = 0; i < buttons.length; i += 1) {
+      buttons[i].setAttribute("aria-pressed", buttons[i].getAttribute("data-mode") === state.mode ? "true" : "false");
+    }
+    var submit = $("#key-submit");
+    var stageCard = $("#stage-card");
+    if (stageCard) stageCard.classList.toggle("challenge", state.mode === "challenge");
+    if (submit) {
+      if (state.mode === "challenge" && state.challenge) {
+        submit.textContent = state.challenge.status === "asking" ? "提交答案" : "下一题";
+      } else {
+        submit.textContent = "= 求和";
+      }
+    }
+  }
+  function renderHint() {
+    var hint = $("#stage-hint");
+    if (!hint) return;
+    if (state.mode === "challenge") hint.textContent = "输入答案 · Enter 提交 · 答完再点「下一题」";
+    else hint.textContent = "点积木或直接输入两位数，结果会自动出现";
+  }
+  function renderSheet() {
+    var themeButtons = document.querySelectorAll("[data-theme-opt]");
+    for (var i = 0; i < themeButtons.length; i += 1) {
+      themeButtons[i].setAttribute("aria-pressed", themeButtons[i].getAttribute("data-theme-opt") === state.themePref ? "true" : "false");
+    }
+  }
+  function render() {
+    renderBlocks();
+    renderPlaque();
+    renderStatus();
+    renderHistory();
+    renderStats();
+    renderModes();
+    renderHint();
+    renderSheet();
+    renderSound();
+  }
+
+  /* -------------------- public state / contract -------------------- */
+  function publicState() {
+    var challenge = state.challenge;
+    return {
+      title: document.title,
+      appId: APP_ID,
+      mode: state.mode,
+      status: state.status,
+      a: state.a,
+      b: state.b,
+      result: state.result,
+      active: state.active,
+      history: state.history.map(function (item) {
+        return { a: item.a, b: item.b, result: item.result, ok: item.ok, guess: item.guess, at: item.at };
+      }),
+      completed: state.completed,
+      attempts: state.attempts,
+      correct: state.correct,
+      score: state.correct,
+      streak: state.streak,
+      bestStreak: state.bestStreak,
+      accuracy: state.attempts ? Math.round(state.correct / state.attempts * 100) : null,
+      lastSolvedAt: state.lastSolvedAt,
+      challenge: challenge ? { a: challenge.a, b: challenge.b, answer: challenge.answer, status: challenge.status, guess: challenge.guess } : null,
+      soundOn: state.soundOn,
+      theme: state.theme
+    };
+  }
+  function applySolve(a, b) {
+    if (!isIntInRange(a, 0, SIZE_MAX) || !isIntInRange(b, 0, SIZE_MAX)) return { ok: false, error: "INVALID_ARGS" };
+    cancelTimers();
+    state.mode = "practice";
+    state.challenge = null;
+    state.a = a;
+    state.b = b;
+    state.active = "b";
+    state.result = a + b;
+    state.status = "solved";
+    state.lastCommitKey = "";
+    commit({ record: true, force: true });
+    return { ok: true, a: a, b: b, result: a + b, completed: state.completed, score: state.correct };
+  }
+  function applyAction(name, args) {
+    if (name && typeof name === "object") { args = name; name = name.action || name.name; }
+    args = args && typeof args === "object" ? args : {};
+    if (name === "solve") return applySolve(args.a, args.b);
+    if (name === "clear") { clearInputs(); return { ok: true, a: state.a, b: state.b, result: state.result }; }
+    if (name === "reset" || name === "new_game") {
+      resetAll(true);
+      return { ok: true, completed: state.completed, score: state.correct };
+    }
+    if (name === "set_mode") {
+      var result = setMode(args.mode, true);
+      return result && result.ok ? { ok: true, mode: state.mode } : result;
+    }
+    if (name === "next") {
+      if (state.mode !== "challenge") setMode("challenge", true);
+      newChallenge(true);
+      return { ok: true, challenge: state.challenge ? { a: state.challenge.a, b: state.challenge.b } : null };
+    }
+    return { ok: false, error: "UNKNOWN_ACTION" };
+  }
+
+  window.FDE2E_GAME = {
+    listActions: function () {
+      return [
+        { name: "solve", description: "直接求和：args.a 与 args.b 为 0–99 整数。" },
+        { name: "clear", description: "清空当前加数与结果，保留统计。" },
+        { name: "reset", description: "重置输入、历史与统计。" },
+        { name: "set_mode", description: "切换模式：args.mode 为 practice（练习）或 challenge（口算挑战）。" },
+        { name: "next", description: "口算挑战换一题。" }
+      ];
+    },
+    getState: publicState,
+    apply: function (name, args) {
+      try { return applyAction(name, args); }
+      catch (error) { return { ok: false, error: "INTERNAL_ERROR" }; }
+    }
+  };
+
+  /* -------------------- events -------------------- */
+  function handleDigit(digit) {
+    if (state.mode === "challenge") appendAnswerDigit(digit);
+    else appendPracticeDigit(digit);
+  }
+  function handleSubmit() {
+    if (state.mode === "challenge") submitChallenge();
+    else commit({ record: true });
+  }
+  function buildBlockLayers() {
+    var sides = ["a", "b"];
+    for (var s = 0; s < sides.length; s += 1) {
+      var host = document.getElementById("layers-" + sides[s]);
+      if (!host) continue;
+      var html = "";
+      for (var i = 0; i < 16; i += 1) html += '<span class="block-layer" style="--i:' + i + '"></span>';
+      host.innerHTML = html;
+    }
+  }
+
+  function bindEvents() {
+    document.addEventListener("click", function (event) {
+      var target = event.target.closest ? event.target.closest("[data-action],[data-key],[data-mode],[data-select],[data-history],[data-theme-opt],[data-sound-toggle]") : null;
+      if (!target) return;
+      if (target.hasAttribute("data-sound-toggle")) { toggleSound(); return; }
+      if (target.hasAttribute("data-theme-opt")) { setThemePref(target.getAttribute("data-theme-opt")); return; }
+      if (target.hasAttribute("data-mode")) { setMode(target.getAttribute("data-mode")); return; }
+      if (target.hasAttribute("data-select")) { selectSide(target.getAttribute("data-select")); return; }
+      if (target.hasAttribute("data-history")) { loadHistory(parseInt(target.getAttribute("data-history"), 10)); return; }
+      if (target.hasAttribute("data-key")) {
+        var key = target.getAttribute("data-key");
+        if (key === "clear") clearInputs();
+        else if (key === "submit") handleSubmit();
+        else handleDigit(parseInt(key, 10));
+        return;
+      }
+      var action = target.getAttribute("data-action");
+      if (action === "sum") {
+        if (state.mode === "challenge") {
+          if (state.challenge && state.challenge.status === "asking") submitChallenge();
+          else newChallenge();
+        } else {
+          commit({ record: true });
+        }
+      }
+      else if (action === "clear") clearInputs();
+      else if (action === "reset") resetAll(false);
+      else if (action === "next") newChallenge();
+      else if (action === "clear-history") clearHistory();
+      else if (action === "open-settings") openSheet();
+      else if (action === "close-settings") closeSheet();
+      else if (action === "retry") { try { window.location.reload(); } catch (error) { showFatal("请手动刷新页面重试。"); } }
+    });
+
+    var backdrop = $("#sheet-backdrop");
+    if (backdrop) backdrop.addEventListener("click", closeSheet);
+
+    document.addEventListener("keydown", function (event) {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      var sheet = $("#sheet");
+      if (event.key === "Escape") {
+        if (sheet && sheet.classList.contains("open")) { closeSheet(); event.preventDefault(); }
+        return;
+      }
+      if (event.key === "Backspace") {
+        if (state.mode === "challenge") { backspace(); event.preventDefault(); }
+        else { backspace(); event.preventDefault(); }
+        return;
+      }
+      if (/^[0-9]$/.test(event.key)) { handleDigit(parseInt(event.key, 10)); event.preventDefault(); return; }
+      if (event.key === "Enter") { handleSubmit(); event.preventDefault(); return; }
+      if (event.key === "Delete") { clearInputs(); event.preventDefault(); return; }
+      if (event.key === "Tab" && state.mode === "practice") {
+        state.active = activeSide() === "a" ? "b" : "a";
+        render();
+        event.preventDefault();
+        return;
+      }
+    });
+  }
+
+  /* -------------------- fatal -------------------- */
+  function showFatal(message) {
+    var fatal = $("#fatal");
+    var detail = $("#fatal-detail");
+    var boot = $("#boot");
+    if (boot) boot.classList.add("done");
+    if (fatal) fatal.hidden = false;
+    if (detail) detail.textContent = message ? String(message).slice(0, 180) : "练习页暂时无法继续，请重试。";
+  }
+  window.addEventListener("error", function (event) {
+    showFatal(event && event.message ? event.message : "");
+  });
+  window.addEventListener("unhandledrejection", function (event) {
+    var reason = event && event.reason ? String(event.reason) : "";
+    showFatal(reason);
+  });
+
+  /* -------------------- boot -------------------- */
+  function boot() {
+    try { reduceMotion = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches); }
+    catch (error) { reduceMotion = false; }
+    try {
+      var media = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+      if (media && media.addEventListener) media.addEventListener("change", function () { if (state.themePref === "system") applyTheme(); });
+    } catch (error) { /* theme listener is optional */ }
+    buildBlockLayers();
+    bindEvents();
+    applyTheme();
+    render();
+    setTimeout(function () {
+      var bootEl = $("#boot");
+      if (bootEl) bootEl.classList.add("done");
+    }, 420);
+  }
+
+  boot();
+})();
+</script>
+</body>
+</html>

@@ -15,6 +15,8 @@ import {
   setMiniAppPanelOpen,
   useMiniApp,
 } from '../../services/miniapp/host.js'
+import { importMiniAppFromText } from '../../services/miniapp/storage.js'
+import { MINI_APP_PRESETS, type MiniAppPreset } from '../../services/miniapp/presets.js'
 import { IconCloseOutline16, IconLoadingOutline16, IconRefreshOutline16, IconUploadOutline14 } from '../base/icons.js'
 import styles from './MiniAppPanel.module.css'
 
@@ -145,7 +147,7 @@ const MiniAppFrame = ({
   )
 }
 
-/** 小程序列表 + 导入入口 */
+/** 小程序列表 + 预设 + 导入入口 */
 const MiniAppList = () => {
   const t = useTranslate()
   const apps = useMiniApp((state) => state.apps)
@@ -153,6 +155,7 @@ const MiniAppList = () => {
   const notice = useMiniApp((state) => state.notice)
   const inputRef = useRef<HTMLInputElement>(null)
   const [importing, setImporting] = useState(false)
+  const [openingPreset, setOpeningPreset] = useState<string | null>(null)
 
   useEffect(() => {
     if (!loaded) {
@@ -162,7 +165,7 @@ const MiniAppList = () => {
   }, [loaded])
 
   const onFiles = async (files: File[]) => {
-    if (files.length === 0 || importing) {return}
+    if (files.length === 0 || importing || openingPreset) {return}
     setImporting(true)
     for (const file of files) {
       const result = await importMiniAppFile(file)
@@ -171,15 +174,70 @@ const MiniAppList = () => {
     setImporting(false)
   }
 
+  const onOpenPreset = async (preset: MiniAppPreset) => {
+    if (importing || openingPreset) {return}
+    setOpeningPreset(preset.id)
+    try {
+      const result = await importMiniAppFromText(preset.name, preset.html)
+      if (!result.ok) {
+        setMiniAppNotice({
+          text: t('miniAppPresetFailed', { message: result.message }),
+          error: true,
+        })
+        return
+      }
+      await loadMiniApps()
+      await openMiniApp(result.record.id)
+      setMiniAppNotice(null)
+    } catch {
+      setMiniAppNotice({
+        text: t('miniAppPresetFailed', { message: t('unknownError') }),
+        error: true,
+      })
+    } finally {
+      setOpeningPreset(null)
+    }
+  }
+
   return (
     <div className={styles.list}>
+      <section className={styles.presets} aria-label={t('miniAppPresetsTitle')} data-testid="miniapp-presets">
+        <p className={styles.sectionTitle}>{t('miniAppPresetsTitle')}</p>
+        <ul className={styles.apps}>
+          {MINI_APP_PRESETS.map((preset) => {
+            const busy = openingPreset === preset.id
+            return (
+              <li key={preset.id} className={styles.presetItem} data-testid={`miniapp-preset-${preset.id}`}>
+                <div className={styles.appInfo}>
+                  <div className={styles.appName}>{preset.name}</div>
+                  <div className={styles.presetDescription}>{preset.description}</div>
+                  <div className={styles.appMeta}>
+                    {t('miniAppActionCount', { count: preset.actionCount })}
+                  </div>
+                </div>
+                <div className={styles.appActions}>
+                  <button
+                    type="button"
+                    className={styles.openButton}
+                    disabled={importing || openingPreset !== null}
+                    onClick={() => void onOpenPreset(preset)}
+                  >
+                    {busy ? <IconLoadingOutline16 /> : null}
+                    {busy ? t('miniAppPresetOpening') : t('miniAppOpen')}
+                  </button>
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+      </section>
       <div className={styles.intro}>
         <p className={styles.introTitle}>{t('miniAppIntroTitle')}</p>
         <p className={styles.introText}>{t('miniAppIntroText')}</p>
         <button
           type="button"
           className={styles.importButton}
-          disabled={importing}
+          disabled={importing || openingPreset !== null}
           onClick={() => inputRef.current?.click()}
         >
           {importing ? <IconLoadingOutline16 /> : <IconUploadOutline14 />}
@@ -204,6 +262,7 @@ const MiniAppList = () => {
           </div>
         ) : null}
       </div>
+      <p className={styles.sectionTitle}>{t('miniAppMyAppsTitle')}</p>
       {apps.length === 0 ? (
         <div className={styles.empty}>{loaded ? t('miniAppEmpty') : t('miniAppLoading')}</div>
       ) : (

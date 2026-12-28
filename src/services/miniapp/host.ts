@@ -26,8 +26,13 @@ import {
   HOST_CHAT_SYSTEM_MAX_BYTES,
   HOST_CHAT_TIMEOUT_MS,
   HOST_CHAT_MAX_CONCURRENCY,
+  MINIAPP_HOST_CALL_MESSAGE,
   MINIAPP_HOST_RESULT_MESSAGE,
+  MINIAPP_PUSH_CHAT_MESSAGE,
+  MINIAPP_READY_MESSAGE,
+  MINIAPP_SEMANTIC_MESSAGE,
   MINIAPP_TOOL_MESSAGE,
+  MINIAPP_RESULT_MESSAGE,
   TOOL_TIMEOUT_MS,
   WAIT_TIMEOUT_MS,
   MINIAPP_RUNTIME_VERSION,
@@ -42,6 +47,8 @@ import {
   type MiniAppRecord,
 } from './storage.js'
 import { utf8ByteLength, truncateUtf8 } from './utf8.js'
+import { useSettings } from '../settings.js'
+import { pushMiniAppDebugLog, summarizeValue } from './debugLog.js'
 
 export type MiniAppStatus = 'closed' | 'loading' | 'ready' | 'error'
 
@@ -118,6 +125,13 @@ export const openMiniApp = async (id: string, options?: { keepPanel?: boolean })
   const record = await getMiniApp(id).catch(() => undefined)
   if (!record) {
     useMiniApp.setState({ notice: { text: '小程序不存在或已被删除', error: true } })
+    debugLog({
+      category: 'lifecycle',
+      direction: 'info',
+      name: 'open',
+      ok: false,
+      summary: `打开失败：小程序不存在或已被删除 (${id})`,
+    })
     return
   }
   activeBridge.dispose()
@@ -131,17 +145,39 @@ export const openMiniApp = async (id: string, options?: { keepPanel?: boolean })
     actions: record.actions ?? [],
     state: null,
   })
+  debugLog({
+    category: 'lifecycle',
+    direction: 'info',
+    name: 'open',
+    summary: `打开小程序「${record.name}」(${record.id})`,
+    payload: { id: record.id, name: record.name, bytes: record.originalBytes },
+  })
 }
 
 export const reloadMiniApp = async (): Promise<void> => {
   const id = useMiniApp.getState().activeId
   if (id) {
+    debugLog({
+      category: 'lifecycle',
+      direction: 'info',
+      name: 'reload',
+      summary: `重新加载小程序 (${id})`,
+    })
     await openMiniApp(id, { keepPanel: true })
   }
 }
 
 export const closeMiniApp = () => {
+  const closingId = useMiniApp.getState().activeId
   activeBridge.dispose()
+  if (closingId) {
+    debugLog({
+      category: 'lifecycle',
+      direction: 'info',
+      name: 'close',
+      summary: `关闭小程序 (${closingId})`,
+    })
+  }
   useMiniApp.setState({
     activeId: null,
     record: null,
@@ -189,26 +225,95 @@ const postToFrame = (message: unknown) => {
   }
 }
 
+/** 调试日志开关：关闭时不构造摘要/payload，保持零行为变化 */
+const debugEnabled = (): boolean => useSettings.getState().miniappDebug
+
+const debugLog = (
+  entry: Parameters<typeof pushMiniAppDebugLog>[0],
+  build?: () => void
+) => {
+  if (!debugEnabled()) {return null}
+  // 允许调用方在开启时才计算昂贵的 payload/摘要（build 仅用于提前短路，无副作用）
+  build?.()
+  return pushMiniAppDebugLog(entry)
+}
+
 /** 宿主调用 iframe 内工具（html_* 或 app:<action>） */
 export const requestMiniAppTool = (
   name: string,
   args: Record<string, unknown>
 ): Promise<unknown> => {
+  const startedAt = Date.now()
+  const logging = debugEnabled()
+  const logFailure = (error: unknown, durationMs: number) => {
+    if (!logging) {return}
+    const code = error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : error instanceof Error ? error.message : String(error)
+    pushMiniAppDebugLog({
+      category: 'tool',
+      direction: 'in',
+      name,
+      ok: false,
+      summary: `${code}${error instanceof Error && error.message ? `: ${error.message}` : ''}`,
+      durationMs,
+      payload: logging ? { args, error: code } : undefined,
+    })
+  }
+  const logRequest = () => {
+    if (!logging) {return}
+    pushMiniAppDebugLog({
+      category: 'tool',
+      direction: 'out',
+      name,
+      summary: summarizeValue(args),
+      payload: { name, args },
+    })
+  }
   if (!frameWindow) {
-    return Promise.reject(new BridgeError('HTML_APP_UNAVAILABLE', '小程序未打开'))
+    const error = new BridgeError('HTML_APP_UNAVAILABLE', '小程序未打开')
+    logFailure(error, 0)
+    return Promise.reject(error)
   }
-  if (utf8ByteLength(JSON.stringify(args)) > 32 * 1024) {
-    return Promise.reject(new BridgeError('HTML_APP_TOO_LARGE', '工具参数超过 32KB'))
+  let argsText = ''
+  try {
+    argsText = JSON.stringify(args)
+  } catch {
+    argsText = ''
   }
+  if (utf8ByteLength(argsText) > 32 * 1024) {
+    const error = new BridgeError('HTML_APP_TOO_LARGE', '工具参数超过 32KB')
+    logFailure(error, 0)
+    return Promise.reject(error)
+  }
+  logRequest()
   const requestId = `t${++toolSeq}-${Date.now().toString(36)}`
   const timeout = name === 'html_wait' ? WAIT_TIMEOUT_MS : TOOL_TIMEOUT_MS
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       pendingTools.delete(requestId)
-      reject(new BridgeError('HTML_APP_TIMEOUT', `页面在 ${timeout / 1000}s 内没有响应`))
+      const error = new BridgeError('HTML_APP_TIMEOUT', `页面在 ${timeout / 1000}s 内没有响应`)
+      logFailure(error, Date.now() - startedAt)
+      reject(error)
     }, timeout)
-    pendingTools.set(requestId, { resolve, reject, timer })
+    pendingTools.set(requestId, { resolve, reject: (error: unknown) => {
+      logFailure(error, Date.now() - startedAt)
+      reject(error)
+    }, timer })
     postToFrame({ type: MINIAPP_TOOL_MESSAGE, requestId, name, args })
+  }).then((result) => {
+    if (logging) {
+      pushMiniAppDebugLog({
+        category: 'tool',
+        direction: 'in',
+        name,
+        ok: true,
+        summary: summarizeValue(result),
+        durationMs: Date.now() - startedAt,
+        payload: result,
+      })
+    }
+    return result
   })
 }
 
@@ -245,14 +350,40 @@ const hostChatError = (code: string, detail?: string) =>
   detail ? `${code}: ${detail}` : code
 
 const handleHostCall = async (requestId: string, args: Record<string, unknown>) => {
+  const startedAt = Date.now()
   const respond = (ok: boolean, payload: { text?: string; error?: string }) => {
     postToFrame(
       ok
         ? { type: MINIAPP_HOST_RESULT_MESSAGE, requestId, ok: true, result: { text: payload.text ?? '' } }
         : { type: MINIAPP_HOST_RESULT_MESSAGE, requestId, ok: false, error: payload.error ?? 'CHAT_FAILED' }
     )
+    if (debugEnabled()) {
+      // 不记录 chat 结果全文，只记录长度/错误码
+      pushMiniAppDebugLog({
+        category: 'host-call',
+        direction: 'out',
+        name: 'chat',
+        ok,
+        summary: ok
+          ? `返回文本 ${(payload.text ?? '').length} 字符`
+          : payload.error ?? 'CHAT_FAILED',
+        durationMs: Date.now() - startedAt,
+        payload: ok
+          ? { requestId, textLength: (payload.text ?? '').length }
+          : { requestId, error: payload.error ?? 'CHAT_FAILED' },
+      })
+    }
   }
   const prompt = typeof args.prompt === 'string' ? args.prompt : ''
+  if (debugEnabled()) {
+    pushMiniAppDebugLog({
+      category: 'host-call',
+      direction: 'in',
+      name: 'chat',
+      summary: `prompt ${prompt.length} 字符${args.system ? ` · system ${typeof args.system === 'string' ? args.system.length : 0} 字符` : ''} · maxTokens ${args.maxTokens ?? '默认'}`,
+      payload: { requestId, args },
+    })
+  }
   if (prompt.trim() === '') {
     respond(false, { error: hostChatError('CHAT_FAILED', '缺少 prompt') })
     return
@@ -348,9 +479,93 @@ export const setPushChatListener = (listener: PushChatListener | null) => {
 
 const handlePushChat = (value: unknown) => {
   const message = parsePushChat(value)
-  if (!message) {return}
-  if (!pushChatListener) {return}
+  if (!message) {
+    debugLog({
+      category: 'error',
+      direction: 'in',
+      name: 'push-chat',
+      ok: false,
+      summary: 'push-chat 消息格式不合法，已忽略',
+      payload: value,
+    })
+    return
+  }
+  if (!pushChatListener) {
+    debugLog({
+      category: 'push-chat',
+      direction: 'in',
+      name: 'push-chat',
+      ok: false,
+      summary: `收到 push-chat 但对话监听尚未注册：${summarizeValue(message.text, 80)}`,
+      payload: message,
+    })
+    return
+  }
+  debugLog({
+    category: 'push-chat',
+    direction: 'in',
+    name: 'push-chat',
+    summary: `文本 ${message.text.length} 字符${message.system ? ` · system ${message.system.length} 字符` : ''}：${summarizeValue(message.text, 120)}`,
+    payload: message,
+  })
   pushChatListener(message.text, message.system)
+}
+
+/** 调试面板手动触发 push-chat：走与 iframe 相同的 listener（仅当 listener 已注册） */
+export const triggerMiniAppPushChat = (text: string, system?: string): boolean => {
+  const trimmed = text.trim()
+  if (!pushChatListener) {
+    debugLog({
+      category: 'push-chat',
+      direction: 'in',
+      name: 'push-chat',
+      ok: false,
+      summary: '手动 push-chat 失败：对话监听尚未注册',
+      payload: { text, system },
+    })
+    return false
+  }
+  if (!trimmed) {
+    debugLog({
+      category: 'push-chat',
+      direction: 'in',
+      name: 'push-chat',
+      ok: false,
+      summary: '手动 push-chat 失败：消息为空',
+    })
+    return false
+  }
+  const message = {
+    type: MINIAPP_PUSH_CHAT_MESSAGE,
+    requestId: `manual-${Date.now().toString(36)}`,
+    text: trimmed.slice(0, 4000),
+    ...(system && system.trim() ? { system: system.slice(0, 2000) } : {}),
+  }
+  debugLog({
+    category: 'push-chat',
+    direction: 'in',
+    name: 'push-chat',
+    summary: `手动推送 ${message.text.length} 字符${message.system ? ` · system ${message.system.length} 字符` : ''}：${summarizeValue(message.text, 120)}`,
+    payload: message,
+  })
+  pushChatListener(message.text, message.system)
+  return true
+}
+
+export const hasMiniAppPushChatListener = (): boolean => pushChatListener !== null
+
+/** 调试面板查询当前 active 状态 / 语义快照 */
+export const getMiniAppActiveSnapshot = () => {
+  const state = useMiniApp.getState()
+  return {
+    activeId: state.activeId,
+    title: state.title || state.record?.title || state.record?.name || '',
+    name: state.record?.name ?? '',
+    status: state.status,
+    error: state.error,
+    actions: state.actions,
+    state: state.state,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -364,10 +579,24 @@ const onWindowMessage = (event: MessageEvent) => {
   const data: unknown = event.data
   if (!data || typeof data !== 'object') {return}
 
+  const messageType = typeof (data as { type?: unknown }).type === 'string'
+    ? (data as { type: string }).type
+    : ''
+
   const result = parseResultMessage(data)
   if (result) {
     const pending = pendingTools.get(result.requestId)
-    if (!pending) {return}
+    if (!pending) {
+      debugLog({
+        category: 'error',
+        direction: 'in',
+        name: 'result',
+        ok: false,
+        summary: `收到未知 requestId 的工具结果 (${result.requestId})`,
+        payload: { requestId: result.requestId, ok: result.ok },
+      })
+      return
+    }
     pendingTools.delete(result.requestId)
     clearTimeout(pending.timer)
     if (result.ok) {
@@ -377,14 +606,47 @@ const onWindowMessage = (event: MessageEvent) => {
     }
     return
   }
+  if (messageType === MINIAPP_RESULT_MESSAGE) {
+    debugLog({
+      category: 'error',
+      direction: 'in',
+      name: 'result',
+      ok: false,
+      summary: '工具结果消息协议错误，已丢弃',
+      payload: data,
+    })
+    return
+  }
 
   const announcement = parseAnnouncement(data)
   if (announcement) {
     if (announcement.version > 0 && announcement.version > MINIAPP_RUNTIME_VERSION) {
+      debugLog({
+        category: 'error',
+        direction: 'in',
+        name: announcement.kind,
+        ok: false,
+        summary: `页面 runtime 版本 ${announcement.version} 高于宿主 ${MINIAPP_RUNTIME_VERSION}，已忽略`,
+      })
       return
     }
     const current = useMiniApp.getState()
     if (!current.activeId || !current.record) {return}
+    if (debugEnabled()) {
+      const actionNames = announcement.actions.map((action) => action.name).join(', ')
+      pushMiniAppDebugLog({
+        category: 'semantic',
+        direction: 'in',
+        name: announcement.kind,
+        summary: `${announcement.kind === 'ready' ? 'ready' : 'semantic'} · 标题「${announcement.title || current.title || current.record.name}」 · actions ${announcement.actions.length}${actionNames ? ` (${actionNames})` : ''} · state ${summarizeValue(announcement.state, 120)}`,
+        payload: {
+          version: announcement.version,
+          title: announcement.title,
+          actions: announcement.actions,
+          state: announcement.state,
+        },
+      })
+    }
     useMiniApp.setState({
       status: 'ready',
       error: null,
@@ -416,9 +678,41 @@ const onWindowMessage = (event: MessageEvent) => {
     void handleHostCall(hostCall.requestId, hostCall.args)
     return
   }
+  if (messageType === MINIAPP_HOST_CALL_MESSAGE) {
+    debugLog({
+      category: 'error',
+      direction: 'in',
+      name: 'host-call',
+      ok: false,
+      summary: 'host-call 消息协议错误，已丢弃',
+      payload: data,
+    })
+    return
+  }
 
-  if (data && typeof data === 'object' && (data as { type?: unknown }).type === 'fde2e:miniapp:push-chat') {
+  if (messageType === MINIAPP_PUSH_CHAT_MESSAGE) {
     handlePushChat(data)
+    return
+  }
+
+  if (messageType.startsWith('fde2e:miniapp:')) {
+    debugLog({
+      category: 'error',
+      direction: 'in',
+      name: 'message',
+      ok: false,
+      summary: `未知消息类型 ${messageType}，已忽略`,
+      payload: data,
+    })
+  } else if (messageType === MINIAPP_READY_MESSAGE || messageType === MINIAPP_SEMANTIC_MESSAGE) {
+    debugLog({
+      category: 'error',
+      direction: 'in',
+      name: 'announcement',
+      ok: false,
+      summary: '语义公告消息协议错误，已丢弃',
+      payload: data,
+    })
   }
 }
 
