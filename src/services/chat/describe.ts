@@ -49,19 +49,19 @@ export const describeReply = (reply: AssistantMessage): Notice | null => {
     if (kind === 'network') {
       return { text: translate('commonNetworkErrorToast') }
     }
-    // Magpie 余额/成本上限达到上限时的拒绝（402 或 gateway_key_limit 429/403）
-    if (status === 402 || (status !== undefined && isMagpieCostLimitMessage(message))) {
+    // Magpie 余额/成本上限达到上限时的拒绝（402 或 gateway_key_limit 429/403；
+    // SSE error 帧没有 HTTP status，只能按文案判断）
+    if (status === 402 || isMagpieCostLimitMessage(message)) {
       return { text: translate('replyInsufficientBalance'), action: 'topUp' }
     }
     const byCondition = conditionFromNotice(classifyStatus(status))
     if (byCondition) {
       return byCondition
     }
-    // Magpie returns 401 with a gateway-key message when the token is gone.
+    // Magpie returns 401/SSE error with a gateway-key message when the token is gone.
     if (
       (kind === 'stream' || kind === 'http') &&
-      /gateway key|api key|unauthorized|invalid api key/i.test(message) &&
-      status === 401
+      /gateway key|api key|unauthorized|invalid api key/i.test(message)
     ) {
       return { text: translate('replyInvalidApiKey'), action: 'hiveKey' }
     }

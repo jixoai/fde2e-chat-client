@@ -98,6 +98,7 @@ const CHAT_CONFIG_URL =
   typeof __CHAT_CONFIG_URL__ === 'string' ? __CHAT_CONFIG_URL__ : ''
 
 let loadTask: Promise<void> | undefined
+let loadGeneration = 0
 
 /** 读取 Hive 公共运行时配置（匿名 GET；只含模型/提示词，不含任何 Key）。失败返回 null。 */
 const fetchPublicConfig = async (): Promise<PublicChatConfig | null> => {
@@ -157,6 +158,10 @@ const resolveHiveSession = async (): Promise<{
   if (!token) {
     return { config: null, runtime: null, keyError: '登录状态已失效，请重新登录' }
   }
+  const sessionStillActive = () => {
+    const state = useHiveSession.getState()
+    return state.token === token && !!state.account
+  }
   let key: HiveKeyInfo | null = null
   let keyError: string | null = null
   try {
@@ -165,15 +170,21 @@ const resolveHiveSession = async (): Promise<{
     keyError = error instanceof Error ? error.message : String(error)
     useHiveSession.setState({ keyError })
   }
+  if (!sessionStillActive()) {
+    return { config: null, runtime: null, keyError: '登录状态已失效，请重新登录' }
+  }
   let runtime: HiveRuntimeConfig | null = null
   try {
     const response = await fetchHiveChatConfig(token)
+    if (!sessionStillActive()) {
+      return { config: null, runtime: null, keyError: '登录状态已失效，请重新登录' }
+    }
     runtime = response.config
     setHiveKeyMeta(response.key)
-    if (response.key.bound && !response.key.baseUrl) {
-      // Keep whatever the key response already carried.
-    }
   } catch (error) {
+    if (!sessionStillActive()) {
+      return { config: null, runtime: null, keyError: '登录状态已失效，请重新登录' }
+    }
     if (!keyError) {
       keyError = error instanceof Error ? error.message : String(error)
     }
@@ -207,6 +218,15 @@ const resolveConfig = async (): Promise<{
   const hive = await resolveHiveSession()
   if (hive.config) {
     return hive
+  }
+  // 已登录 Hive 但专属 Key 绑定/取回失败时，不能静默回退到匿名配置或本地 Key，
+  // 否则欢迎页会隐藏登录/重试引导。
+  if (HIVE_ENABLED && useHiveSession.getState().account) {
+    return {
+      config: null,
+      runtime: hive.runtime,
+      keyError: hive.keyError ?? '专属 Magpie Key 尚未绑定',
+    }
   }
   const remote = await fetchPublicConfig()
   if (remote?.enabled) {
@@ -271,9 +291,13 @@ export const initRuntimeConfig = (): Promise<void> => {
   if (loadTask) {
     return loadTask
   }
-  loadTask = (async () => {
+  const generation = loadGeneration
+  const task = (async () => {
     try {
       const { config, runtime, keyError } = await resolveConfig()
+      if (generation !== loadGeneration) {
+        return
+      }
       useRuntimeConfig.setState({
         ready: true,
         config,
@@ -287,6 +311,9 @@ export const initRuntimeConfig = (): Promise<void> => {
       }
       try {
         const infos = await listModels(config.apiKey, config.baseUrl)
+        if (generation !== loadGeneration) {
+          return
+        }
         const ids = infos.map((item) => item.id)
         useRuntimeConfig.setState((state) => {
           if (!state.config || state.config.apiKey !== config.apiKey) {
@@ -302,20 +329,35 @@ export const initRuntimeConfig = (): Promise<void> => {
           }
         })
       } catch (error) {
+        if (generation !== loadGeneration) {
+          return
+        }
         const message = error instanceof Error ? error.message : String(error)
         useRuntimeConfig.setState({ loadError: message })
       }
     } finally {
-      loadTask = undefined
+      if (loadGeneration === generation) {
+        loadTask = undefined
+      }
     }
   })()
-  return loadTask
+  loadTask = task
+  return task
 }
 
 /** 重载配置（登录/退出、管理员配置变更或本地 Key 变更后调用）。 */
 export const reloadRuntimeConfig = async (): Promise<void> => {
+  // 先同步丢弃旧配置（含内存里的专属 Key），再让在途解析结果作废。
+  loadGeneration += 1
   loadTask = undefined
-  useRuntimeConfig.setState({ ready: false })
+  useRuntimeConfig.setState({
+    ready: false,
+    config: null,
+    loadError: null,
+    modelInfos: [],
+    hiveRuntime: null,
+    hiveKeyError: null,
+  })
   await initRuntimeConfig()
 }
 

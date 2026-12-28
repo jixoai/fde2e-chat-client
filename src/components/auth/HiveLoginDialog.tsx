@@ -24,6 +24,8 @@ export const HiveLoginDialog = () => {
     if (submitting) {
       return
     }
+    setIdentifier('')
+    setPassword('')
     setError(null)
     closeHiveLogin()
   }

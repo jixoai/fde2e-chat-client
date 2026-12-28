@@ -199,7 +199,10 @@ const hiveRequest = async <T>(
     )
   }
   if (response.status === 401 && token) {
-    clearHiveSession()
+    // 仅当失效的仍是当前会话令牌时才清本地登录态，避免旧请求误清刚登录的新会话。
+    if (getHiveToken() === token) {
+      clearHiveSession()
+    }
     throw new HiveAuthError('登录状态已失效，请重新登录', 401, 'E_UNAUTHENTICATED')
   }
   if (!response.ok) {
@@ -228,19 +231,29 @@ export const loginHive = async (
   return response.account
 }
 
-/** 退出登录：吊销服务端 chat 会话并清除本地令牌。 */
+const revokeHiveSession = async (token: string): Promise<void> => {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 4000)
+  try {
+    await hiveRequest(token, '/api/chat/auth/logout', {
+      method: 'POST',
+      body: '{}',
+      signal: controller.signal,
+    })
+  } catch {
+    // 网络失败或超时忽略：本地登录态已先清除，服务端会话会自然过期
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** 退出登录：立即清除本地令牌与内存 Key，再后台尽力吊销服务端 chat 会话。 */
 export const logoutHive = async (): Promise<void> => {
   const token = getHiveToken()
-  if (token) {
-    try {
-      await hiveRequest(token, '/api/chat/auth/logout', { method: 'POST', body: '{}' })
-    } catch (error) {
-      if (!(error instanceof HiveAuthError)) {
-        // 网络失败也清除本地登录态，避免卡在失效会话上
-      }
-    }
-  }
   clearHiveSession()
+  if (token) {
+    void revokeHiveSession(token)
+  }
 }
 
 /** 读取 chat 运行时配置与当前登录者的专属 Key 状态（不含 Key 明文）。 */
@@ -263,6 +276,9 @@ export const ensureHiveKey = async (
     method: 'POST',
     body: '{}',
   })
+  if (getHiveToken() !== token) {
+    throw new HiveAuthError('登录状态已失效，请重新登录', 401, 'E_UNAUTHENTICATED')
+  }
   if (!response.bound || !response.apiKey) {
     throw new HiveApiError('绑定专属 Magpie Key 失败：响应缺少 apiKey')
   }

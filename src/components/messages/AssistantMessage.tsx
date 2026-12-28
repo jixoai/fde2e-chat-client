@@ -7,8 +7,8 @@ import { canContinueReply } from '../../services/chat/reply.js'
 import { continueReply, regenerateReply } from '../../services/chat/store.js'
 import type { AssistantMessage as AssistantMessageType } from '../../services/chat/types.js'
 import { openSettings } from '../settings/settingsDialogState.js'
-import { openHiveAccount } from '../auth/hiveAuthState.js'
-import { HIVE_ENABLED } from '../../services/config.js'
+import { openHiveAccount, openHiveLogin } from '../auth/hiveAuthState.js'
+import { HIVE_ENABLED, useRuntimeConfig } from '../../services/config.js'
 import { IconButton } from '../base/IconButton.js'
 import { Button } from '../base/Button.js'
 import { Markdown } from '../markdown/Markdown.js'
@@ -42,6 +42,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   onSelectVersion: SelectMessageVersion
 }) {
   const t = useTranslate()
+  const hiveAccount = useRuntimeConfig((state) => state.hiveAccount)
   const view = useReplyView(message, streaming)
   const panelEntry = useSearchPanel((state) => state.entry)
   const notice = streaming ? null : describeReply(message)
@@ -101,7 +102,11 @@ export const AssistantMessage = memo(function AssistantMessage({
                   type="button"
                   className={styles.noticeAction}
                   onClick={() =>
-                    HIVE_ENABLED ? openHiveAccount() : openSettings('data')
+                    HIVE_ENABLED
+                      ? hiveAccount
+                        ? openHiveAccount()
+                        : openHiveLogin()
+                      : openSettings('data')
                   }
                 >
                   {t('changeApiKey')}
@@ -114,7 +119,7 @@ export const AssistantMessage = memo(function AssistantMessage({
                 <button
                   type="button"
                   className={styles.noticeAction}
-                  onClick={() => openHiveAccount()}
+                  onClick={() => (hiveAccount ? openHiveAccount() : openHiveLogin())}
                 >
                   {t('hiveAccountTitle')}
                 </button>
