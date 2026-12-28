@@ -22,6 +22,15 @@ const isMagpieCostLimitMessage = (message: string): boolean =>
     message
   )
 
+/**
+ * Magpie 网关在 key 被停用（如余额=0 被 off-key）时返回 401 文案
+ * `not an enabled magpie gateway key`；对用户而言是余额不足，不是 API Key 失效。
+ */
+const isMagpieKeyOffMessage = (message: string): boolean =>
+  /not an enabled magpie gateway key|gateway key.*(disabled|turned off|not an enabled)/i.test(
+    message
+  )
+
 const conditionFromNotice = (condition: ApiErrorCondition) => {
   switch (condition) {
     case 'unauthorized':
@@ -52,6 +61,10 @@ export const describeReply = (reply: AssistantMessage): Notice | null => {
     // Magpie 余额/成本上限达到上限时的拒绝（402 或 gateway_key_limit 429/403；
     // SSE error 帧没有 HTTP status，只能按文案判断）
     if (status === 402 || isMagpieCostLimitMessage(message)) {
+      return { text: translate('replyInsufficientBalance'), action: 'topUp' }
+    }
+    // key 被停用（余额=0 off-key）的 401 也在 SSE error 帧里出现，先按余额不足处理
+    if (isMagpieKeyOffMessage(message)) {
       return { text: translate('replyInsufficientBalance'), action: 'topUp' }
     }
     const byCondition = conditionFromNotice(classifyStatus(status))

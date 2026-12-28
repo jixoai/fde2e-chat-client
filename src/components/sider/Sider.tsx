@@ -13,7 +13,6 @@ import { showToast } from '../base/toastState.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { HIVE_ENABLED, useRuntimeConfig } from '../../services/config.js'
 import { openHiveAccount, openHiveLogin } from '../auth/hiveAuthState.js'
-import { ModelPicker } from '../settings/ModelPicker.js'
 import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
 import { SessionItem } from './SessionItem.js'
 import styles from './Sider.module.css'
@@ -93,9 +92,6 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
             </div>
           ))}
         </div>
-      </div>
-      <div className={styles.modelRow}>
-        <ModelPicker className={styles.modelPicker} />
       </div>
       <div className={styles.bottom}>
         {HIVE_ENABLED ? <HiveAccountButton /> : null}

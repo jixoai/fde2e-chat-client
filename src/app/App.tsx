@@ -23,8 +23,8 @@ import { HiveLoginDialog } from '../components/auth/HiveLoginDialog.js'
 import { HiveAccountDialog } from '../components/auth/HiveAccountDialog.js'
 import { MiniAppPanel } from '../components/miniapp/MiniAppPanel.js'
 import { Toast } from '../components/base/Toast.js'
-import { IconAppOutline16 } from '../components/base/icons.js'
-import { IconButton } from '../components/base/IconButton.js'
+import { BrandMark } from '../components/base/BrandMark.js'
+import { Tooltip } from '../components/base/Tooltip.js'
 import { Button } from '../components/base/Button.js'
 import { CollapsedSider } from '../components/sider/CollapsedSider.js'
 import { closeMobileSider } from '../components/sider/mobileSiderState.js'
@@ -143,14 +143,16 @@ export const App = () => {
               )}
               {!panelOpen ? (
                 <div className={styles.miniAppLauncher}>
-                  <IconButton
-                    size="m"
-                    tone="primary"
-                    icon={<IconAppOutline16 />}
-                    tooltip={t('miniAppButton')}
-                    tooltipPlacement="bottom"
-                    onClick={() => setMiniAppPanelOpen(true)}
-                  />
+                  <Tooltip content={t('miniAppButton')} placement="bottom">
+                    <button
+                      type="button"
+                      className={styles.miniAppButton}
+                      aria-label={t('miniAppButton')}
+                      onClick={() => setMiniAppPanelOpen(true)}
+                    >
+                      <BrandMark className={styles.miniAppLogo} />
+                    </button>
+                  </Tooltip>
                 </div>
               ) : null}
             </div>

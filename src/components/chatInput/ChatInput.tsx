@@ -26,6 +26,7 @@ import { showToast } from '../base/toastState.js'
 import { ACCEPT } from '../../services/attachments.js'
 import { DraftAttachments } from './DraftAttachments.js'
 import { useTranslate } from '../../i18n/index.js'
+import { ModelPicker } from '../settings/ModelPicker.js'
 import styles from './ChatInput.module.css'
 
 /** 输入框：自适应高度的文本框 + 文件 + 深度思考与智能搜索开关 + 发送 / 停止 */
@@ -180,6 +181,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
             </button>
           </Tooltip>
         </div>
+        <ModelPicker className={styles.modelPicker} />
         <div className={styles.right}>
           <IconButton
             size="m"

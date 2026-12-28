@@ -297,6 +297,21 @@
   }
 }
 
+button.modelPicker {
+  flex: 0 1 auto;
+  min-width: 84px;
+  max-width: min(240px, 40%);
+  height: 34px;
+  padding: 0 34px 0 12px;
+  border-radius: 17px;
+  font-size: 13px;
+  line-height: 20px;
+
+  > span:last-child {
+    right: 12px;
+  }
+}
+
 .right {
   display: flex;
   flex-shrink: 0;

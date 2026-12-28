@@ -210,7 +210,6 @@ export const en = {
   hiveKeyGroup: 'Magpie group',
   hiveKeyBalance: 'Balance cap',
   hiveKeyConcurrency: 'concurrency {count}',
-  hiveKeyMask: 'Own key (masked)',
   hiveKeyTopUpHint: 'The balance cap is the Magpie cost cap; ask an administrator to grant balance in the Hive Magpie admin page to top up.',
   hiveKeyNotBound: 'No own Magpie key bound yet',
   hiveNotLoggedIn: 'Not signed in to a Hive account.',

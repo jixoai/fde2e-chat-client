@@ -29,7 +29,7 @@ export const ModelPicker = ({ className }: { className?: string }) => {
     })
   }, [config, modelInfos])
 
-  if (!config || options.length === 0) {
+  if (!config || config.showModelSelector === false || options.length === 0) {
     return null
   }
   return (

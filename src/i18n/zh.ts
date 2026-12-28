@@ -201,7 +201,6 @@ export const zh = {
   hiveKeyGroup: 'Magpie 分组',
   hiveKeyBalance: '余额上限',
   hiveKeyConcurrency: '并发 {count}',
-  hiveKeyMask: '专属 Key（掩码）',
   hiveKeyTopUpHint: '余额上限即 Magpie cost 上限；如需充值请联系管理员在 Hive Magpie 管理页分发余额。',
   hiveKeyNotBound: '尚未绑定专属 Magpie Key',
   hiveNotLoggedIn: '当前未登录 Hive 账号。',

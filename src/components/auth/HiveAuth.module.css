@@ -103,15 +103,6 @@
   overflow-wrap: anywhere;
 }
 
-.valueMono {
-  min-width: 0;
-  font-family: var(--ds-font-family-code);
-  font-size: 12px;
-  color: var(--dsw-alias-label-primary);
-  text-align: right;
-  overflow-wrap: anywhere;
-}
-
 .gate {
   display: flex;
   flex-direction: column;

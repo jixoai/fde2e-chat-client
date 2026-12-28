@@ -30,6 +30,8 @@ export type GatewayConfig = {
   /** 可选模型（来自 /v1/models 或 Hive 配置） */
   models: string[]
   systemPrompt: string
+  /** 是否展示模型选择器；缺省 true */
+  showModelSelector: boolean
 }
 
 export type PublicChatConfig = {
@@ -38,6 +40,8 @@ export type PublicChatConfig = {
   model?: string
   models?: string[]
   systemPrompt?: string
+  /** 是否展示模型选择器；缺省 true */
+  showModelSelector?: boolean
 }
 
 type RuntimeConfigState = {
@@ -203,6 +207,7 @@ const resolveHiveSession = async (): Promise<{
       model: readLocalModel()?.trim() || runtime?.model?.trim() || models[0] || DEFAULT_MODEL,
       models,
       systemPrompt: runtime?.systemPrompt?.trim() || '',
+      showModelSelector: runtime?.showModelSelector !== false,
     },
     runtime,
     keyError: null,
@@ -242,6 +247,7 @@ const resolveConfig = async (): Promise<{
           model: readLocalModel()?.trim() || remote.model?.trim() || models[0] || DEFAULT_MODEL,
           models,
           systemPrompt: remote.systemPrompt?.trim() || '',
+          showModelSelector: remote.showModelSelector !== false,
         },
         runtime: {
           enabled: true,
@@ -249,6 +255,7 @@ const resolveConfig = async (): Promise<{
           model: remote.model?.trim() || '',
           models,
           systemPrompt: remote.systemPrompt?.trim() || '',
+          showModelSelector: remote.showModelSelector !== false,
         },
         keyError: hive.keyError,
       }
@@ -261,6 +268,7 @@ const resolveConfig = async (): Promise<{
         model: remote.model?.trim() || '',
         models,
         systemPrompt: remote.systemPrompt?.trim() || '',
+        showModelSelector: remote.showModelSelector !== false,
       },
       keyError: hive.keyError,
     }
@@ -275,6 +283,7 @@ const resolveConfig = async (): Promise<{
         model: readLocalModel()?.trim() || DEFAULT_MODEL,
         models: [],
         systemPrompt: '',
+        showModelSelector: true,
       },
       runtime: null,
       keyError: hive.keyError,

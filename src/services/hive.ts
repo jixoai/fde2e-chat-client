@@ -34,6 +34,8 @@ export type HiveRuntimeConfig = {
   model?: string
   models?: string[]
   systemPrompt?: string
+  /** 是否展示模型选择器（管理员可关闭）；缺省 true */
+  showModelSelector?: boolean
 }
 
 export type HiveChatConfigResponse = {

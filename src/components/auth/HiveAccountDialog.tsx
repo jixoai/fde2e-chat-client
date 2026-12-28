@@ -93,10 +93,6 @@ export const HiveAccountDialog = () => {
                   {typeof key.concurrency === 'number' ? ` · ${t('hiveKeyConcurrency', { count: key.concurrency })}` : ''}
                 </span>
               </div>
-              <div className={styles.row}>
-                <span className={styles.label}>{t('hiveKeyMask')}</span>
-                <span className={styles.valueMono}>{key.magpieKeyMasked || '—'}</span>
-              </div>
               <p className={styles.note}>{t('hiveKeyTopUpHint')}</p>
             </>
           ) : (
