@@ -73,14 +73,16 @@ export const HiveLoginGate = () => {
               ? t('hiveReloginAction')
               : t('hiveLoginAction')}
         </Button>
-        <a
-          className={styles.link}
-          href={`${HIVE_API_ORIGIN || 'https://hive.fde2e.com'}/login`}
-          target="_blank"
-          rel="noreferrer"
-        >
-          {t('hiveOpenConsole')}
-        </a>
+        {HIVE_ENABLED ? (
+          <a
+            className={styles.link}
+            href={`${HIVE_API_ORIGIN || 'https://hive.fde2e.com'}/login`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {t('hiveOpenConsole')}
+          </a>
+        ) : null}
       </div>
     </div>
   )

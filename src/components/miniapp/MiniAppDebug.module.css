@@ -40,7 +40,8 @@
 @media not all and (min-width: 768px) {
   .ball {
     right: 10px;
-    bottom: calc(104px + env(safe-area-inset-bottom));
+    /* 移动端输入框+免责声明常占底部约 120-150px：浮球放在其上方避免遮挡 textarea */
+    bottom: calc(172px + env(safe-area-inset-bottom));
     width: 40px;
     height: 40px;
     z-index: 45;

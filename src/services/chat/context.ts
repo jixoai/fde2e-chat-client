@@ -243,13 +243,22 @@ export const trimMessagesForContext = (
   // 会超预算、单独保留又会破坏配对，因此退化为只保留本轮开头的 user 消息并截断
   // （协议合法：仅当前问题）；否则截断最后一条消息本身。
   const lastMessage = lastRound[lastRound.length - 1] as MessageParam
-  const fallback =
-    isToolResultMessage(lastMessage) &&
-    lastRound[0] &&
-    lastRound[0].role === 'user' &&
-    !isToolResultMessage(lastRound[0])
-      ? (lastRound[0] as MessageParam)
-      : lastMessage
+  // 协议要求首条为 user（续写前缀可能让最后一条是 assistant）：优先保留本轮的
+  // 非 tool_result user 消息；仅最后一条是 tool_result 时退回本轮开头 user。
+  let fallback: MessageParam = lastMessage
+  if (isToolResultMessage(lastMessage)) {
+    if (lastRound[0] && lastRound[0].role === 'user' && !isToolResultMessage(lastRound[0])) {
+      fallback = lastRound[0]
+    }
+  } else if (lastMessage.role !== 'user') {
+    for (let i = lastRound.length - 1; i >= 0; i -= 1) {
+      const candidate = lastRound[i] as MessageParam
+      if (candidate.role === 'user' && !isToolResultMessage(candidate)) {
+        fallback = candidate
+        break
+      }
+    }
+  }
   const shrunk = shrinkRoundText([fallback], Math.max(1, budgetChars), overheadText.length)
   return [...kept.slice(0, -1).flat(), ...shrunk]
 }

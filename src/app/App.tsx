@@ -85,6 +85,7 @@ export const App = () => {
   const panelOpen = useMiniApp((state) => state.panelOpen)
   const runtimeReady = useRuntimeConfig((state) => state.ready)
   const config = useRuntimeConfig((state) => state.config)
+  const loadError = useRuntimeConfig((state) => state.loadError)
   const [oidcChecking, setOidcChecking] = useState(() => hasHiveOidcCallbackParams())
   const [oidcError, setOidcError] = useState<string | null>(null)
   const [oidcRedirecting, setOidcRedirecting] = useState(false)
@@ -107,15 +108,23 @@ export const App = () => {
   useEffect(() => {
     void initChat()
     oidcMountedRef.current = true
-    void bootstrapRuntime().then((result) => {
-      if (!oidcMountedRef.current || !result.handled) {
-        return
-      }
-      if (result.error) {
-        setOidcError(result.error)
-      }
-      setOidcChecking(false)
-    })
+    void bootstrapRuntime()
+      .then((result) => {
+        if (!oidcMountedRef.current || !result.handled) {
+          return
+        }
+        if (result.error) {
+          setOidcError(result.error)
+        }
+        setOidcChecking(false)
+      })
+      .catch((error: unknown) => {
+        if (!oidcMountedRef.current) {
+          return
+        }
+        setOidcError(error instanceof Error ? error.message : String(error))
+        setOidcChecking(false)
+      })
     return () => {
       oidcMountedRef.current = false
     }
@@ -156,6 +165,14 @@ export const App = () => {
                 disabled={importingHistory}
                 onClick={retrySaveSessions}
               >
+                {t('retry')}
+              </Button>
+            </div>
+          ) : null}
+          {loadError ? (
+            <div className={styles.saveError} role="alert">
+              <span>{t('runtimeConfigLoadFailed', { message: loadError })}</span>
+              <Button variant="outlined" size="s" onClick={() => void reloadRuntimeConfig()}>
                 {t('retry')}
               </Button>
             </div>

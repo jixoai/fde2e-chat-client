@@ -276,6 +276,7 @@ export const zh = {
   hiveKeyErrorLabel: '专属 Key 绑定失败：{message}',
   runtimeLocalKeyHint: '当前使用浏览器本地填写的 API Key（仅本机生效）。',
   runtimeRemoteHint: '当前使用管理员配置的网关与模型。',
+  runtimeConfigLoadFailed: '模型列表获取失败：{message}',
   runtimeMissingHint: '登录 Hive 账号即可获取本人专属 Magpie Key，或在设置中填写本地 Key。',
   retry: '重试',
   latestReminderLanguage: '中文',

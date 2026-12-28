@@ -4,7 +4,8 @@
   flex-shrink: 0;
   box-sizing: border-box;
   height: 60px;
-  padding: 12px 10px 4px;
+  /* 右侧预留 50px：右上角小程序入口（LOGO，right:8/34px）与「新对话」按钮不重叠 */
+  padding: 12px 50px 4px 10px;
 }
 
 .title {

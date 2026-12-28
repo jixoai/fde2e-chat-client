@@ -471,7 +471,7 @@ const handleHostCall = async (requestId: string, args: Record<string, unknown>) 
 // push-chat：小程序主动发消息触发 AI 对话
 // ---------------------------------------------------------------------------
 
-export type PushChatListener = (text: string, system?: string) => void
+export type PushChatListener = (text: string, system?: string) => boolean
 let pushChatListener: PushChatListener | null = null
 export const setPushChatListener = (listener: PushChatListener | null) => {
   pushChatListener = listener
@@ -508,7 +508,17 @@ const handlePushChat = (value: unknown) => {
     summary: `文本 ${message.text.length} 字符${message.system ? ` · system ${message.system.length} 字符` : ''}：${summarizeValue(message.text, 120)}`,
     payload: message,
   })
-  pushChatListener(message.text, message.system)
+  const accepted = pushChatListener(message.text, message.system) !== false
+  if (!accepted) {
+    debugLog({
+      category: 'push-chat',
+      direction: 'in',
+      name: 'push-chat',
+      ok: false,
+      summary: 'push-chat 未加入对话：对话正在生成或尚未就绪',
+      payload: message,
+    })
+  }
 }
 
 /** 调试面板手动触发 push-chat：走与 iframe 相同的 listener（仅当 listener 已注册） */
@@ -541,15 +551,18 @@ export const triggerMiniAppPushChat = (text: string, system?: string): boolean =
     text: trimmed.slice(0, 4000),
     ...(system && system.trim() ? { system: system.slice(0, 2000) } : {}),
   }
+  const accepted = pushChatListener(message.text, message.system) !== false
   debugLog({
     category: 'push-chat',
     direction: 'in',
     name: 'push-chat',
-    summary: `手动推送 ${message.text.length} 字符${message.system ? ` · system ${message.system.length} 字符` : ''}：${summarizeValue(message.text, 120)}`,
+    ok: accepted,
+    summary: accepted
+      ? `手动推送 ${message.text.length} 字符${message.system ? ` · system ${message.system.length} 字符` : ''}：${summarizeValue(message.text, 120)}`
+      : '手动 push-chat 失败：对话正在生成或尚未就绪',
     payload: message,
   })
-  pushChatListener(message.text, message.system)
-  return true
+  return accepted
 }
 
 export const hasMiniAppPushChatListener = (): boolean => pushChatListener !== null

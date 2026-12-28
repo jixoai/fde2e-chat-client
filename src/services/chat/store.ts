@@ -1141,9 +1141,7 @@ export const pushChatFromMiniApp = (text: string, system?: string): boolean => {
 
 /** 注册小程序 push-chat 监听（App 启动时调用一次） */
 export const bindMiniAppPushChat = () => {
-  setPushChatListener((text, system) => {
-    void pushChatFromMiniApp(text, system)
-  })
+  setPushChatListener((text, system) => pushChatFromMiniApp(text, system))
 }
 
 export { useRuntimeConfig, displayToolName }

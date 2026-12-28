@@ -27,9 +27,7 @@ const isMagpieCostLimitMessage = (message: string): boolean =>
  * `not an enabled magpie gateway key`；对用户而言是余额不足，不是 API Key 失效。
  */
 const isMagpieKeyOffMessage = (message: string): boolean =>
-  /not an enabled magpie gateway key|gateway key.*(disabled|turned off|not an enabled)/i.test(
-    message
-  )
+  /not an enabled magpie gateway key/i.test(message)
 
 const conditionFromNotice = (condition: ApiErrorCondition) => {
   switch (condition) {

@@ -40,6 +40,10 @@ const MAX_ARRAY = 40
 const MAX_PAYLOAD_BYTES = 6 * 1024
 
 const SENSITIVE_KEY = /(api[-_]?key|token|authorization|password|passwd|secret|cookie|credential)/i
+/** 文本正文里的凭据形态（sk-… / Bearer …）：即使出现在 summary/自由文本也替换 */
+const SENSITIVE_VALUE = /(sk-[A-Za-z0-9_\-…]{6,}|Bearer\s+[A-Za-z0-9._~+/=-]{8,})/gi
+
+const redactText = (text: string): string => text.replace(SENSITIVE_VALUE, '[redacted]')
 
 const truncate = (text: string, max = MAX_STRING): string =>
   text.length > max ? `${text.slice(0, Math.max(0, max - 1))}…` : text
@@ -47,7 +51,7 @@ const truncate = (text: string, max = MAX_STRING): string =>
 export const redactSensitive = (value: unknown, depth = 0, seen: unknown[] = []): unknown => {
   if (depth > MAX_DEPTH) {return '[depth]'}
   if (value === null || typeof value === 'number' || typeof value === 'boolean') {return value}
-  if (typeof value === 'string') {return truncate(value)}
+  if (typeof value === 'string') {return truncate(redactText(value))}
   if (typeof value === 'bigint') {return `${value.toString()}n`}
   if (typeof value === 'function' || typeof value === 'symbol' || value === undefined) {return null}
   if (typeof value === 'object') {
@@ -89,7 +93,7 @@ const capPayload = (value: unknown): unknown => {
 
 /** 把任意值压成日志 summary 用的一行短文本 */
 export const summarizeValue = (value: unknown, max = 240): string => {
-  if (typeof value === 'string') {return truncate(value, max)}
+  if (typeof value === 'string') {return truncate(redactText(value), max)}
   if (value === null || value === undefined) {return String(value)}
   if (typeof value !== 'object') {return String(value)}
   try {
@@ -117,7 +121,7 @@ export const pushMiniAppDebugLog = (
     category: entry.category,
     direction: entry.direction,
     name: truncate(entry.name, 120),
-    summary: truncate(entry.summary, 400),
+    summary: truncate(redactText(entry.summary), 400),
     ...(entry.ok !== undefined ? { ok: entry.ok } : {}),
     ...(entry.durationMs !== undefined ? { durationMs: entry.durationMs } : {}),
     ...(entry.payload !== undefined ? { payload: capPayload(entry.payload) } : {}),

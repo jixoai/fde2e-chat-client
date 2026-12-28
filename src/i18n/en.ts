@@ -286,6 +286,7 @@ export const en = {
   hiveKeyErrorLabel: 'Own key binding failed: {message}',
   runtimeLocalKeyHint: 'Using the API key stored in this browser (local only).',
   runtimeRemoteHint: 'Using the gateway and model configured by the administrator.',
+  runtimeConfigLoadFailed: 'Failed to load model list: {message}',
   runtimeMissingHint: 'Sign in with Hive to get your own Magpie key, or enter a local key in Settings.',
   retry: 'Retry',
   latestReminderLanguage: 'English',

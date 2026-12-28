@@ -75,17 +75,19 @@ export const HiveLoginDialog = () => {
             {error}
           </div>
         ) : null}
-        <p className={styles.note}>
-          {t('hiveLoginAccountHint')}{' '}
-          <a
-            className={styles.link}
-            href={`${HIVE_API_ORIGIN || 'https://hive.fde2e.com'}/login`}
-            target="_blank"
-            rel="noreferrer"
-          >
-            hive.fde2e.com
-          </a>
-        </p>
+        {HIVE_ENABLED ? (
+          <p className={styles.note}>
+            {t('hiveLoginAccountHint')}{' '}
+            <a
+              className={styles.link}
+              href={`${HIVE_API_ORIGIN || 'https://hive.fde2e.com'}/login`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              hive.fde2e.com
+            </a>
+          </p>
+        ) : null}
       </div>
     </Modal>
   )

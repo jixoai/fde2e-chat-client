@@ -100,7 +100,6 @@ function ifKeyMeta(key: HiveKeyInfo | null): Omit<HiveKeyInfo, 'apiKey' | 'creat
     groupName: key.groupName,
     balanceCents: key.balanceCents,
     concurrency: key.concurrency,
-    magpieKeyMasked: key.magpieKeyMasked,
   }
 }
 
@@ -457,6 +456,10 @@ export const getModelOption = (
 
 /** 切当前模型（持久化到本机，优先级高于默认模型）。 */
 export const setActiveModel = (model: string) => {
+  const current = useRuntimeConfig.getState().config
+  if (current && current.modelOptions.length > 0 && !current.modelOptions.some((o) => o.id === model)) {
+    return
+  }
   try {
     localStorage.setItem('chat-demo:model', model)
   } catch {

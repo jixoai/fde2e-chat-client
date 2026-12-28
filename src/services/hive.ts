@@ -52,6 +52,14 @@ export type ChatModelConfig = string | ChatModelOption
  * - 忽略非法 thinkingEffort、非法 displayName（非字符串/空串）
  * - maxContextTokens 仅接受正整数（忽略 <=0、非整数、非数字）
  */
+const hasControlChar = (value: string): boolean => {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) {return true}
+  }
+  return false
+}
+
 export const normalizeModelConfigs = (input: unknown): ChatModelOption[] => {
   if (!Array.isArray(input)) {
     return []
@@ -69,8 +77,12 @@ export const normalizeModelConfigs = (input: unknown): ChatModelOption[] => {
       const record = item as Record<string, unknown>
       if (typeof record.id === 'string' && record.id.trim()) {
         option = { id: record.id.trim() }
-        if (typeof record.displayName === 'string' && record.displayName.trim()) {
-          option.displayName = record.displayName.trim()
+        if (typeof record.displayName === 'string') {
+          const name = record.displayName.trim()
+          // 与 Hive 契约一致：displayName 1..64 字符、无控制字符
+          if (name && name.length <= 64 && !hasControlChar(name)) {
+            option.displayName = name
+          }
         }
         if (isThinkingEffort(record.thinkingEffort)) {
           option.thinkingEffort = record.thinkingEffort
@@ -80,7 +92,8 @@ export const normalizeModelConfigs = (input: unknown): ChatModelOption[] => {
           Number.isInteger(record.maxContextTokens) &&
           record.maxContextTokens > 0
         ) {
-          option.maxContextTokens = record.maxContextTokens
+          // 与 Hive 契约一致：正整数 1..10000000
+          option.maxContextTokens = Math.min(record.maxContextTokens, 10000000)
         }
       }
     }
@@ -525,11 +538,9 @@ const runOidcCallback = async (): Promise<HiveOidcCallbackResult> => {
   const pending = readOidcPending()
   clearOidcPending()
   stripOidcQueryParams()
-  // 若本次回调对应一次已发起的登录，失败时一并清掉本地 chat 会话，回到未登录可重试状态。
+  // 回调失败（含 pending 缺失/过期）一律清掉本地 chat 会话，避免 UI 报错却残留旧登录态。
   const fail = (error: string): HiveOidcCallbackResult => {
-    if (pending) {
-      clearHiveSession()
-    }
+    clearHiveSession()
     return { handled: true, error }
   }
   if (oauthError) {

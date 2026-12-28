@@ -33,7 +33,7 @@ import {
   triggerMiniAppPushChat,
   useMiniApp,
 } from '../../services/miniapp/host.js'
-import { HTML_TOOL_NAMES, displayToolName } from '../../services/miniapp/tools.js'
+import { HTML_TOOL_NAMES, displayToolName, toolRuntimeArgs } from '../../services/miniapp/tools.js'
 import styles from './MiniAppDebug.module.css'
 
 type FilterValue = 'all' | MiniAppDebugCategory
@@ -370,7 +370,11 @@ const ToolsTab = () => {
     setSending(true)
     const startedAt = Date.now()
     try {
-      const value = await requestMiniAppTool(tool, parsed as Record<string, unknown>)
+      // 与 AI 路径一致：html_type 的 value→text 映射走 toolRuntimeArgs
+      const value = await requestMiniAppTool(
+        tool,
+        toolRuntimeArgs(tool, parsed as Record<string, unknown>)
+      )
       setResult({
         kind: 'ok',
         text: stringifySafe(value),
