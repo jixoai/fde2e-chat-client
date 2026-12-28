@@ -9,7 +9,7 @@ import type {
   ToolDef,
   ToolResultParam,
 } from '../api/types.js'
-import { getGatewayConfig, useRuntimeConfig } from '../config.js'
+import { HIVE_ENABLED, getGatewayConfig, useRuntimeConfig } from '../config.js'
 import { useSettings } from '../settings.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
 import * as db from './db.js'
@@ -919,7 +919,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     if (!config) {
       reply = settleReply(reply, 'error', Date.now(), {
         kind: 'protocol',
-        message: '尚未配置 API Key：请在设置中填写，或由管理员在 Hive 控制台配置 Chat 应用',
+        message: HIVE_ENABLED
+          ? '尚未登录 Hive 账号或专属 Magpie Key 未就绪：请登录 Hive 账号后重试'
+          : '尚未配置 API Key：请在设置中填写',
       })
       return
     }

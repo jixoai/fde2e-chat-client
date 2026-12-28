@@ -8,9 +8,13 @@ Fork changes:
 
 - Default gateway is the Anthropic-compatible `https://fde2e.aiweb.xin` (`/v1/messages`,
   `/v1/models`); `API_ORIGIN` overrides it at build time.
-- Runtime config comes from Hive: `GET https://hive.fde2e.com/api/chat/public-config`
-  (`CHAT_CONFIG_URL` overrides). When an admin enables it in Hive (`/apps/chat`), visitors
-  chat without entering a key; otherwise the browser-local key in Settings is used.
+- Users sign in with their Hive account (username/email + password). On first use Hive
+  binds the logged-in user to the default Magpie instance (`fde2e.aiweb.xin`) and creates
+  that user's own Magpie gateway key; chat.fde2e.com fetches it per session from Hive
+  (`/api/chat/key/ensure`) and never exposes a shared administrator key. The anonymous
+  `GET https://hive.fde2e.com/api/chat/public-config` only carries model/prompt settings.
+  `CHAT_CONFIG_URL` / `HIVE_API_ORIGIN` override the Hive endpoints at build time; an
+  empty `HIVE_API_ORIGIN` disables Hive login and falls back to a browser-local key.
 - Single-file HTML mini-apps run in a sandboxed iframe with a postMessage bridge: the AI
   can drive them through DOM/semantic tools, apps can push chat messages or call the
   model. See [MINIAPP.md](MINIAPP.md).
@@ -51,9 +55,9 @@ disables the remote config fetch) or `API_ORIGIN`.
 
 ## Data and storage
 
-The API key (when configured locally) and settings live in the browser's localStorage.
-Conversations and attachments are stored in IndexedDB, isolated by browser profile and
-site origin. Messages, inline attachments and mini-app bridge actions are sent to the
+The Hive chat session token and settings live in the browser's localStorage; the user's
+own Magpie gateway key is kept in memory only for the current page session. Conversations
+and attachments are stored in IndexedDB, isolated by browser profile and site origin. Messages, inline attachments and mini-app bridge actions are sent to the
 configured API service; mini-app files stay in IndexedDB (`fde2e-miniapp`).
 
 History import and export in Settings use ZIP archives. Importing replaces local
@@ -79,7 +83,8 @@ src/
     api/               Anthropic-compatible gateway requests, SSE, and protocol types
     chat/              Conversations, tool loop, message branches, storage, import/export
     miniapp/           Single-file HTML validation/injection, iframe bridge, storage, tools
-    config.ts          Runtime config (Hive public config → local key fallback)
+    config.ts          Runtime config (Hive login → own Magpie key → local key fallback)
+    hive.ts            Hive chat auth session (Bearer token) + own-key endpoints
     markdown/          Markdown parsing, syntax highlighting, and diagrams
   utils/               Shared utilities
 ```

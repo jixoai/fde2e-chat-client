@@ -94,11 +94,19 @@ host executes each client tool (iframe bridge or DOM tool) and appends
 
 The host resolves its gateway config at startup:
 
-1. `GET https://hive.fde2e.com/api/chat/public-config` (built-in default;
-   override with `CHAT_CONFIG_URL` at build time). When the admin has enabled
-   the chat app in Hive, this returns `{ baseUrl, apiKey, model, models,
-   systemPrompt }` and visitors need no key.
-2. Otherwise falls back to the browser's local API key (`chat-demo:api-key` in
-   localStorage), as configured in Settings.
+1. If the visitor is signed in to Hive (`POST https://hive.fde2e.com/api/chat/auth/login`),
+   the host fetches the user's own Magpie gateway key via `POST /api/chat/key/ensure`
+   (created and bound on first use to the default Magpie instance, `fde2e.aiweb.xin`)
+   and reads `{ config: { baseUrl, model, models, systemPrompt } }` from
+   `GET /api/chat/config`. The key belongs to the logged-in user only; response
+   bodies never contain a shared administrator key.
+2. Otherwise `GET https://hive.fde2e.com/api/chat/public-config` (built-in default;
+   override with `CHAT_CONFIG_URL` at build time) returns model/prompt settings only.
+   If a browser-local API key (`chat-demo:api-key`) is configured in Settings, it is
+   used as a fallback.
+3. With Hive disabled (`HIVE_API_ORIGIN` empty at build time), only the local key
+   fallback applies.
 
-`API_ORIGIN` (default `https://fde2e.aiweb.xin`) sets the default gateway.
+`API_ORIGIN` (default `https://fde2e.aiweb.xin`) sets the default gateway, and
+`HIVE_API_ORIGIN` (derived from `CHAT_CONFIG_URL`) sets the Hive API origin used for
+login and own-key binding.

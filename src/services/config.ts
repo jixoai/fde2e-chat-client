@@ -1,26 +1,40 @@
 import { create } from 'zustand'
 import { listModels } from './api/client.js'
 import type { ModelInfo } from './api/types.js'
+import {
+  HIVE_API_ORIGIN,
+  HIVE_ENABLED,
+  ensureHiveKey,
+  fetchHiveChatConfig,
+  getHiveToken,
+  setHiveKeyMeta,
+  useHiveSession,
+  type HiveChatAccount,
+  type HiveKeyInfo,
+  type HiveRuntimeConfig,
+} from './hive.js'
 
 /**
- * 运行时网关配置：优先使用 Hive `/api/chat/public-config` 下发的管理员配置
- * （访客无需填 Key）；不可用时回退到本机设置里手填的 API Key（本地开/测试用）。
+ * 运行时网关配置：
+ * 1) Hive 登录会话：登录后首次使用 Magpie 时向 Hive 取回登录者本人专属的 Magpie Key
+ *    （/api/chat/key/ensure），网关地址取自该 Key 绑定的 Magpie 实例；
+ * 2) 未登录且 Hive 公共配置未启用时，回退到本机设置里手填的 API Key（仅本地开/测试用）。
  */
 export type GatewayConfig = {
-  /** 配置来源：remote＝管理员在 Hive 配置；local＝浏览器本地手填 */
-  source: 'remote' | 'local'
+  /** 配置来源：hive＝Hive 登录者专属 Key；local＝浏览器本地手填；remote＝仅有远端模型/提示词（无 Key） */
+  source: 'hive' | 'local' | 'remote'
   baseUrl: string
   apiKey: string
   /** 默认模型 */
   model: string
-  /** 可选模型（来自 /v1/models 或管理员配置） */
+  /** 可选模型（来自 /v1/models 或 Hive 配置） */
   models: string[]
   systemPrompt: string
 }
 
 export type PublicChatConfig = {
+  enabled?: boolean
   baseUrl?: string
-  apiKey?: string
   model?: string
   models?: string[]
   systemPrompt?: string
@@ -32,6 +46,14 @@ type RuntimeConfigState = {
   /** 与服务端连通性/Key 校验的失败信息（无配置时为 null） */
   loadError: string | null
   modelInfos: ModelInfo[]
+  /** Hive 账号登录态快照（与 services/hive.ts 同步，便于订阅） */
+  hiveAccount: HiveChatAccount | null
+  /** 登录者专属 Key 的状态（不含明文；已绑定时带掩码/分组/余额上限） */
+  hiveKey: Omit<HiveKeyInfo, 'apiKey' | 'created'> | null
+  /** 专属 Key 绑定/获取失败信息 */
+  hiveKeyError: string | null
+  /** Hive 运行时配置（模型/提示词；登录后可用） */
+  hiveRuntime: HiveRuntimeConfig | null
 }
 
 export const useRuntimeConfig = create<RuntimeConfigState>(() => ({
@@ -39,7 +61,36 @@ export const useRuntimeConfig = create<RuntimeConfigState>(() => ({
   config: null,
   loadError: null,
   modelInfos: [],
+  hiveAccount: null,
+  hiveKey: null,
+  hiveKeyError: null,
+  hiveRuntime: null,
 }))
+
+// Keep the runtime store in sync with the hive session store.
+useHiveSession.subscribe((state) => {
+  const record = ifKeyMeta(state.key)
+  useRuntimeConfig.setState({
+    hiveAccount: state.account,
+    hiveKey: record,
+    hiveKeyError: state.keyError,
+  })
+})
+
+function ifKeyMeta(key: HiveKeyInfo | null): Omit<HiveKeyInfo, 'apiKey' | 'created'> | null {
+  if (!key) {
+    return null
+  }
+  return {
+    bound: key.bound,
+    baseUrl: key.baseUrl,
+    groupKey: key.groupKey,
+    groupName: key.groupName,
+    balanceCents: key.balanceCents,
+    concurrency: key.concurrency,
+    magpieKeyMasked: key.magpieKeyMasked,
+  }
+}
 
 const DEFAULT_BASE_URL = typeof __API_ORIGIN__ === 'string' ? __API_ORIGIN__ : 'https://fde2e.aiweb.xin'
 const DEFAULT_MODEL = 'auto/deepseek-v4.1-flash'
@@ -48,7 +99,7 @@ const CHAT_CONFIG_URL =
 
 let loadTask: Promise<void> | undefined
 
-/** 读取 Hive 公共配置（匿名 GET；CORS 仅放行 chat 站点源）。失败返回 null。 */
+/** 读取 Hive 公共运行时配置（匿名 GET；只含模型/提示词，不含任何 Key）。失败返回 null。 */
 const fetchPublicConfig = async (): Promise<PublicChatConfig | null> => {
   if (!CHAT_CONFIG_URL) {
     return null
@@ -86,33 +137,130 @@ const readLocalModel = (): string | null => {
   }
 }
 
-/** 解析配置：公共配置优先（管理员配置后全站生效），否则用本地 Key。 */
-const resolveConfig = async (): Promise<GatewayConfig | null> => {
+/** Resolve the session's own Magpie gateway key (creating it on first use). */
+const resolveHiveSession = async (): Promise<{
+  config: GatewayConfig | null
+  runtime: HiveRuntimeConfig | null
+  keyError: string | null
+}> => {
+  if (!HIVE_ENABLED) {
+    return { config: null, runtime: null, keyError: null }
+  }
+  const hiveState = useHiveSession.getState()
+  if (!hiveState.account) {
+    return { config: null, runtime: null, keyError: null }
+  }
+  if (!getHiveToken()) {
+    return { config: null, runtime: null, keyError: '登录状态已失效，请重新登录' }
+  }
+  const token = getHiveToken()
+  if (!token) {
+    return { config: null, runtime: null, keyError: '登录状态已失效，请重新登录' }
+  }
+  let key: HiveKeyInfo | null = null
+  let keyError: string | null = null
+  try {
+    key = await ensureHiveKey(token)
+  } catch (error) {
+    keyError = error instanceof Error ? error.message : String(error)
+    useHiveSession.setState({ keyError })
+  }
+  let runtime: HiveRuntimeConfig | null = null
+  try {
+    const response = await fetchHiveChatConfig(token)
+    runtime = response.config
+    setHiveKeyMeta(response.key)
+    if (response.key.bound && !response.key.baseUrl) {
+      // Keep whatever the key response already carried.
+    }
+  } catch (error) {
+    if (!keyError) {
+      keyError = error instanceof Error ? error.message : String(error)
+    }
+    useHiveSession.setState({ keyError })
+  }
+  if (!key?.apiKey) {
+    return { config: null, runtime, keyError: keyError ?? '专属 Magpie Key 尚未绑定' }
+  }
+  const baseUrl = (key.baseUrl || runtime?.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '')
+  const models = runtime?.models?.filter((item) => typeof item === 'string' && item) ?? []
+  return {
+    config: {
+      source: 'hive',
+      baseUrl,
+      apiKey: key.apiKey,
+      model: readLocalModel()?.trim() || runtime?.model?.trim() || models[0] || DEFAULT_MODEL,
+      models,
+      systemPrompt: runtime?.systemPrompt?.trim() || '',
+    },
+    runtime,
+    keyError: null,
+  }
+}
+
+/** 解析配置：Hive 登录者专属 Key 优先；否则匿名公共配置（仅模型/提示词）→ 本地 Key。 */
+const resolveConfig = async (): Promise<{
+  config: GatewayConfig | null
+  runtime: HiveRuntimeConfig | null
+  keyError: string | null
+}> => {
+  const hive = await resolveHiveSession()
+  if (hive.config) {
+    return hive
+  }
   const remote = await fetchPublicConfig()
-  if (remote?.apiKey?.trim()) {
+  if (remote?.enabled) {
     const baseUrl = (remote.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '')
     const models = remote.models?.filter((item) => typeof item === 'string' && item) ?? []
+    const localKey = readLocalApiKey()?.trim()
+    if (localKey) {
+      return {
+        config: {
+          source: 'local',
+          baseUrl,
+          apiKey: localKey,
+          model: readLocalModel()?.trim() || remote.model?.trim() || models[0] || DEFAULT_MODEL,
+          models,
+          systemPrompt: remote.systemPrompt?.trim() || '',
+        },
+        runtime: {
+          enabled: true,
+          baseUrl,
+          model: remote.model?.trim() || '',
+          models,
+          systemPrompt: remote.systemPrompt?.trim() || '',
+        },
+        keyError: hive.keyError,
+      }
+    }
     return {
-      source: 'remote',
-      baseUrl,
-      apiKey: remote.apiKey.trim(),
-      model: remote.model?.trim() || models[0] || DEFAULT_MODEL,
-      models,
-      systemPrompt: remote.systemPrompt?.trim() || '',
+      config: null,
+      runtime: {
+        enabled: true,
+        baseUrl,
+        model: remote.model?.trim() || '',
+        models,
+        systemPrompt: remote.systemPrompt?.trim() || '',
+      },
+      keyError: hive.keyError,
     }
   }
   const localKey = readLocalApiKey()?.trim()
   if (localKey) {
     return {
-      source: 'local',
-      baseUrl: DEFAULT_BASE_URL,
-      apiKey: localKey,
-      model: readLocalModel()?.trim() || DEFAULT_MODEL,
-      models: [],
-      systemPrompt: '',
+      config: {
+        source: 'local',
+        baseUrl: DEFAULT_BASE_URL,
+        apiKey: localKey,
+        model: readLocalModel()?.trim() || DEFAULT_MODEL,
+        models: [],
+        systemPrompt: '',
+      },
+      runtime: null,
+      keyError: hive.keyError,
     }
   }
-  return null
+  return { config: null, runtime: hive.runtime, keyError: hive.keyError }
 }
 
 /**
@@ -125,12 +273,18 @@ export const initRuntimeConfig = (): Promise<void> => {
   }
   loadTask = (async () => {
     try {
-      const config = await resolveConfig()
+      const { config, runtime, keyError } = await resolveConfig()
+      useRuntimeConfig.setState({
+        ready: true,
+        config,
+        hiveRuntime: runtime,
+        loadError: null,
+        hiveKeyError: keyError,
+      })
       if (!config) {
-        useRuntimeConfig.setState({ ready: true, config: null, loadError: null, modelInfos: [] })
+        useRuntimeConfig.setState({ modelInfos: [] })
         return
       }
-      useRuntimeConfig.setState({ ready: true, config, loadError: null })
       try {
         const infos = await listModels(config.apiKey, config.baseUrl)
         const ids = infos.map((item) => item.id)
@@ -142,7 +296,7 @@ export const initRuntimeConfig = (): Promise<void> => {
             modelInfos: infos,
             config: {
               ...state.config,
-              // 远端配置声明了 models 时以管理员为准，否则用 /v1/models 的全集
+              // Hive 配置声明了 models 时以管理员为准，否则用 /v1/models 的全集
               models: state.config.models.length > 0 ? state.config.models : ids,
             },
           }
@@ -158,7 +312,7 @@ export const initRuntimeConfig = (): Promise<void> => {
   return loadTask
 }
 
-/** 重载配置（管理员配置变更或本地 Key 变更后调用）。 */
+/** 重载配置（登录/退出、管理员配置变更或本地 Key 变更后调用）。 */
 export const reloadRuntimeConfig = async (): Promise<void> => {
   loadTask = undefined
   useRuntimeConfig.setState({ ready: false })
@@ -167,7 +321,7 @@ export const reloadRuntimeConfig = async (): Promise<void> => {
 
 export const getGatewayConfig = (): GatewayConfig | null => useRuntimeConfig.getState().config
 
-/** 切当前模型（持久化到本机，优先级高于管理员默认模型）。 */
+/** 切当前模型（持久化到本机，优先级高于默认模型）。 */
 export const setActiveModel = (model: string) => {
   try {
     localStorage.setItem('chat-demo:model', model)
@@ -179,4 +333,4 @@ export const setActiveModel = (model: string) => {
   )
 }
 
-export { DEFAULT_BASE_URL, DEFAULT_MODEL, CHAT_CONFIG_URL }
+export { DEFAULT_BASE_URL, DEFAULT_MODEL, CHAT_CONFIG_URL, HIVE_API_ORIGIN, HIVE_ENABLED }

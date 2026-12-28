@@ -19,17 +19,31 @@ const cssLoader = {
 type ConfigOptions = {
   /** 公开 API 的地址，注入为 __API_ORIGIN__ */
   apiOrigin?: string
-  /** Hive 公共 Chat 配置端点（管理员配置的网关 Key/模型），注入为 __CHAT_CONFIG_URL__ */
+  /** Hive 公共 Chat 配置端点（管理员配置的网关模型/提示词），注入为 __CHAT_CONFIG_URL__ */
   chatConfigUrl?: string
+  /** Hive API origin（chat 登录与专属 Key 接口），注入为 __HIVE_API_ORIGIN__；留空禁用 Hive 登录 */
+  hiveApiOrigin?: string
   /** 开发服务器配置，支持本地接口代理 */
   devServer?: Configuration['devServer']
 }
 
 /** 创建构建配置，支持自定义 API 地址和开发服务器选项 */
+const deriveHiveOrigin = (chatConfigUrl: string): string => {
+  if (!chatConfigUrl) {
+    return ''
+  }
+  try {
+    return new URL(chatConfigUrl).origin
+  } catch {
+    return ''
+  }
+}
+
 export const createConfig = ({
   apiOrigin = process.env.API_ORIGIN ?? 'https://fde2e.aiweb.xin',
   chatConfigUrl =
     process.env.CHAT_CONFIG_URL ?? 'https://hive.fde2e.com/api/chat/public-config',
+  hiveApiOrigin = process.env.HIVE_API_ORIGIN ?? deriveHiveOrigin(chatConfigUrl),
   devServer,
 }: ConfigOptions = {}): Configuration => ({
   mode: dev ? 'development' : 'production',
@@ -87,6 +101,7 @@ export const createConfig = ({
     new rspack.DefinePlugin({
       __API_ORIGIN__: JSON.stringify(apiOrigin),
       __CHAT_CONFIG_URL__: JSON.stringify(chatConfigUrl),
+      __HIVE_API_ORIGIN__: JSON.stringify(hiveApiOrigin),
     }),
     new rspack.CopyRspackPlugin({
       patterns: [{ from: path.resolve(root, 'LICENSE'), to: 'LICENSE', toType: 'file' }],

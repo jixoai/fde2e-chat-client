@@ -10,7 +10,7 @@ import {
   selectSession,
   useChatStore,
 } from '../services/chat/store.js'
-import { initRuntimeConfig, useRuntimeConfig } from '../services/config.js'
+import { HIVE_ENABLED, initRuntimeConfig, useRuntimeConfig } from '../services/config.js'
 import { setMiniAppPanelOpen, useMiniApp } from '../services/miniapp/host.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
 import { closeSearchPanel } from '../components/search/searchPanelState.js'
@@ -19,6 +19,8 @@ import { MobileHeader } from '../components/session/MobileHeader.js'
 import { Welcome } from '../components/session/Welcome.js'
 import { ensureApiKey } from '../components/settings/settingsDialogState.js'
 import { SettingsDialog } from '../components/settings/SettingsDialog.js'
+import { HiveLoginDialog } from '../components/auth/HiveLoginDialog.js'
+import { HiveAccountDialog } from '../components/auth/HiveAccountDialog.js'
 import { MiniAppPanel } from '../components/miniapp/MiniAppPanel.js'
 import { Toast } from '../components/base/Toast.js'
 import { IconAppOutline16 } from '../components/base/icons.js'
@@ -75,9 +77,10 @@ export const App = () => {
     void initRuntimeConfig()
   }, [])
 
-  // 配置就绪且既无远程配置又无本地 Key 时，引导填写本地 Key
+  // 本地模式（未启用 Hive）下配置就绪且无 Key 时，引导填写本地 Key；
+  // Hive 模式下由欢迎页登录引导（HiveLoginGate）或侧栏账号按钮处理。
   useEffect(() => {
-    if (runtimeReady && !config) {
+    if (!HIVE_ENABLED && runtimeReady && !config) {
       ensureApiKey()
     }
   }, [runtimeReady, config])
@@ -157,6 +160,8 @@ export const App = () => {
         <SearchPanel />
       </div>
       <SettingsDialog />
+      <HiveLoginDialog />
+      <HiveAccountDialog />
       <Toast />
     </>
   )

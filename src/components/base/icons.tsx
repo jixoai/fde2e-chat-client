@@ -555,3 +555,11 @@ export const IconAppOutline16 = () => (
     <path d="M4.6 5.2h2.2v2.2H4.6V5.2Zm4.6 3.4h2.2v2.2h-2.2V8.6ZM4.6 8.6h2.2v2.2H4.6V8.6Zm4.6-3.4h2.2v2.2h-2.2V5.2Z" fill="currentColor" />
   </svg>
 )
+
+
+export const IconAccountOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <circle cx="8" cy="5" r="2.75" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M2.75 13.25c.7-2.15 2.8-3.5 5.25-3.5s4.55 1.35 5.25 3.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+  </svg>
+)

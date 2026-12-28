@@ -8,8 +8,11 @@ declare module '*.css' {}
 /** 公开 API 的地址，见 rspack.config.ts 的 createConfig */
 declare const __API_ORIGIN__: string
 
-/** Hive 公共 Chat 配置端点（管理员配置的网关 Key/模型，匿名 GET），见 rspack.config.ts */
+/** Hive 公共 Chat 配置端点（管理员配置的网关模型/提示词，匿名 GET），见 rspack.config.ts */
 declare const __CHAT_CONFIG_URL__: string
+
+/** Hive API origin（chat 登录与专属 Key 接口）；空串禁用 Hive 登录，见 rspack.config.ts */
+declare const __HIVE_API_ORIGIN__: string
 
 /** Prism 语言包通过副作用注册到全局 Prism */
 declare module 'prismjs/components/*' {}

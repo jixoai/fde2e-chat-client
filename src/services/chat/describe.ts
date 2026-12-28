@@ -1,4 +1,5 @@
 import { isTranslationKey, translate } from '../../i18n/index.js'
+import type { ApiErrorCondition } from '../api/errors.js'
 import { classifyStatus } from '../api/errors.js'
 import type { AssistantMessage } from './types.js'
 
@@ -7,7 +8,7 @@ export type Notice = {
   /** 模板答复使用正文样式；其余统一为红色错误提示。 */
   presentation?: 'response'
   /** 需要用户处理的问题附带的操作 */
-  action?: 'apiKey' | 'topUp'
+  action?: 'apiKey' | 'topUp' | 'hiveLogin' | 'hiveKey'
 }
 
 const getTemplateText = (reply: AssistantMessage) =>
@@ -15,30 +16,56 @@ const getTemplateText = (reply: AssistantMessage) =>
     .map((block) => (block.type === 'text' && block.isTemplate ? block.text : ''))
     .join('')
 
+/** Magpie budget cap refusal (402/429/403 gateway_key_limit) message. */
+const isMagpieCostLimitMessage = (message: string): boolean =>
+  /gateway key .* (has used|estimated cost|total limit)|gateway_key_limit|insufficient (balance|credit)|余额不足/i.test(
+    message
+  )
+
+const conditionFromNotice = (condition: ApiErrorCondition) => {
+  switch (condition) {
+    case 'unauthorized':
+      return { text: translate('replyInvalidApiKey'), action: 'hiveKey' as const }
+    case 'insufficientBalance':
+      return { text: translate('replyInsufficientBalance'), action: 'topUp' as const }
+    case 'rateLimited':
+      return { text: translate('replyRateLimited') }
+    case 'serverBusy':
+      return { text: translate('completionServerBusyToast') }
+    default:
+      return null
+  }
+}
+
 /** 回复出错或未正常结束时展示的提示 */
 export const describeReply = (reply: AssistantMessage): Notice | null => {
   if (reply.status === 'error' && reply.error) {
-    const { kind, status, localMessage } = reply.error
+    const { kind, status, localMessage, message: rawMessage } = reply.error
     // 导入的历史可能来自不同版本；不识别的文案沿用保存时的原文。
     const message =
       localMessage && isTranslationKey(localMessage.key)
         ? translate(localMessage.key, localMessage.params)
-        : reply.error.message
+        : rawMessage
     if (kind === 'network') {
       return { text: translate('commonNetworkErrorToast') }
     }
-    switch (classifyStatus(status)) {
-      case 'unauthorized':
-        return { text: translate('replyInvalidApiKey'), action: 'apiKey' }
-      case 'insufficientBalance':
-        return { text: translate('replyInsufficientBalance'), action: 'topUp' }
-      case 'rateLimited':
-        return { text: translate('replyRateLimited') }
-      case 'serverBusy':
-        return { text: translate('completionServerBusyToast') }
-      default:
-        return message ? { text: message } : null
+    // Magpie 余额/成本上限达到上限时的拒绝（402 或 gateway_key_limit 429/403）
+    if (status === 402 || (status !== undefined && isMagpieCostLimitMessage(message))) {
+      return { text: translate('replyInsufficientBalance'), action: 'topUp' }
     }
+    const byCondition = conditionFromNotice(classifyStatus(status))
+    if (byCondition) {
+      return byCondition
+    }
+    // Magpie returns 401 with a gateway-key message when the token is gone.
+    if (
+      (kind === 'stream' || kind === 'http') &&
+      /gateway key|api key|unauthorized|invalid api key/i.test(message) &&
+      status === 401
+    ) {
+      return { text: translate('replyInvalidApiKey'), action: 'hiveKey' }
+    }
+    return message ? { text: message } : null
   }
   const template = getTemplateText(reply)
   if (reply.status === 'error' && template) {
