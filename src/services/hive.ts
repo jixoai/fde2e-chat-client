@@ -4,8 +4,10 @@ import { create } from 'zustand'
  * Hive chat 登录会话与登录者专属 Magpie Key。
  *
  * 边界：
- * - chat 站点通过 Hive 账号登录换取 Bearer 会话令牌（只存本机 localStorage），
- *   令牌只作用于 /api/chat/*，不是 Hive 控制台 cookie 会话。
+ * - chat 站点通过 Hive OIDC 授权码 + PKCE（公共客户端 chat-web）登录：跳转 Hive
+ *   授权页 → 回调根路径用 code 换 OIDC access_token → 内存中立即换 chat Bearer
+ *   会话令牌（只存本机 localStorage），令牌只作用于 /api/chat/*，不是 Hive 控制台
+ *   cookie 会话。OIDC access_token 与 PKCE verifier 均不落盘、不写日志。
  * - 专属 gateway key 由 POST /api/chat/key/ensure 在首次使用时创建/返回，只保存在
  *   内存里（刷新页面后重新取回），不写入 localStorage；页面不展示共享管理员 key。
  */
@@ -49,8 +51,74 @@ export const HIVE_API_ORIGIN =
 
 export const HIVE_ENABLED = HIVE_API_ORIGIN !== ''
 
+/** Hive OIDC 公共客户端与 scope（PKCE S256 强制）。 */
+export const HIVE_OIDC_CLIENT_ID = 'chat-web'
+export const HIVE_OIDC_SCOPES = 'openid profile'
+
 const TOKEN_KEY = 'chat-demo:hive-token'
 const ACCOUNT_KEY = 'chat-demo:hive-account'
+const OIDC_PENDING_KEY = 'chat-demo:hive-oidc-pending'
+/** pending 仅用于一次回跳，超过该时长按过期处理（需重新发起登录） */
+const OIDC_PENDING_MAX_AGE_MS = 10 * 60 * 1000
+
+type HiveOidcPending = {
+  state: string
+  verifier: string
+  createdAt: number
+}
+
+const readSessionStorage = (key: string): string | null => {
+  try {
+    return sessionStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+const writeSessionStorage = (key: string, value: string | null): boolean => {
+  try {
+    if (value === null) {
+      sessionStorage.removeItem(key)
+    } else {
+      sessionStorage.setItem(key, value)
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+const readOidcPending = (): HiveOidcPending | null => {
+  const raw = readSessionStorage(OIDC_PENDING_KEY)
+  if (!raw) {
+    return null
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed !== null && typeof parsed === 'object') {
+      const record = parsed as Record<string, unknown>
+      if (
+        typeof record.state === 'string' &&
+        record.state &&
+        typeof record.verifier === 'string' &&
+        record.verifier &&
+        typeof record.createdAt === 'number'
+      ) {
+        return { state: record.state, verifier: record.verifier, createdAt: record.createdAt }
+      }
+    }
+  } catch {
+    // 损坏的 pending 按不存在处理，回调会因 state 不匹配而失败并清理
+  }
+  return null
+}
+
+const writeOidcPending = (pending: HiveOidcPending): boolean =>
+  writeSessionStorage(OIDC_PENDING_KEY, JSON.stringify(pending))
+
+const clearOidcPending = (): void => {
+  writeSessionStorage(OIDC_PENDING_KEY, null)
+}
 
 const readStorage = (key: string): string | null => {
   try {
@@ -165,9 +233,15 @@ const parseHiveError = async (response: Response): Promise<HiveApiError> => {
       const record = body as Record<string, unknown>
       if (typeof record.message === 'string' && record.message.trim()) {
         message = record.message
+      } else if (typeof record.error_description === 'string' && record.error_description.trim()) {
+        message = record.error_description
+      } else if (typeof record.error === 'string' && record.error.trim()) {
+        message = record.error
       }
       if (typeof record.code === 'string') {
         code = record.code
+      } else if (typeof record.error === 'string') {
+        code = record.error
       }
     }
   } catch {
@@ -213,24 +287,225 @@ const hiveRequest = async <T>(
   return (await response.json()) as T
 }
 
-/** 登录 Hive 账号（用户名或邮箱 + 密码），只保存 chat Bearer 令牌。 */
-export const loginHive = async (
-  identifier: string,
-  password: string
-): Promise<HiveChatAccount> => {
-  const response = await hiveRequest<{
-    token: string
-    account: HiveChatAccount
-    expiresAt?: string
-  }>(null, '/api/chat/auth/login', {
-    method: 'POST',
-    body: JSON.stringify({ identifier, password }),
-  })
-  if (!response.token || !response.account) {
-    throw new HiveApiError('登录响应缺少会话令牌')
+const oidcRedirectUri = (): string => `${window.location.origin}/`
+
+const base64UrlEncode = (bytes: Uint8Array): string => {
+  let binary = ''
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte)
   }
-  saveSession(response.token, response.account)
-  return response.account
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+}
+
+const randomBase64Url = (byteLength: number): string => {
+  const bytes = new Uint8Array(byteLength)
+  crypto.getRandomValues(bytes)
+  return base64UrlEncode(bytes)
+}
+
+/** 生成 PKCE S256 code_challenge（base64url(sha256(verifier))）。 */
+const computePkceChallenge = async (verifier: string): Promise<string> => {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
+  return base64UrlEncode(new Uint8Array(digest))
+}
+
+/**
+ * 发起 Hive OIDC 登录（授权码 + PKCE S256）。
+ * 生成 verifier/challenge/state 存入 sessionStorage 后整页跳转 Hive 授权端点；
+ * Hive 未登录会自行引导到其登录页，完成后 302 回当前 origin 根路径 `/?code=...&state=...`。
+ */
+export const startHiveOidcLogin = async (): Promise<void> => {
+  if (!HIVE_API_ORIGIN) {
+    throw new HiveApiError('Hive 登录未配置')
+  }
+  if (
+    typeof crypto === 'undefined' ||
+    !crypto.subtle ||
+    typeof crypto.subtle.digest !== 'function'
+  ) {
+    throw new HiveApiError('当前页面无法使用 Web Crypto（需 HTTPS 或 localhost），不能发起 Hive 登录')
+  }
+  // 32 字节随机数 → 43 字符 base64url verifier（RFC 7636 要求 >=43）
+  const verifier = randomBase64Url(32)
+  const challenge = await computePkceChallenge(verifier)
+  const state = randomBase64Url(24)
+  if (!writeOidcPending({ state, verifier, createdAt: Date.now() })) {
+    throw new HiveApiError('浏览器禁用了 sessionStorage，无法保存登录状态')
+  }
+  const query = [
+    'response_type=code',
+    `client_id=${encodeURIComponent(HIVE_OIDC_CLIENT_ID)}`,
+    `redirect_uri=${encodeURIComponent(oidcRedirectUri())}`,
+    `scope=${encodeURIComponent(HIVE_OIDC_SCOPES)}`,
+    `state=${encodeURIComponent(state)}`,
+    `code_challenge=${encodeURIComponent(challenge)}`,
+    'code_challenge_method=S256',
+  ].join('&')
+  window.location.assign(`${HIVE_API_ORIGIN}/oauth/authorize?${query}`)
+}
+
+export type HiveOidcTokenResponse = {
+  access_token: string
+  token_type?: string
+  expires_in?: number
+  scope?: string
+}
+
+/** 用授权码 + PKCE verifier 向 Hive token 端点换取 OIDC access_token（仅内存持有）。 */
+export const exchangeHiveOidcToken = async (
+  code: string,
+  verifier: string
+): Promise<HiveOidcTokenResponse> => {
+  if (!HIVE_API_ORIGIN) {
+    throw new HiveApiError('Hive 登录未配置')
+  }
+  const form = new URLSearchParams()
+  form.set('grant_type', 'authorization_code')
+  form.set('code', code)
+  form.set('redirect_uri', oidcRedirectUri())
+  form.set('client_id', HIVE_OIDC_CLIENT_ID)
+  form.set('code_verifier', verifier)
+  const response = await hiveRequest<Partial<HiveOidcTokenResponse>>(null, '/oauth/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form.toString(),
+  })
+  if (!response.access_token) {
+    throw new HiveApiError('OIDC token 响应缺少 access_token')
+  }
+  return { ...response, access_token: response.access_token }
+}
+
+export type HiveOidcChatSession = {
+  token: string
+  account: HiveChatAccount
+  expiresAt?: string
+}
+
+/** 用 OIDC access_token 换取 chat 站点专用 Bearer 会话（不落地 OIDC token）。 */
+export const exchangeHiveOidcChatSession = async (
+  accessToken: string
+): Promise<HiveOidcChatSession> => {
+  if (!HIVE_API_ORIGIN) {
+    throw new HiveApiError('Hive 登录未配置')
+  }
+  let response: Response
+  try {
+    response = await fetch(`${HIVE_API_ORIGIN}/api/chat/auth/oidc/exchange`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: '{}',
+    })
+  } catch (error) {
+    throw new HiveApiError(
+      error instanceof Error && error.message ? error.message : '网络异常，请检查网络后重试'
+    )
+  }
+  if (!response.ok) {
+    throw await parseHiveError(response)
+  }
+  return (await response.json()) as HiveOidcChatSession
+}
+
+export type HiveOidcCallbackResult = {
+  /** 当前 URL 是否携带 OIDC 回调参数（是否处理过） */
+  handled: boolean
+  /** 回调失败原因；成功后为 undefined */
+  error?: string
+}
+
+/** 当前 URL 是否携带 Hive OIDC 回调参数（code/state/error）。 */
+export const hasHiveOidcCallbackParams = (): boolean => {
+  try {
+    const params = new URL(window.location.href).searchParams
+    return (
+      params.has('code') ||
+      params.has('state') ||
+      params.has('error') ||
+      params.has('error_description')
+    )
+  } catch {
+    return false
+  }
+}
+
+const stripOidcQueryParams = (): void => {
+  try {
+    const url = new URL(window.location.href)
+    url.searchParams.delete('code')
+    url.searchParams.delete('state')
+    url.searchParams.delete('error')
+    url.searchParams.delete('error_description')
+    const next = `${url.pathname}${url.search}${url.hash}`
+    window.history.replaceState(window.history.state, '', next)
+  } catch {
+    // history 不可用时不阻断登录流程
+  }
+}
+
+const runOidcCallback = async (): Promise<HiveOidcCallbackResult> => {
+  const url = new URL(window.location.href)
+  const code = url.searchParams.get('code')
+  const state = url.searchParams.get('state')
+  const oauthError = url.searchParams.get('error')
+  const oauthErrorDescription = url.searchParams.get('error_description')
+  if (!code && !state && !oauthError && !oauthErrorDescription) {
+    return { handled: false }
+  }
+  // 回调参数只消费一次：无论成功失败都清掉 pending 与 URL 查询参数，避免刷新重复兑换/脏状态。
+  const pending = readOidcPending()
+  clearOidcPending()
+  stripOidcQueryParams()
+  // 若本次回调对应一次已发起的登录，失败时一并清掉本地 chat 会话，回到未登录可重试状态。
+  const fail = (error: string): HiveOidcCallbackResult => {
+    if (pending) {
+      clearHiveSession()
+    }
+    return { handled: true, error }
+  }
+  if (oauthError) {
+    return fail(oauthErrorDescription || oauthError)
+  }
+  if (!code || !state) {
+    return fail('Hive 登录回调缺少 code 或 state')
+  }
+  if (!pending || Date.now() - pending.createdAt > OIDC_PENDING_MAX_AGE_MS) {
+    return fail('登录会话已过期或未发起登录，请重新登录')
+  }
+  if (pending.state !== state) {
+    return fail('登录状态校验失败，请重新登录')
+  }
+  try {
+    const tokenResponse = await exchangeHiveOidcToken(code, pending.verifier)
+    const session = await exchangeHiveOidcChatSession(tokenResponse.access_token)
+    if (!session.token || !session.account) {
+      throw new HiveApiError('登录响应缺少会话令牌')
+    }
+    saveSession(session.token, session.account)
+    return { handled: true }
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : String(error))
+  }
+}
+
+let oidcCallbackTask: Promise<HiveOidcCallbackResult> | undefined
+
+/**
+ * 若当前 URL 是 Hive OIDC 回调则完成兑换（幂等，授权码只兑换一次）。
+ * 返回值反映首次调用结果，后续调用复用同一结果，供 App 启动流程等待与展示错误。
+ */
+export const completeHiveOidcCallbackIfPresent = (): Promise<HiveOidcCallbackResult> => {
+  if (!oidcCallbackTask) {
+    oidcCallbackTask = runOidcCallback().catch((error: unknown): HiveOidcCallbackResult => ({
+      handled: true,
+      error: error instanceof Error ? error.message : String(error),
+    }))
+  }
+  return oidcCallbackTask
 }
 
 const revokeHiveSession = async (token: string): Promise<void> => {

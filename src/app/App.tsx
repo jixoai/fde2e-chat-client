@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslate } from '../i18n/index.js'
 import { useSettings } from '../services/settings.js'
 import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
@@ -10,7 +10,17 @@ import {
   selectSession,
   useChatStore,
 } from '../services/chat/store.js'
-import { HIVE_ENABLED, initRuntimeConfig, useRuntimeConfig } from '../services/config.js'
+import {
+  HIVE_ENABLED,
+  reloadRuntimeConfig,
+  useRuntimeConfig,
+} from '../services/config.js'
+import {
+  completeHiveOidcCallbackIfPresent,
+  hasHiveOidcCallbackParams,
+  startHiveOidcLogin,
+  type HiveOidcCallbackResult,
+} from '../services/hive.js'
 import { setMiniAppPanelOpen, useMiniApp } from '../services/miniapp/host.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
 import { closeSearchPanel } from '../components/search/searchPanelState.js'
@@ -30,6 +40,23 @@ import { CollapsedSider } from '../components/sider/CollapsedSider.js'
 import { closeMobileSider } from '../components/sider/mobileSiderState.js'
 import { MobileSider, Sider } from '../components/sider/Sider.js'
 import styles from './App.module.css'
+
+/**
+ * 启动引导（幂等）：先完成 Hive OIDC 回调（若当前 URL 带 code/state），
+ * 再初始化/重载运行时配置，确保回跳时登录态已保存、首次配置按登录者解析。
+ */
+let runtimeBootstrapTask: Promise<HiveOidcCallbackResult> | undefined
+const bootstrapRuntime = (): Promise<HiveOidcCallbackResult> => {
+  if (!runtimeBootstrapTask) {
+    runtimeBootstrapTask = (async () => {
+      const result = await completeHiveOidcCallbackIfPresent()
+      // 回调完成后再解析运行时配置：登录成功时按新会话取专属 Key，失败时按未登录态展示登录引导。
+      await reloadRuntimeConfig()
+      return result
+    })()
+  }
+  return runtimeBootstrapTask
+}
 
 export const App = () => {
   const t = useTranslate()
@@ -57,6 +84,10 @@ export const App = () => {
   const panelOpen = useMiniApp((state) => state.panelOpen)
   const runtimeReady = useRuntimeConfig((state) => state.ready)
   const config = useRuntimeConfig((state) => state.config)
+  const [oidcChecking, setOidcChecking] = useState(() => hasHiveOidcCallbackParams())
+  const [oidcError, setOidcError] = useState<string | null>(null)
+  const [oidcRedirecting, setOidcRedirecting] = useState(false)
+  const oidcMountedRef = useRef(true)
 
   usePreventPageScroll(isMobile)
 
@@ -74,8 +105,33 @@ export const App = () => {
 
   useEffect(() => {
     void initChat()
-    void initRuntimeConfig()
+    oidcMountedRef.current = true
+    void bootstrapRuntime().then((result) => {
+      if (!oidcMountedRef.current || !result.handled) {
+        return
+      }
+      if (result.error) {
+        setOidcError(result.error)
+      }
+      setOidcChecking(false)
+    })
+    return () => {
+      oidcMountedRef.current = false
+    }
   }, [])
+
+  const retryHiveLogin = async () => {
+    if (oidcRedirecting) {
+      return
+    }
+    setOidcRedirecting(true)
+    try {
+      await startHiveOidcLogin()
+    } catch (error) {
+      setOidcError(error instanceof Error ? error.message : String(error))
+      setOidcRedirecting(false)
+    }
+  }
 
   // 本地模式（未启用 Hive）下配置就绪且无 Key 时，引导填写本地 Key；
   // Hive 模式下由欢迎页登录引导（HiveLoginGate）或侧栏账号按钮处理。
@@ -103,10 +159,38 @@ export const App = () => {
               </Button>
             </div>
           ) : null}
+          {oidcError ? (
+            <div className={styles.saveError} role="alert">
+              <span>{t('hiveOidcCallbackFailed', { message: oidcError })}</span>
+              <Button
+                variant="outlined"
+                size="s"
+                disabled={oidcRedirecting}
+                onClick={() => void retryHiveLogin()}
+              >
+                {oidcRedirecting ? t('hiveLoggingIn') : t('hiveLoginAction')}
+              </Button>
+              <Button
+                variant="outlined"
+                size="s"
+                disabled={oidcRedirecting}
+                onClick={() => setOidcError(null)}
+              >
+                {t('close')}
+              </Button>
+            </div>
+          ) : null}
           <div className={styles.content}>
             <div className={styles.chatColumn}>
               {siderCollapsed ? <CollapsedSider /> : null}
-              {!ready || (activeId !== null && !session) ? (
+              {oidcChecking ? (
+                <div className={styles.loadingView}>
+                  {isMobile ? <MobileHeader /> : null}
+                  <div className={styles.loadingState} role="status" aria-live="polite">
+                    <span>{t('hiveOidcExchanging')}</span>
+                  </div>
+                </div>
+              ) : !ready || (activeId !== null && !session) ? (
                 <div className={styles.loadingView}>
                   {isMobile ? <MobileHeader /> : null}
                   <div className={styles.loadingState} role="status" aria-live="polite">

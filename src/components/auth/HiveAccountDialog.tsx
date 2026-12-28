@@ -1,13 +1,13 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { useTranslate } from '../../i18n/index.js'
-import { logoutHive } from '../../services/hive.js'
+import { HIVE_ENABLED, logoutHive, startHiveOidcLogin } from '../../services/hive.js'
 import { reloadRuntimeConfig, useRuntimeConfig } from '../../services/config.js'
 import { closeHiveAccount, formatBalance, openHiveLogin, useHiveAuthDialog } from './hiveAuthState.js'
 import styles from './HiveAuth.module.css'
 
-/** 登录者账户与专属 Magpie Key 状态弹窗（含退出登录）。 */
+/** 登录者账户与专属 Magpie Key 状态弹窗（含退出登录/切换账号）。 */
 export const HiveAccountDialog = () => {
   const t = useTranslate()
   const open = useHiveAuthDialog((state) => state.accountOpen)
@@ -15,9 +15,25 @@ export const HiveAccountDialog = () => {
   const key = useRuntimeConfig((state) => state.hiveKey)
   const keyError = useRuntimeConfig((state) => state.hiveKeyError)
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!open) {
+      setBusy(false)
+      setError(null)
+    }
+  }, [open])
 
   if (!open) {
     return null
+  }
+
+  const close = () => {
+    if (busy) {
+      return
+    }
+    setError(null)
+    closeHiveAccount()
   }
 
   const logout = async () => {
@@ -25,6 +41,7 @@ export const HiveAccountDialog = () => {
       return
     }
     setBusy(true)
+    setError(null)
     try {
       await logoutHive()
       closeHiveAccount()
@@ -34,28 +51,38 @@ export const HiveAccountDialog = () => {
     }
   }
 
-  const relogin = () => {
+  const relogin = async () => {
+    if (busy) {
+      return
+    }
+    if (!HIVE_ENABLED) {
+      setError(t('hiveOidcUnavailable'))
+      return
+    }
     setBusy(true)
-    void logoutHive()
-      .then(() => reloadRuntimeConfig())
-      .finally(() => {
-        setBusy(false)
-        closeHiveAccount()
-        openHiveLogin()
-      })
+    setError(null)
+    try {
+      // 先清本地 chat 会话（服务端撤销尽力而为），再整页跳转 Hive OIDC 重新登录。
+      await logoutHive()
+      await startHiveOidcLogin()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+      setBusy(false)
+      await reloadRuntimeConfig()
+    }
   }
 
   return (
     <Modal
       title={t('hiveAccountTitle')}
       closable
-      onClose={closeHiveAccount}
+      onClose={close}
       className={styles.dialog}
       footer={
         <div className={styles.actions}>
           {account ? (
-            <Button variant="dangerOutlined" disabled={busy} onClick={relogin}>
-              {t('hiveReloginAction')}
+            <Button variant="dangerOutlined" disabled={busy} onClick={() => void relogin()}>
+              {busy ? t('hiveLoggingIn') : t('hiveReloginAction')}
             </Button>
           ) : null}
           {account ? (
@@ -63,13 +90,30 @@ export const HiveAccountDialog = () => {
               {t('hiveLogoutAction')}
             </Button>
           ) : (
-            <Button variant="outlined" disabled={busy} onClick={() => { closeHiveAccount(); openHiveLogin() }}>
+            <Button
+              variant="outlined"
+              disabled={busy}
+              onClick={() => {
+                close()
+                openHiveLogin()
+              }}
+            >
               {t('hiveLoginAction')}
             </Button>
           )}
         </div>
       }
     >
+      {error ? (
+        <p className={styles.error} role="alert">
+          {error}
+        </p>
+      ) : null}
+      {!HIVE_ENABLED ? (
+        <p className={styles.error} role="alert">
+          {t('hiveOidcUnavailable')}
+        </p>
+      ) : null}
       {account ? (
         <div className={styles.details}>
           <div className={styles.row}>
