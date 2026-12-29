@@ -6,10 +6,12 @@ import { useChatStore } from '../../services/chat/store.js'
 import {
   attachMiniAppFrame,
   deleteMiniAppById,
+  focusMiniAppInstance,
   getInstanceRecord,
   importMiniAppFile,
   loadMiniApps,
   markMiniAppLoaded,
+  MAX_MINIAPP_PER_SESSION,
   runMiniAppInSession,
   setMiniAppNotice,
   setMiniAppPanelOpen,
@@ -35,11 +37,19 @@ import styles from './MiniAppPanel.module.css'
 
 const EMPTY_INSTANCES: MiniAppInstance[] = []
 
+/** 运行失败错误码 → 可读文案（上限错误读 i18n，其余用 host 返回的 message） */
+const runErrorMessage = (
+  code: string,
+  message: string,
+  t: (key: 'miniAppLimitReached') => string
+): string => (code === 'MINIAPP_LIMIT_REACHED' ? t('miniAppLimitReached') : message || code)
+
 /** 右侧 HTML 小程序面板：按当前会话实例分 tab（每会话最多 4 个），列表/预设/导入入口 */
 export const MiniAppPanel = () => {
   const t = useTranslate()
   const isMobile = useIsMobile()
   const panelOpen = useMiniApp((state) => state.panelOpen)
+  const apps = useMiniApp((state) => state.apps)
   const activeSessionId = useChatStore((state) => state.activeId)
   const instances = useMiniApp((state) =>
     activeSessionId ? state.instances[activeSessionId] : undefined
@@ -60,6 +70,14 @@ export const MiniAppPanel = () => {
     }
     return instances[instances.length - 1]?.instanceId ?? null
   }, [instances, selectedInstanceId])
+
+  // 选中/聚焦实例变化时同步给 host：AI 的 html_* 默认目标与系统提示镜像跟随当前 tab
+  // （无选中时由 host 的 stopMiniAppInstance 自动回退聚焦，无需在此清除以免影响其它会话）
+  useEffect(() => {
+    if (effectiveSelectedId) {
+      focusMiniAppInstance(effectiveSelectedId)
+    }
+  }, [effectiveSelectedId])
 
   // 实例全部停止后回到列表视图（若用户不在列表视图且没有实例）
   useEffect(() => {
@@ -87,24 +105,31 @@ export const MiniAppPanel = () => {
     knownIdsRef.current = current
   }, [instances])
 
-  if (!panelOpen) {
-    return null
-  }
-
   const closePanel = () => {
     // 仅收起面板，不停止实例（实例随会话保存；停止用 tab × 或工具 miniapp_stop）
     setMiniAppPanelOpen(false)
   }
 
+  const appName = (appId: string): string | null =>
+    apps.find((app) => app.id === appId)?.name ?? null
+
   const selected = instances.find((item) => item.instanceId === effectiveSelectedId) ?? null
-  const selectedRecordName = selected ? getInstanceRecord(selected.instanceId)?.name : null
+  const selectedRecordName = selected
+    ? appName(selected.appId) ?? getInstanceRecord(selected.instanceId)?.name ?? null
+    : null
   const showInstances = instances.length > 0 && !showList
 
   return (
     <aside
-      className={clsx(styles.panel, isMobile && styles.mobile)}
+      className={clsx(
+        styles.panel,
+        isMobile && styles.mobile,
+        !panelOpen && styles.panelHidden
+      )}
       aria-label={t('miniAppPanelTitle')}
+      aria-hidden={!panelOpen}
       data-testid="miniapp-panel"
+      data-open={panelOpen ? '1' : '0'}
       data-active-session={activeSessionId ?? ''}
     >
       <div className={styles.header}>
@@ -114,7 +139,7 @@ export const MiniAppPanel = () => {
             className={styles.headerMeta}
             title={selectedRecordName ?? selected?.title ?? undefined}
           >
-            {instances.length}/4
+            {instances.length}/{MAX_MINIAPP_PER_SESSION}
             {selected ? (
               <>
                 {' · '}
@@ -140,8 +165,12 @@ export const MiniAppPanel = () => {
                 void runMiniAppInSession(appId, sessionId).then((result) => {
                   if (result.ok) {
                     setSelectedInstanceId(result.instanceId)
+                    focusMiniAppInstance(result.instanceId)
                   } else {
-                    setMiniAppNotice({ text: result.message, error: true })
+                    setMiniAppNotice({
+                      text: runErrorMessage(result.code, result.message, t),
+                      error: true,
+                    })
                   }
                 })
               }}
@@ -175,7 +204,7 @@ export const MiniAppPanel = () => {
         <>
           <div className={styles.tabs} role="tablist" aria-label={t('miniAppTabsLabel')}>
             {instances.map((instance) => {
-              const record = getInstanceRecord(instance.instanceId)
+              const label = appName(instance.appId) ?? instance.title ?? instance.appId
               const active = instance.instanceId === effectiveSelectedId
               return (
                 <div
@@ -190,22 +219,23 @@ export const MiniAppPanel = () => {
                     role="tab"
                     aria-selected={active}
                     className={styles.tabMain}
-                    title={record?.name ?? instance.title ?? instance.appId}
-                    onClick={() => setSelectedInstanceId(instance.instanceId)}
+                    title={label}
+                    onClick={() => {
+                      setSelectedInstanceId(instance.instanceId)
+                      focusMiniAppInstance(instance.instanceId)
+                    }}
                   >
                     {instance.status === 'loading' ? (
                       <span className={styles.tabSpinner} aria-hidden="true">
                         <IconLoadingOutline16 />
                       </span>
                     ) : null}
-                    <span className={styles.tabName}>
-                      {record?.name ?? instance.title ?? instance.appId}
-                    </span>
+                    <span className={styles.tabName}>{label}</span>
                   </button>
                   <button
                     type="button"
                     className={styles.tabClose}
-                    aria-label={`${t('miniAppStop')} ${record?.name ?? instance.appId}`}
+                    aria-label={`${t('miniAppStop')} ${label}`}
                     title={t('miniAppStop')}
                     data-testid="miniapp-instance-close"
                     onClick={() => stopMiniAppInstance(instance.instanceId)}
@@ -253,6 +283,8 @@ const MiniAppInstanceFrame = ({
 }) => {
   const t = useTranslate()
   const iframeRef = useRef<HTMLIFrameElement>(null)
+  // 每渲染读取最新记录（元数据/源码编辑后 core 会同步实例 record）；订阅 apps 使列表/元数据变更触发重渲染
+  useMiniApp((state) => state.apps)
   const record = getInstanceRecord(instance.instanceId)
 
   useEffect(() => {
@@ -329,7 +361,7 @@ const MiniAppList = ({ activeSessionId }: { activeSessionId: string | null }) =>
     // 无活跃会话也直接运行：core 会在无活跃会话时自动新建会话并设为 active
     const result = await runMiniAppInSession(appId, activeSessionId ?? '')
     if (!result.ok) {
-      setMiniAppNotice({ text: result.message, error: true })
+      setMiniAppNotice({ text: runErrorMessage(result.code, result.message, t), error: true })
       return false
     }
     setMiniAppNotice(null)
@@ -348,7 +380,10 @@ const MiniAppList = ({ activeSessionId }: { activeSessionId: string | null }) =>
       if (result.id) {
         const runResult = await runMiniAppInSession(result.id, activeSessionId ?? '')
         if (!runResult.ok) {
-          setMiniAppNotice({ text: runResult.message, error: true })
+          setMiniAppNotice({
+            text: runErrorMessage(runResult.code, runResult.message, t),
+            error: true,
+          })
         }
       }
     }
@@ -408,7 +443,7 @@ const MiniAppList = ({ activeSessionId }: { activeSessionId: string | null }) =>
     }
     setEditingId(null)
     await loadMiniApps()
-    setMiniAppNotice({ text: '已保存小程序名称/描述' })
+    setMiniAppNotice({ text: t('miniAppSavedMeta') })
   }
 
   return (

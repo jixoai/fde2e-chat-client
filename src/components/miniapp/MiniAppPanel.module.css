@@ -9,6 +9,11 @@
   background-color: var(--dsw-alias-bg-base);
 }
 
+/* 面板收起时保留 DOM 与 iframe 实例（后台运行语义：隐藏但不卸载） */
+.panelHidden {
+  display: none;
+}
+
 .mobile {
   position: absolute;
   inset: 0;

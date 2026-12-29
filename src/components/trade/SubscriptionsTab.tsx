@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { useTranslate } from '../../i18n/index.js'
 import { useChatStore } from '../../services/chat/store.js'
 import { reconnectEvents, useSomeEvents } from '../../services/events/someevents.js'
 import {
@@ -19,6 +20,7 @@ const TOPIC_HINTS = [
 ]
 
 export const SubscriptionsTab = () => {
+  const t = useTranslate()
   const subscriptions = useTradeStore((state) => state.subscriptions)
   const connected = useSomeEvents((state) => state.connected)
   const connecting = useSomeEvents((state) => state.connecting)
@@ -66,6 +68,11 @@ export const SubscriptionsTab = () => {
 
   const onUnsubscribe = async (targetSubid: string, targetFrom: string) => {
     if (busy) {
+      return
+    }
+    // 全局跨会话订阅不可取消（core 的 unSub 也会拒绝）
+    if (targetSubid === 'session-inbox' || targetFrom.startsWith('session:inbox')) {
+      setError(t('sessionInboxProtected'))
       return
     }
     setBusy(targetSubid)
@@ -185,7 +192,10 @@ export const SubscriptionsTab = () => {
         </div>
       ) : (
         <div className={styles.list}>
-          {subscriptions.map((sub) => (
+          {subscriptions.map((sub) => {
+            const protectedSub =
+              sub.subid === 'session-inbox' || sub.from.startsWith('session:inbox')
+            return (
             <div
               key={sub.subid}
               className={styles.item}
@@ -201,18 +211,25 @@ export const SubscriptionsTab = () => {
                 <span className={styles.itemMeta}>{formatTime(sub.createdAt)}</span>
               </div>
               <div className={styles.itemActions}>
-                <Button
-                  size="s"
-                  variant="outlined"
-                  data-testid="trade-unsubscribe"
-                  disabled={busy === sub.subid}
-                  onClick={() => void onUnsubscribe(sub.subid, sub.from)}
-                >
-                  {busy === sub.subid ? '取消中…' : '取消订阅'}
-                </Button>
+                {protectedSub ? (
+                  <span className={styles.badge} data-testid="trade-subscription-protected">
+                    {t('sessionInboxProtected')}
+                  </span>
+                ) : (
+                  <Button
+                    size="s"
+                    variant="outlined"
+                    data-testid="trade-unsubscribe"
+                    disabled={busy === sub.subid}
+                    onClick={() => void onUnsubscribe(sub.subid, sub.from)}
+                  >
+                    {busy === sub.subid ? '取消中…' : '取消订阅'}
+                  </Button>
+                )}
               </div>
             </div>
-          ))}
+            )
+          })}
         </div>
       )}
     </div>
