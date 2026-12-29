@@ -670,7 +670,9 @@ export const openEventStream = async (
   }
   const headers = new Headers()
   headers.set('Accept', 'text/event-stream')
-  headers.set('Cache-Control', 'no-cache')
+  // 注意：不要在这里设置 Cache-Control 请求头——它会触发 CORS 预检且不在服务端
+  // Access-Control-Allow-Headers 白名单（Accept, Content-Type, Authorization, Last-Event-Id）；
+  // 禁用缓存由下方 fetch 的 cache: 'no-store' 完成。
   headers.set('Authorization', `Bearer ${token}`)
   if (options.lastEventId) {
     headers.set('Last-Event-Id', options.lastEventId)
