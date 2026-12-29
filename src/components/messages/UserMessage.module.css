@@ -23,6 +23,25 @@
   margin-bottom: 8px;
 }
 
+.eventTag {
+  max-width: calc(100% - 88px);
+  margin-bottom: 6px;
+  padding: 1px 10px;
+  border-radius: 4096px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.eventTopic {
+  font-family: var(--ds-font-family-code);
+  color: var(--dsw-alias-label-secondary);
+}
+
 .filesWithDocuments {
   --message-file-image-size: 64px;
 }

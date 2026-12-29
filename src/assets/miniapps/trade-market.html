@@ -1,0 +1,1114 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>交易市场</title>
+<meta name="description" content="交易市场：浏览商品、购买、上架商品、处理订单与订阅订单事件。">
+<script>
+(function () {
+  try {
+    var dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+  } catch (error) {
+    document.documentElement.setAttribute("data-theme", "light");
+  }
+})();
+</script>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f6f7fb;
+  --card: #ffffff;
+  --ink: #16181d;
+  --muted: #5c6370;
+  --faint: #8a90a0;
+  --line: rgba(22, 24, 29, 0.1);
+  --brand: #3b6df6;
+  --brand-ink: #ffffff;
+  --brand-soft: #e8efff;
+  --ok: #0e8a4f;
+  --ok-soft: #e2f6eb;
+  --danger: #c62828;
+  --danger-soft: #fdeaea;
+  --input: #f7f8fb;
+  --shadow: 0 8px 24px rgba(22, 24, 29, 0.08);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1115;
+  --card: #171a21;
+  --ink: #eef1f6;
+  --muted: #a9b0bd;
+  --faint: #7f8795;
+  --line: rgba(255, 255, 255, 0.12);
+  --brand: #6b93ff;
+  --brand-ink: #0b1020;
+  --brand-soft: #1d2740;
+  --ok: #4fd18b;
+  --ok-soft: #16301f;
+  --danger: #ff6b6b;
+  --danger-soft: #33191a;
+  --input: #11141a;
+  --shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 14px 14px 40px;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--ink);
+  background: var(--bg);
+}
+.wrap { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+header.top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+h1 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 700; }
+h2 { margin: 0; font-size: 15px; line-height: 22px; font-weight: 600; }
+.sub { margin: 0; font-size: 12px; line-height: 18px; color: var(--muted); }
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--input);
+}
+.row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.rowEnd { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.badge.ok { border-color: var(--ok); color: var(--ok); background: var(--ok-soft); }
+.badge.bad { border-color: var(--danger); color: var(--danger); background: var(--danger-soft); }
+.badge.brand { border-color: var(--brand); color: var(--brand); background: var(--brand-soft); }
+.name { font-size: 15px; line-height: 22px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.desc { margin: 0; font-size: 13px; line-height: 20px; color: var(--muted); overflow-wrap: anywhere; white-space: pre-wrap; }
+.meta { font-size: 12px; line-height: 18px; color: var(--faint); overflow-wrap: anywhere; }
+.price { font-size: 16px; line-height: 22px; font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums; }
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+button.primary { border-color: var(--brand); background: var(--brand); color: var(--brand-ink); font-weight: 600; }
+button.danger { border-color: var(--danger); color: var(--danger); }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+label.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+input, textarea {
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  outline: none;
+}
+textarea { font-family: Menlo, Consolas, monospace; font-size: 12px; line-height: 18px; resize: vertical; }
+input:focus, textarea:focus { border-color: var(--brand); }
+.error { margin: 0; font-size: 13px; line-height: 20px; color: var(--danger); overflow-wrap: anywhere; }
+.okText { margin: 0; font-size: 13px; line-height: 20px; color: var(--ok); overflow-wrap: anywhere; }
+.result {
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.empty { padding: 14px; text-align: center; font-size: 13px; color: var(--faint); }
+.gridForm { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+@media (max-width: 460px) { .gridForm { grid-template-columns: 1fr; } }
+.formBox { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; border-top: 1px dashed var(--line); }
+.hint { margin: 0; font-size: 12px; line-height: 18px; color: var(--faint); }
+.stack { display: flex; flex-direction: column; gap: 8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>交易市场</h1>
+      <p class="sub">浏览商品、购买、上架与处理订单；事件通过宿主 someevents 推送。</p>
+    </div>
+    <button type="button" id="refreshBtn" data-testid="tm-refresh">刷新</button>
+  </header>
+
+  <div id="statusLine" class="sub" data-testid="tm-status">正在连接宿主工具…</div>
+  <div id="globalError" class="error" role="alert" data-testid="tm-error" hidden></div>
+  <div id="globalOk" class="okText" role="status" data-testid="tm-notice" hidden></div>
+
+  <section class="card" data-testid="tm-products">
+    <div class="row">
+      <h2>商品市场</h2>
+      <span class="meta" id="productsMeta"></span>
+    </div>
+    <div id="productList" class="stack"></div>
+  </section>
+
+  <section class="card" data-testid="tm-events">
+    <div class="row">
+      <h2>订单事件</h2>
+      <span class="meta" id="eventsMeta">等待 order.paid 事件</span>
+    </div>
+    <div id="eventList" class="stack"></div>
+    <p class="hint">收到 <code>order.paid</code> 事件后点击「处理订单」：解密买家输入、计算并提交发货。</p>
+  </section>
+
+  <section class="card" data-testid="tm-orders">
+    <div class="row">
+      <h2>订单</h2>
+      <span class="meta" id="ordersMeta"></span>
+    </div>
+    <div id="orderList" class="stack"></div>
+  </section>
+
+  <section class="card" data-testid="tm-seller">
+    <h2>卖家区 · 上架商品</h2>
+    <div class="stack">
+      <div class="gridForm">
+        <label class="field">商品名称
+          <input id="createName" data-testid="tm-create-name" maxlength="80" value="加法器">
+        </label>
+        <label class="field">价格（积分）
+          <input id="createPrice" data-testid="tm-create-price" inputmode="numeric" value="500">
+        </label>
+      </div>
+      <label class="field">商品描述
+        <input id="createDesc" data-testid="tm-create-desc" maxlength="500" value="输入两个数字，返回它们的和。">
+      </label>
+      <label class="field">输入字段定义（JSON）
+        <textarea id="createSchema" data-testid="tm-create-schema" rows="5">{"fields":[{"name":"a","label":"数字 A","type":"number"},{"name":"b","label":"数字 B","type":"number"}]}</textarea>
+      </label>
+      <div class="rowEnd">
+        <button type="button" class="primary" id="createBtn" data-testid="tm-create-submit">上架商品</button>
+      </div>
+      <div id="createResult" class="error" role="alert" data-testid="tm-create-error" hidden></div>
+    </div>
+  </section>
+
+  <section class="card" data-testid="tm-mine">
+    <div class="row">
+      <h2>我的商品</h2>
+      <span class="meta" id="mineMeta"></span>
+    </div>
+    <div id="mineList" class="stack"></div>
+  </section>
+
+  <section class="card" data-testid="tm-subs">
+    <div class="row">
+      <h2>我的订阅</h2>
+      <span class="meta" id="subsMeta"></span>
+    </div>
+    <div id="subList" class="stack"></div>
+  </section>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var FROM = "miniapp:trade-market";
+  var state = {
+    products: [],
+    orders: [],
+    subscriptions: [],
+    mineId: null,
+    pendingEvents: [],
+    busy: {}
+  };
+
+  function $(id) { return document.getElementById(id); }
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+  function clear(node) {
+    while (node && node.firstChild) node.removeChild(node.firstChild);
+  }
+  function setHidden(node, hidden) {
+    if (node) node.hidden = !!hidden;
+  }
+  function showError(message) {
+    var node = $("globalError");
+    if (!node) return;
+    node.textContent = message ? String(message) : "";
+    node.hidden = !message;
+  }
+  function showNotice(message) {
+    var node = $("globalOk");
+    if (!node) return;
+    node.textContent = message ? String(message) : "";
+    node.hidden = !message;
+  }
+  function shortId(id) { return String(id || "").slice(0, 8); }
+
+  function ready() {
+    return window.FDE2E_WEBMCP && typeof window.FDE2E_WEBMCP.call === "function";
+  }
+
+  function call(name, args) {
+    if (!ready()) {
+      return Promise.reject(new Error("WEBMCP_UNAVAILABLE"));
+    }
+    return window.FDE2E_WEBMCP.call(name, args || {}).then(function (result) {
+      if (result && typeof result === "object" && result.error) {
+        var err = new Error(String(result.error));
+        err.code = String(result.error);
+        err.message = typeof result.message === "string" ? result.message : String(result.error);
+        throw err;
+      }
+      return result;
+    });
+  }
+
+  function errorText(err) {
+    if (!err) return "操作失败，请重试";
+    var code = err.code || (err.message && /^[A-Z_]+$/.test(err.message) ? err.message : "");
+    var map = {
+      E_SELLER_OFFLINE: "商家不在线",
+      E_TRADE_ACTIVE_PENDING: "已有未完成交易，请先在宿主完成或取消",
+      E_TRADE_KEY_NOT_SET: "尚未设置交易密码，请在宿主设置交易密码",
+      E_TRADE_SIGNATURE_INVALID: "交易密码不正确或签名校验失败",
+      E_VALIDATION: "参数不合法，请检查输入",
+      TRADE_LOCKED: "交易密码未解锁，请到宿主解锁后重试",
+      E_ORDER_INVALID_STATE: "订单状态不允许该操作",
+      E_SUBSCRIPTION_EXISTS: "订阅标识已存在但来源不同",
+      HTML_APP_UNAVAILABLE: "小程序未打开或宿主不可用",
+      UNKNOWN_TOOL: "宿主工具不可用",
+      WEBMCP_TIMEOUT: "宿主工具调用超时"
+    };
+    if (code && map[code]) return map[code];
+    var msg = err.message ? String(err.message) : String(err);
+    if (code && msg === code) return map[code] || code;
+    return msg || "操作失败，请重试";
+  }
+
+  function parseSchemaFields(schema) {
+    if (!schema || typeof schema !== "object" || Array.isArray(schema)) return null;
+    if (!Array.isArray(schema.fields)) return null;
+    var out = [];
+    for (var i = 0; i < schema.fields.length; i += 1) {
+      var raw = schema.fields[i];
+      if (!raw || typeof raw !== "object") continue;
+      var name = typeof raw.name === "string" ? raw.name.trim() : "";
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) continue;
+      out.push({
+        name: name,
+        label: typeof raw.label === "string" && raw.label.trim() ? raw.label.trim() : name,
+        type: raw.type === "number" ? "number" : "string"
+      });
+    }
+    return out.length > 0 ? out : null;
+  }
+
+  function describeSchema(schema) {
+    var fields = parseSchemaFields(schema);
+    if (fields) {
+      return "输入：" + fields.map(function (f) { return f.label + "（" + (f.type === "number" ? "数字" : "文本") + "）"; }).join("、");
+    }
+    if (schema && typeof schema === "object" && Object.keys(schema).length > 0) {
+      return "输入字段：" + Object.keys(schema).slice(0, 8).join("、");
+    }
+    return "无需填写输入";
+  }
+
+  function statusText(st) {
+    var map = { pending_payment: "待支付", paid: "已支付", delivered: "已交付", cancelled: "已取消" };
+    return map[st] || String(st || "");
+  }
+
+  function formatTime(value) {
+    if (!value) return "—";
+    var d = new Date(value);
+    if (isNaN(d.getTime())) return String(value);
+    function pad(n) { return n < 10 ? "0" + n : String(n); }
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+  }
+
+  /* -------------------- 渲染 -------------------- */
+
+  function renderProducts() {
+    var list = $("productList");
+    clear(list);
+    var active = state.products.filter(function (p) { return p.status === "active"; });
+    $("productsMeta").textContent = "共 " + active.length + " 件";
+    if (active.length === 0) {
+      list.appendChild(el("div", "empty", "暂无可购买商品。"));
+      return;
+    }
+    active.forEach(function (product) {
+      var isMine = state.mineId && product.sellerAccountId === state.mineId;
+      var offline = !product.sellerOnline;
+      var card = el("div", "item");
+      card.setAttribute("data-testid", "tm-product-" + product.id);
+      card.setAttribute("data-product-id", product.id);
+
+      var head = el("div", "row");
+      head.appendChild(el("span", "name", product.name || "未命名商品"));
+      var badges = el("span", "row");
+      badges.appendChild(el("span", "badge " + (product.sellerOnline ? "ok" : "bad"), product.sellerOnline ? "在线" : "商家不在线"));
+      if (isMine) badges.appendChild(el("span", "badge brand", "我的商品"));
+      head.appendChild(badges);
+      card.appendChild(head);
+
+      if (product.description) card.appendChild(el("p", "desc", product.description));
+      var info = el("div", "row");
+      info.appendChild(el("span", "price", String(product.priceCents) + " 积分"));
+      info.appendChild(el("span", "meta", "卖家：" + (product.sellerDisplayName || product.sellerUsername || "卖家") + "（@" + (product.sellerUsername || "-") + "）"));
+      card.appendChild(info);
+      card.appendChild(el("span", "meta", describeSchema(product.inputSchema)));
+
+      var actions = el("div", "rowEnd");
+      var buyBtn = el("button", "primary", isMine ? "我的商品" : offline ? "商家不在线" : "购买");
+      buyBtn.type = "button";
+      buyBtn.setAttribute("data-testid", "tm-buy-" + product.id);
+      buyBtn.disabled = offline || !!isMine;
+      actions.appendChild(buyBtn);
+      card.appendChild(actions);
+
+      var formBox = el("div", "formBox");
+      formBox.hidden = true;
+      var fields = parseSchemaFields(product.inputSchema);
+      var inputs = {};
+      var jsonArea = null;
+      if (fields) {
+        var grid = el("div", "gridForm");
+        fields.forEach(function (field) {
+          var label = el("label", "field", field.label);
+          var input = el("input");
+          input.type = field.type === "number" ? "number" : "text";
+          input.setAttribute("data-testid", "tm-input-" + product.id + "-" + field.name);
+          input.setAttribute("aria-label", field.label);
+          inputs[field.name] = { input: input, type: field.type, label: field.label };
+          label.appendChild(input);
+          grid.appendChild(label);
+        });
+        formBox.appendChild(grid);
+      } else {
+        var label = el("label", "field", "购买输入（JSON 对象，可选）");
+        jsonArea = el("textarea");
+        jsonArea.rows = 3;
+        jsonArea.placeholder = "{\"text\":\"你好\"}";
+        jsonArea.setAttribute("data-testid", "tm-json-" + product.id);
+        label.appendChild(jsonArea);
+        formBox.appendChild(label);
+      }
+      var formError = el("p", "error");
+      formError.hidden = true;
+      formBox.appendChild(formError);
+      var submitRow = el("div", "rowEnd");
+      var cancelBtn = el("button", "", "取消");
+      cancelBtn.type = "button";
+      var submitBtn = el("button", "primary", "提交支付");
+      submitBtn.type = "button";
+      submitBtn.setAttribute("data-testid", "tm-buy-submit-" + product.id);
+      submitRow.appendChild(cancelBtn);
+      submitRow.appendChild(submitBtn);
+      formBox.appendChild(submitRow);
+      card.appendChild(formBox);
+
+      buyBtn.addEventListener("click", function () {
+        formBox.hidden = !formBox.hidden;
+      });
+      cancelBtn.addEventListener("click", function () {
+        formBox.hidden = true;
+        formError.hidden = true;
+      });
+      submitBtn.addEventListener("click", function () {
+        if (state.busy["buy:" + product.id]) return;
+        formError.hidden = true;
+        var buyerInput = {};
+        if (fields) {
+          for (var i = 0; i < fields.length; i += 1) {
+            var field = fields[i];
+            var entry = inputs[field.name];
+            var raw = entry.input.value.trim();
+            if (raw === "") {
+              formError.textContent = "请填写「" + field.label + "」";
+              formError.hidden = false;
+              return;
+            }
+            if (field.type === "number") {
+              var num = Number(raw);
+              if (!isFinite(num)) {
+                formError.textContent = "「" + field.label + "」需为数字";
+                formError.hidden = false;
+                return;
+              }
+              buyerInput[field.name] = num;
+            } else {
+              buyerInput[field.name] = raw;
+            }
+          }
+        } else if (jsonArea && jsonArea.value.trim() !== "") {
+          try {
+            var parsed = JSON.parse(jsonArea.value);
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+              formError.textContent = "购买输入需为 JSON 对象";
+              formError.hidden = false;
+              return;
+            }
+            buyerInput = parsed;
+          } catch (err) {
+            formError.textContent = "购买输入不是合法 JSON";
+            formError.hidden = false;
+            return;
+          }
+        }
+        state.busy["buy:" + product.id] = true;
+        submitBtn.disabled = true;
+        call("trade_initiate_payment", { productId: product.id, buyerInput: buyerInput })
+          .then(function (result) {
+            submitBtn.disabled = false;
+            state.busy["buy:" + product.id] = false;
+            if (result && result.needsConfirmation) {
+              formBox.hidden = true;
+              showNotice("已发起支付，请在宿主确认图层完成确认" + (result.orderId ? "（订单 " + shortId(result.orderId) + "）" : ""));
+              showError("");
+              return refreshOrders();
+            }
+            showError("提交支付失败，请重试");
+          })
+          .catch(function (err) {
+            submitBtn.disabled = false;
+            state.busy["buy:" + product.id] = false;
+            formError.textContent = errorText(err);
+            formError.hidden = false;
+          });
+      });
+
+      list.appendChild(card);
+    });
+  }
+
+  function renderOrders() {
+    var list = $("orderList");
+    clear(list);
+    $("ordersMeta").textContent = "共 " + state.orders.length + " 单";
+    if (state.orders.length === 0) {
+      list.appendChild(el("div", "empty", "暂无订单。购买商品或等待买家下单后会显示在这里。"));
+      return;
+    }
+    state.orders.forEach(function (order) {
+      var isBuyer = state.mineId && order.buyerAccountId === state.mineId;
+      var isSeller = state.mineId && order.sellerAccountId === state.mineId;
+      var card = el("div", "item");
+      card.setAttribute("data-testid", "tm-order-" + order.id);
+      card.setAttribute("data-order-id", order.id);
+      card.setAttribute("data-order-status", order.status);
+
+      var head = el("div", "row");
+      head.appendChild(el("span", "name", order.productName || "订单"));
+      var badges = el("span", "row");
+      var statusClass = order.status === "delivered" ? "ok" : order.status === "paid" ? "brand" : "";
+      badges.appendChild(el("span", "badge " + statusClass, statusText(order.status)));
+      badges.appendChild(el("span", "badge", isBuyer ? "我买的" : isSeller ? "我卖的" : "参与方"));
+      head.appendChild(badges);
+      card.appendChild(head);
+
+      var info = el("div", "row");
+      info.appendChild(el("span", "price", String(order.priceCents) + " 积分"));
+      info.appendChild(el("span", "meta", formatTime(order.createdAt)));
+      card.appendChild(info);
+      card.appendChild(el("span", "meta",
+        (isBuyer ? "卖家：" : "买家：") +
+        (isBuyer
+          ? (order.sellerDisplayName || order.sellerUsername || "卖家") + "（@" + (order.sellerUsername || "-") + "）"
+          : (order.buyerDisplayName || order.buyerUsername || "买家") + "（@" + (order.buyerUsername || "-") + "）")));
+      card.appendChild(el("span", "meta", "订单 ID：" + order.id));
+
+      var actions = el("div", "rowEnd");
+      var resultBox = el("div", "result");
+      resultBox.hidden = true;
+      var errorLine = el("p", "error");
+      errorLine.hidden = true;
+      card.appendChild(errorLine);
+      card.appendChild(resultBox);
+
+      if (isSeller && order.status === "paid") {
+        var decryptBtn = el("button", "primary", "解密买家输入");
+        decryptBtn.type = "button";
+        decryptBtn.setAttribute("data-testid", "tm-decrypt-" + order.id);
+        decryptBtn.addEventListener("click", function () {
+          runDecrypt(order, resultBox, errorLine, decryptBtn, true);
+        });
+        actions.appendChild(decryptBtn);
+      }
+      if (isBuyer && order.status === "delivered") {
+        var readBtn = el("button", "primary", "查看结果");
+        readBtn.type = "button";
+        readBtn.setAttribute("data-testid", "tm-read-delivery-" + order.id);
+        readBtn.addEventListener("click", function () {
+          if (state.busy["read:" + order.id]) return;
+          state.busy["read:" + order.id] = true;
+          readBtn.disabled = true;
+          errorLine.hidden = true;
+          call("trade_order_read_delivery", { orderId: order.id })
+            .then(function (res) {
+              state.busy["read:" + order.id] = false;
+              readBtn.disabled = false;
+              var data = res && typeof res === "object" ? res.data : res;
+              resultBox.hidden = false;
+              resultBox.setAttribute("data-testid", "tm-delivery-result-" + order.id);
+              resultBox.textContent = describeData(data);
+              showError("");
+            })
+            .catch(function (err) {
+              state.busy["read:" + order.id] = false;
+              readBtn.disabled = false;
+              errorLine.textContent = errorText(err);
+              errorLine.hidden = false;
+            });
+        });
+        actions.appendChild(readBtn);
+      }
+      if (isSeller && order.status === "pending_payment") {
+        actions.appendChild(el("span", "meta", "等待买家支付"));
+      }
+      if (actions.childNodes.length > 0) card.appendChild(actions);
+      list.appendChild(card);
+    });
+  }
+
+  function describeData(data) {
+    if (data && typeof data === "object" && !Array.isArray(data)) {
+      if (data.result !== undefined) {
+        var resultText = typeof data.result === "object" && data.result !== null ? JSON.stringify(data.result) : String(data.result);
+        if (typeof data.a === "number" && typeof data.b === "number") {
+          return "结果：" + resultText + "（a=" + data.a + "，b=" + data.b + "）";
+        }
+        return "结果：" + resultText;
+      }
+      if (typeof data.a === "number" && typeof data.b === "number") {
+        return "a=" + data.a + "，b=" + data.b + "，结果：" + (data.a + data.b);
+      }
+      try { return JSON.stringify(data, null, 2); } catch (err) { return String(data); }
+    }
+    return data === undefined || data === null ? "—" : String(data);
+  }
+
+  function renderMine() {
+    var list = $("mineList");
+    clear(list);
+    var mine = state.products.filter(function (p) { return state.mineId && p.sellerAccountId === state.mineId; });
+    $("mineMeta").textContent = "共 " + mine.length + " 件";
+    if (mine.length === 0) {
+      list.appendChild(el("div", "empty", "还没有上架商品。"));
+      return;
+    }
+    mine.forEach(function (product) {
+      var card = el("div", "item");
+      card.setAttribute("data-testid", "tm-mine-" + product.id);
+      card.setAttribute("data-product-id", product.id);
+      var head = el("div", "row");
+      head.appendChild(el("span", "name", product.name || "未命名商品"));
+      head.appendChild(el("span", "badge " + (product.status === "active" ? "ok" : ""), product.status === "active" ? "上架中" : "已下架"));
+      card.appendChild(head);
+      var info = el("div", "row");
+      info.appendChild(el("span", "price", String(product.priceCents) + " 积分"));
+      info.appendChild(el("span", "meta", describeSchema(product.inputSchema)));
+      card.appendChild(info);
+      card.appendChild(el("span", "meta", "商品 ID：" + product.id));
+      var actions = el("div", "rowEnd");
+      var subscribed = state.subscriptions.some(function (s) { return s.topic === "product:" + product.id + ":orders"; });
+      var subBtn = el("button", subscribed ? "" : "primary", subscribed ? "取消订阅" : "订阅订单");
+      subBtn.type = "button";
+      subBtn.setAttribute("data-testid", "tm-subscribe-" + product.id);
+      subBtn.addEventListener("click", function () {
+        toggleSubscription(product, subBtn);
+      });
+      actions.appendChild(subBtn);
+      card.appendChild(actions);
+      list.appendChild(card);
+    });
+  }
+
+  function renderSubs() {
+    var list = $("subList");
+    clear(list);
+    $("subsMeta").textContent = "共 " + state.subscriptions.length + " 条";
+    if (state.subscriptions.length === 0) {
+      list.appendChild(el("div", "empty", "暂无订阅。"));
+      return;
+    }
+    state.subscriptions.forEach(function (sub) {
+      var item = el("div", "item");
+      item.setAttribute("data-testid", "tm-subscription-" + sub.subid);
+      var head = el("div", "row");
+      head.appendChild(el("span", "name", sub.topic));
+      head.appendChild(el("span", "badge", "subid: " + sub.subid));
+      item.appendChild(head);
+      var meta = el("div", "row");
+      meta.appendChild(el("span", "meta", "from：" + sub.from));
+      meta.appendChild(el("span", "meta", formatTime(sub.createdAt)));
+      item.appendChild(meta);
+      list.appendChild(item);
+    });
+  }
+
+  function renderEvents() {
+    var list = $("eventList");
+    clear(list);
+    // 合并事件与轮询兜底：卖家自己 paid 的订单若未收到事件，也在事件区提供「处理订单」
+    var entries = state.pendingEvents.slice();
+    state.orders.forEach(function (order) {
+      if (state.mineId && order.sellerAccountId === state.mineId && order.status === "paid") {
+        var existing = entries.some(function (item) { return item.orderId === order.id; });
+        if (!existing) {
+          entries.push({
+            seq: 0,
+            topic: "poll",
+            orderId: order.id,
+            productName: order.productName || "订单",
+            priceCents: order.priceCents || 0,
+            buyerUsername: order.buyerUsername || "-",
+            processed: false
+          });
+        }
+      }
+    });
+    if (entries.length === 0) {
+      list.appendChild(el("div", "empty", "暂无事件。"));
+      return;
+    }
+    if (entries.length > 0 && $("eventsMeta").textContent === "等待 order.paid 事件") {
+      $("eventsMeta").textContent = "待处理 " + entries.length + " 条";
+    }
+    entries.forEach(function (event) {
+      var card = el("div", "item");
+      var orderId = event.orderId;
+      card.setAttribute("data-testid", "tm-event-" + (orderId || event.seq));
+      var head = el("div", "row");
+      head.appendChild(el("span", "name", (event.topic === "poll" ? "订单待处理" : "order.paid") + " · " + (event.productName || "订单")));
+      head.appendChild(el("span", "badge brand", event.seq ? "#" + event.seq : "轮询"));
+      card.appendChild(head);
+      card.appendChild(el("span", "meta", "订单：" + orderId + " · 金额：" + (event.priceCents || 0) + " 积分 · 买家：@" + (event.buyerUsername || "-")));
+      var actions = el("div", "rowEnd");
+      var resultBox = el("div", "result");
+      resultBox.hidden = true;
+      var errorLine = el("p", "error");
+      errorLine.hidden = true;
+      var processBtn = el("button", "primary", event.processed ? "已处理" : "处理订单");
+      processBtn.type = "button";
+      processBtn.setAttribute("data-testid", "tm-process-" + orderId);
+      processBtn.disabled = !!event.processed;
+      processBtn.addEventListener("click", function () {
+        processEventOrder(event, resultBox, errorLine, processBtn);
+      });
+      actions.appendChild(processBtn);
+      card.appendChild(actions);
+      card.appendChild(errorLine);
+      card.appendChild(resultBox);
+      list.appendChild(card);
+    });
+  }
+
+  /* -------------------- 数据操作 -------------------- */
+
+  function refreshProducts() {
+    return call("trade_list_products", { refresh: true, includeMine: true })
+      .then(function (res) {
+        state.products = res && Array.isArray(res.items) ? res.items : [];
+        renderProducts();
+        renderMine();
+        return state.products;
+      });
+  }
+
+  function refreshOrders() {
+    return call("trade_list_orders", { role: "all" })
+      .then(function (res) {
+        state.orders = res && Array.isArray(res.items) ? res.items : [];
+        renderOrders();
+        renderEvents();
+        return state.orders;
+      });
+  }
+
+  function refreshSubs() {
+    return call("trade_query_subscriptions", {})
+      .then(function (res) {
+        state.subscriptions = res && Array.isArray(res.items) ? res.items : [];
+        renderSubs();
+        renderMine();
+        return state.subscriptions;
+      });
+  }
+
+  function refreshMineId() {
+    return call("trade_get_me", {})
+      .then(function (res) {
+        if (res && res.account && res.account.id) {
+          state.mineId = res.account.id;
+        } else {
+          state.mineId = null;
+        }
+        var unlocked = res && res.unlocked === true;
+        $("statusLine").textContent = res && res.account
+          ? "已登录 @" + res.account.username + " · 积分 " + (res.points ? res.points.balanceCents : 0) + (unlocked ? " · 交易密码已解锁" : " · 交易密码未解锁")
+          : "已连接宿主工具";
+      })
+      .catch(function (err) {
+        $("statusLine").textContent = "无法读取账号信息：" + errorText(err);
+      });
+  }
+
+  function refreshAll() {
+    if (!ready()) {
+      $("statusLine").textContent = "宿主工具未就绪，请稍后重试";
+      return Promise.resolve();
+    }
+    showError("");
+    return refreshMineId()
+      .then(function () { return Promise.all([refreshProducts(), refreshOrders(), refreshSubs()]); })
+      .then(function () {
+        if (!$("statusLine").textContent || $("statusLine").textContent.indexOf("无法") === 0) {
+          $("statusLine").textContent = "已连接宿主工具";
+        }
+      })
+      .catch(function (err) {
+        showError(errorText(err));
+      });
+  }
+
+  function toggleSubscription(product, btn) {
+    var key = "sub:" + product.id;
+    if (state.busy[key]) return;
+    state.busy[key] = true;
+    btn.disabled = true;
+    var subscribed = state.subscriptions.some(function (s) { return s.topic === "product:" + product.id + ":orders"; });
+    var subid = "orders-" + shortId(product.id);
+    var task;
+    if (subscribed) {
+      task = call("trade_unsubscribe", { subid: subid, from: FROM })
+        .then(function () { showNotice("已取消订阅订单主题"); return refreshSubs(); });
+    } else {
+      task = call("trade_subscribe", { topic: "product:" + product.id + ":orders", from: FROM, subid: subid })
+        .then(function () { showNotice("已订阅订单主题，可接收 order.paid 事件"); return refreshSubs(); });
+    }
+    task.catch(function (err) {
+      showError(errorText(err));
+    }).then(function () {
+      state.busy[key] = false;
+      btn.disabled = false;
+    });
+  }
+
+  function createProduct() {
+    if (state.busy.create) return;
+    var createBtn = $("createBtn");
+    var errorNode = $("createResult");
+    errorNode.hidden = true;
+    var name = $("createName").value.trim();
+    var price = Number($("createPrice").value.trim());
+    var desc = $("createDesc").value.trim();
+    var schemaText = $("createSchema").value.trim();
+    if (!name) {
+      errorNode.textContent = "请填写商品名称";
+      errorNode.hidden = false;
+      return;
+    }
+    if (!/^\d+$/.test($("createPrice").value.trim()) || !isFinite(price) || price < 1 || price > 100000000) {
+      errorNode.textContent = "价格需为 1 到 100000000 的整数积分";
+      errorNode.hidden = false;
+      return;
+    }
+    var inputSchema;
+    if (schemaText) {
+      try {
+        var parsed = JSON.parse(schemaText);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          errorNode.textContent = "输入字段定义需为 JSON 对象";
+          errorNode.hidden = false;
+          return;
+        }
+        inputSchema = parsed;
+      } catch (err) {
+        errorNode.textContent = "输入字段定义不是合法 JSON";
+        errorNode.hidden = false;
+        return;
+      }
+    }
+    var args = { name: name, priceCents: price };
+    if (desc) args.description = desc;
+    if (inputSchema) args.inputSchema = inputSchema;
+    state.busy.create = true;
+    createBtn.disabled = true;
+    call("trade_create_product", args)
+      .then(function (res) {
+        state.busy.create = false;
+        createBtn.disabled = false;
+        if (res && res.product) {
+          showNotice("已上架商品「" + res.product.name + "」");
+          showError("");
+          return refreshProducts().then(refreshMineId);
+        }
+        errorNode.textContent = "上架失败，请重试";
+        errorNode.hidden = false;
+      })
+      .catch(function (err) {
+        state.busy.create = false;
+        createBtn.disabled = false;
+        errorNode.textContent = errorText(err);
+        errorNode.hidden = false;
+      });
+  }
+
+  function processEventOrder(event, resultBox, errorLine, processBtn) {
+    var key = "process:" + event.orderId;
+    if (state.busy[key]) return;
+    state.busy[key] = true;
+    processBtn.disabled = true;
+    errorLine.hidden = true;
+    if (processBtn.textContent !== "处理中…") processBtn.textContent = "处理中…";
+    var orderId = event.orderId;
+    call("trade_get_order", { orderId: orderId })
+      .then(function (res) {
+        var order = res && res.order ? res.order : null;
+        if (!order) throw Object.assign(new Error("E_NOT_FOUND"), { code: "E_NOT_FOUND" });
+        if (order.status === "delivered") {
+          return { delivered: true, data: null };
+        }
+        return call("trade_order_decrypt", { orderId: orderId }).then(function (dec) {
+          return { delivered: false, data: dec && dec.data !== undefined ? dec.data : dec };
+        });
+      })
+      .then(function (outcome) {
+        if (outcome.delivered) {
+          state.busy[key] = false;
+          processBtn.disabled = false;
+          processBtn.textContent = "已处理";
+          event.processed = true;
+          resultBox.hidden = false;
+          resultBox.textContent = "订单已交付";
+          return refreshOrders();
+        }
+        var input = outcome.data;
+        var payload;
+        if (input && typeof input === "object" && typeof input.a === "number" && typeof input.b === "number") {
+          payload = { result: input.a + input.b, a: input.a, b: input.b, note: "加法器" };
+        } else {
+          payload = { echo: input };
+        }
+        return call("trade_order_deliver", { orderId: orderId, deliveryPayload: payload }).then(function () {
+          state.busy[key] = false;
+          processBtn.disabled = false;
+          processBtn.textContent = "已处理";
+          event.processed = true;
+          resultBox.hidden = false;
+          resultBox.setAttribute("data-testid", "tm-processed-" + orderId);
+          resultBox.textContent = "已解密并发货：买家输入 " + describeData(input) + "；交付结果 " + describeData(payload);
+          showNotice("订单 " + shortId(orderId) + " 已发货");
+          showError("");
+          return refreshOrders();
+        });
+      })
+      .catch(function (err) {
+        state.busy[key] = false;
+        processBtn.disabled = false;
+        processBtn.textContent = "处理订单";
+        errorLine.textContent = errorText(err);
+        errorLine.hidden = false;
+        if (err && (err.code === "TRADE_LOCKED" || (err.message || "").indexOf("TRADE_LOCKED") >= 0)) {
+          showError("交易密码未解锁：请先到宿主的积分与交易面板解锁交易密码，然后再次点击「处理订单」。");
+        }
+      });
+  }
+
+  function runDecrypt(order, resultBox, errorLine, button, allowDeliver) {
+    if (state.busy["dec:" + order.id]) return;
+    state.busy["dec:" + order.id] = true;
+    button.disabled = true;
+    errorLine.hidden = true;
+    call("trade_order_decrypt", { orderId: order.id })
+      .then(function (dec) {
+        var input = dec && dec.data !== undefined ? dec.data : dec;
+        resultBox.hidden = false;
+        resultBox.setAttribute("data-testid", "tm-input-result-" + order.id);
+        resultBox.textContent = "买家输入：" + describeData(input);
+        if (!allowDeliver) {
+          state.busy["dec:" + order.id] = false;
+          button.disabled = false;
+          return;
+        }
+        var payload;
+        if (input && typeof input === "object" && typeof input.a === "number" && typeof input.b === "number") {
+          payload = { result: input.a + input.b, a: input.a, b: input.b, note: "加法器" };
+        } else {
+          payload = { echo: input };
+        }
+        return call("trade_order_deliver", { orderId: order.id, deliveryPayload: payload })
+          .then(function () {
+            state.busy["dec:" + order.id] = false;
+            button.disabled = false;
+            button.textContent = "已发货";
+            resultBox.textContent = "买家输入：" + describeData(input) + "\n已发货：" + describeData(payload);
+            showNotice("订单 " + shortId(order.id) + " 已发货");
+            showError("");
+            return refreshOrders();
+          });
+      })
+      .catch(function (err) {
+        state.busy["dec:" + order.id] = false;
+        button.disabled = false;
+        errorLine.textContent = errorText(err);
+        errorLine.hidden = false;
+        if (err && (err.code === "TRADE_LOCKED" || (err.message || "").indexOf("TRADE_LOCKED") >= 0)) {
+          showError("交易密码未解锁：请先到宿主的积分与交易面板解锁交易密码，然后重试。");
+        }
+      });
+  }
+
+  /* -------------------- 事件 -------------------- */
+
+  function onMiniAppEvent(event) {
+    var detail;
+    try {
+      detail = event && event.detail !== undefined ? event.detail : null;
+      if (!detail && event && event.data !== undefined) detail = event.data;
+    } catch (err) {
+      detail = null;
+    }
+    if (!detail || typeof detail !== "object") return;
+    var data = detail.data;
+    if (!data || typeof data !== "object") return;
+    if (data.type !== "order.paid" || !data.orderId) return;
+    var orderId = String(data.orderId);
+    $("eventsMeta").textContent = "最近事件：order.paid · #" + (detail.seq || "?");
+    var exists = state.pendingEvents.some(function (item) { return item.orderId === orderId; });
+    if (!exists) {
+      state.pendingEvents.unshift({
+        seq: detail.seq || 0,
+        topic: detail.topic || "",
+        orderId: orderId,
+        productName: data.productName || "订单",
+        priceCents: data.priceCents || 0,
+        buyerUsername: data.buyerUsername || "-",
+        processed: false
+      });
+      if (state.pendingEvents.length > 20) state.pendingEvents.length = 20;
+      renderEvents();
+    }
+    refreshOrders();
+  }
+
+  /* -------------------- 语义 API -------------------- */
+
+  function buildSemantic() {
+    return {
+      products: state.products.map(function (p) { return { id: p.id, name: p.name, priceCents: p.priceCents, sellerOnline: !!p.sellerOnline, status: p.status }; }),
+      orders: state.orders.map(function (o) { return { id: o.id, productName: o.productName, status: o.status, priceCents: o.priceCents }; }),
+      subscriptions: state.subscriptions.map(function (s) { return { subid: s.subid, topic: s.topic, from: s.from }; }),
+      pendingEvents: state.pendingEvents.map(function (e) { return { orderId: e.orderId, processed: !!e.processed }; })
+    };
+  }
+
+  window.FDE2E_APP = {
+    listActions: function () {
+      return [{ name: "refresh", description: "刷新商品、订单与订阅列表" }];
+    },
+    getState: function () {
+      return buildSemantic();
+    },
+    apply: function (action, args) {
+      if (action === "refresh") {
+        return refreshAll().then(function () { return buildSemantic(); });
+      }
+      throw new Error("UNKNOWN_ACTION");
+    },
+    onEvent: function (detail) {
+      onMiniAppEvent({ detail: detail });
+    }
+  };
+
+  /* -------------------- 启动 -------------------- */
+
+  $("refreshBtn").addEventListener("click", function () {
+    void refreshAll();
+  });
+  $("createBtn").addEventListener("click", function () {
+    createProduct();
+  });
+  window.addEventListener("fde2e:miniapp:event", onMiniAppEvent);
+
+  function boot() {
+    renderProducts();
+    renderOrders();
+    renderMine();
+    renderSubs();
+    renderEvents();
+    showError("");
+    showNotice("");
+    if (!ready()) {
+      $("statusLine").textContent = "宿主工具未就绪，请稍后点击刷新";
+      setTimeout(function () {
+        if (ready()) void refreshAll();
+      }, 600);
+      return;
+    }
+    void refreshAll();
+    setInterval(function () {
+      if (document.visibilityState === "hidden") return;
+      if (!ready()) return;
+      call("trade_list_orders", { role: "all" })
+        .then(function (res) {
+          var next = res && Array.isArray(res.items) ? res.items : [];
+          var changed = JSON.stringify(next.map(function (o) { return o.id + ":" + o.status; })) !==
+            JSON.stringify(state.orders.map(function (o) { return o.id + ":" + o.status; }));
+          if (changed) {
+            state.orders = next;
+            renderOrders();
+          }
+        })
+        .catch(function () { /* silent poll */ });
+    }, 5000);
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
+})();
+</script>
+</body>
+</html>

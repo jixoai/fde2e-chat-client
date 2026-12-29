@@ -1,0 +1,220 @@
+import { useMemo, useState } from 'react'
+import { useChatStore } from '../../services/chat/store.js'
+import { reconnectEvents, useSomeEvents } from '../../services/events/someevents.js'
+import {
+  refreshSubscriptions,
+  subscribeTopic,
+  unsubscribeTopic,
+  useTradeStore,
+} from '../../services/trade/store.js'
+import { Button } from '../base/Button.js'
+import { formatTime } from './tradeFormat.js'
+import styles from './Trade.module.css'
+
+const TOPIC_HINTS = [
+  'product:<商品ID>:orders',
+  'order:<订单ID>',
+  'account:<账号ID>',
+  'session:<名称>',
+]
+
+export const SubscriptionsTab = () => {
+  const subscriptions = useTradeStore((state) => state.subscriptions)
+  const connected = useSomeEvents((state) => state.connected)
+  const connecting = useSomeEvents((state) => state.connecting)
+  const lastError = useSomeEvents((state) => state.lastError)
+  const lastSeq = useSomeEvents((state) => state.lastSeq)
+  const activeId = useChatStore((state) => state.activeId)
+
+  const defaultFrom = useMemo(() => activeId || 'miniapp:trade-market', [activeId])
+  const [topic, setTopic] = useState('')
+  const [from, setFrom] = useState(defaultFrom)
+  const [subid, setSubid] = useState('')
+  const [busy, setBusy] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [success, setSuccess] = useState<string | null>(null)
+
+  const [fromTouched, setFromTouched] = useState(false)
+  const effectiveFrom = fromTouched ? from : defaultFrom
+
+  const onSubscribe = async () => {
+    if (busy) {
+      return
+    }
+    const trimmed = topic.trim()
+    if (!trimmed) {
+      setError('请输入订阅主题')
+      return
+    }
+    setBusy('subscribe')
+    setError(null)
+    setSuccess(null)
+    const result = await subscribeTopic({
+      topic: trimmed,
+      from: effectiveFrom,
+      ...(subid.trim() ? { subid: subid.trim() } : {}),
+    })
+    setBusy(null)
+    if (!result.ok) {
+      setError(result.error ?? '订阅失败，请重试')
+      return
+    }
+    setSuccess(`已订阅 ${result.subscription?.topic ?? trimmed}`)
+    setTopic('')
+    setSubid('')
+  }
+
+  const onUnsubscribe = async (targetSubid: string, targetFrom: string) => {
+    if (busy) {
+      return
+    }
+    setBusy(targetSubid)
+    setError(null)
+    const result = await unsubscribeTopic({ subid: targetSubid, from: targetFrom })
+    setBusy(null)
+    if (!result.ok) {
+      setError(result.error ?? '取消订阅失败，请重试')
+    }
+  }
+
+  return (
+    <div className={styles.section}>
+      <div className={styles.sectionHeader}>
+        <div>
+          <h3 className={styles.sectionTitle}>事件订阅</h3>
+          <p className={styles.sectionHint}>
+            订阅商品订单 / 订单 / 账号主题后可收到实时事件（SSE）。from 为当前会话或 miniapp:trade-market。
+          </p>
+        </div>
+        <div className={styles.rowWrap}>
+          <span
+            className={`${styles.badge}${connected ? ` ${styles.badgeOnline}` : ''}`}
+            data-testid="trade-events-status"
+          >
+            {connected ? 'SSE 已连接' : connecting ? 'SSE 连接中…' : 'SSE 未连接'}
+          </span>
+          <Button
+            size="s"
+            variant="outlined"
+            data-testid="trade-events-reconnect"
+            onClick={() => void reconnectEvents()}
+          >
+            重新连接
+          </Button>
+        </div>
+      </div>
+      {lastError ? <p className={styles.error}>{lastError}</p> : null}
+      <p className={styles.notice}>最近事件序号：{lastSeq ?? '—'}</p>
+
+      <div className={styles.section} data-testid="trade-subscribe-form">
+        <label className={styles.field}>
+          <span className={styles.fieldLabel}>主题 topic</span>
+          <input
+            className={styles.input}
+            data-testid="trade-subscribe-topic"
+            aria-label="订阅主题 topic"
+            placeholder="例如 product:<id>:orders"
+            value={topic}
+            onChange={(event) => setTopic(event.target.value)}
+          />
+        </label>
+        <p className={styles.notice}>快捷主题：{TOPIC_HINTS.join('、')}</p>
+        <div className={styles.row}>
+          <label className={styles.field + ' ' + styles.rowGrow}>
+            <span className={styles.fieldLabel}>来源 from（会话 id 或 miniapp:trade-market）</span>
+            <input
+              className={styles.input}
+              data-testid="trade-subscribe-from"
+              aria-label="订阅来源 from"
+              placeholder="chatSession.id 或 miniapp:trade-market"
+              value={effectiveFrom}
+              onChange={(event) => {
+                setFromTouched(true)
+                setFrom(event.target.value)
+              }}
+            />
+          </label>
+          <label className={styles.field + ' ' + styles.rowGrow}>
+            <span className={styles.fieldLabel}>订阅 ID subid（可选）</span>
+            <input
+              className={styles.input}
+              data-testid="trade-subscribe-subid"
+              aria-label="订阅 ID subid"
+              placeholder="自动生成"
+              value={subid}
+              onChange={(event) => setSubid(event.target.value)}
+            />
+          </label>
+        </div>
+        {error ? (
+          <p className={styles.error} role="alert" data-testid="trade-subscribe-error">
+            {error}
+          </p>
+        ) : null}
+        {success ? (
+          <div className={styles.successBox} role="status">
+            {success}
+          </div>
+        ) : null}
+        <div className={styles.buttonRow}>
+          <Button
+            data-testid="trade-subscribe-submit"
+            disabled={busy === 'subscribe' || !topic.trim()}
+            onClick={() => void onSubscribe()}
+          >
+            {busy === 'subscribe' ? '订阅中…' : '新建订阅'}
+          </Button>
+        </div>
+      </div>
+
+      <div className={styles.sectionHeader}>
+        <h3 className={styles.sectionTitle}>
+          我的订阅（{subscriptions.length}）
+        </h3>
+        <Button
+          size="s"
+          variant="outlined"
+          onClick={() => void refreshSubscriptions()}
+        >
+          刷新
+        </Button>
+      </div>
+      {subscriptions.length === 0 ? (
+        <div className={styles.empty} data-testid="trade-subscriptions-empty">
+          暂无订阅。可以订阅 product:&lt;商品ID&gt;:orders 接收订单事件。
+        </div>
+      ) : (
+        <div className={styles.list}>
+          {subscriptions.map((sub) => (
+            <div
+              key={sub.subid}
+              className={styles.item}
+              data-testid="trade-subscription-item"
+              data-subid={sub.subid}
+            >
+              <div className={styles.itemHeader}>
+                <span className={styles.itemTitle}>{sub.topic}</span>
+                <span className={styles.badge}>subid: {sub.subid}</span>
+              </div>
+              <div className={styles.itemHeader}>
+                <span className={styles.itemMeta}>from：{sub.from}</span>
+                <span className={styles.itemMeta}>{formatTime(sub.createdAt)}</span>
+              </div>
+              <div className={styles.itemActions}>
+                <Button
+                  size="s"
+                  variant="outlined"
+                  data-testid="trade-unsubscribe"
+                  disabled={busy === sub.subid}
+                  onClick={() => void onUnsubscribe(sub.subid, sub.from)}
+                >
+                  {busy === sub.subid ? '取消中…' : '取消订阅'}
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}

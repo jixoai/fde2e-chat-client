@@ -511,7 +511,7 @@ const handleHostCall = async (requestId: string, args: Record<string, unknown>) 
           respond(false, { error: hostChatError('CHAT_FAILED', '网关拒绝了这次请求') })
           break
         case 409:
-          respond(false, { error: hostChatError('INSUFFICIENT_POINTS', '余额不足') })
+          respond(false, { error: hostChatError('INSUFFICIENT_POINTS', '积分不足') })
           break
         case 429:
           respond(false, { error: hostChatError('RATE_LIMITED', '请求太频繁，请稍后重试') })

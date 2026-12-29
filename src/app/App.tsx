@@ -33,6 +33,8 @@ import { HiveLoginDialog } from '../components/auth/HiveLoginDialog.js'
 import { HiveAccountDialog } from '../components/auth/HiveAccountDialog.js'
 import { MiniAppPanel } from '../components/miniapp/MiniAppPanel.js'
 import { MiniAppDebug } from '../components/miniapp/MiniAppDebug.js'
+import { TradePanel } from '../components/trade/TradePanel.js'
+import { TradeDialogs } from '../components/trade/TradeDialogs.js'
 import { Toast } from '../components/base/Toast.js'
 import { BrandMark } from '../components/base/BrandMark.js'
 import { Tooltip } from '../components/base/Tooltip.js'
@@ -277,6 +279,8 @@ export const App = () => {
       <HiveLoginDialog />
       <HiveAccountDialog />
       <MiniAppDebug />
+      <TradePanel />
+      <TradeDialogs />
       <Toast />
     </>
   )

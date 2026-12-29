@@ -11,5 +11,5 @@ export const openHiveAccount = () =>
   useHiveAuthDialog.setState({ accountOpen: true, loginOpen: false })
 export const closeHiveAccount = () => useHiveAuthDialog.setState({ accountOpen: false })
 
-/** Format cents as a dollar string for balance displays. */
-export const formatBalance = (cents: number): string => `$${(cents / 100).toFixed(2)}`
+/** 积分展示：整数积分（balanceCents 即积分，文案统一称「积分」） */
+export const formatBalance = (cents: number): string => `${cents} 积分`

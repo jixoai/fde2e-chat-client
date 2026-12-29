@@ -9,6 +9,7 @@ import doudizhuHtml from '../../assets/miniapps/doudizhu-3d.html'
 import gomokuHtml from '../../assets/miniapps/gomoku-3d.html'
 import guandanHtml from '../../assets/miniapps/guandan-3d.html'
 import mathHtml from '../../assets/miniapps/math-3d.html'
+import tradeMarketHtml from '../../assets/miniapps/trade-market.html'
 import xiangqiHtml from '../../assets/miniapps/xiangqi-3d.html'
 
 export type MiniAppPreset = {
@@ -22,6 +23,13 @@ export type MiniAppPreset = {
 }
 
 export const MINI_APP_PRESETS: readonly MiniAppPreset[] = [
+  {
+    id: 'trade-market',
+    name: '交易市场',
+    description: '交易市场：浏览商品（在线/离线约束）、购买下单、卖家上架商品、订阅订单事件、解密买家输入并发货、查看交付结果。',
+    actionCount: 1,
+    html: tradeMarketHtml,
+  },
   {
     id: 'xiangqi-3d',
     name: '玄枰 · 3D 中国象棋',

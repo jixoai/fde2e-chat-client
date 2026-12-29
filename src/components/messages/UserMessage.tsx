@@ -58,6 +58,11 @@ export const UserMessage = memo(function UserMessage({
 
   return (
     <div className={clsx(styles.container, isFirst && styles.isFirst)}>
+      {message.name ? (
+        <div className={styles.eventTag} data-testid="user-message-event-tag">
+          事件 · <span className={styles.eventTopic}>{message.name}</span>
+        </div>
+      ) : null}
       {message.files.length > 0 ? (
         <div
           className={clsx(

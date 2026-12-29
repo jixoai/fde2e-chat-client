@@ -5,6 +5,7 @@ import { useTranslate } from '../../i18n/index.js'
 import { HIVE_ENABLED, logoutHive, startHiveOidcLogin } from '../../services/hive.js'
 import { reloadRuntimeConfig, useRuntimeConfig } from '../../services/config.js'
 import { closeHiveAccount, formatBalance, openHiveLogin, useHiveAuthDialog } from './hiveAuthState.js'
+import { openTradePanel } from '../trade/tradeUiState.js'
 import styles from './HiveAuth.module.css'
 
 /** 登录者账户与专属 Magpie Key 状态弹窗（含退出登录/切换账号）。 */
@@ -81,6 +82,19 @@ export const HiveAccountDialog = () => {
       footer={
         <div className={styles.actions}>
           {account ? (
+            <Button
+              variant="outlined"
+              data-testid="account-open-trade-panel"
+              disabled={busy}
+              onClick={() => {
+                closeHiveAccount()
+                openTradePanel()
+              }}
+            >
+              {t('tradePanelEntry')}
+            </Button>
+          ) : null}
+          {account ? (
             <Button variant="dangerOutlined" disabled={busy} onClick={() => void relogin()}>
               {busy ? t('hiveLoggingIn') : t('hiveReloginAction')}
             </Button>
@@ -132,7 +146,7 @@ export const HiveAccountDialog = () => {
               </div>
               <div className={styles.row}>
                 <span className={styles.label}>{t('hiveKeyBalance')}</span>
-                <span className={styles.value}>
+                <span className={styles.value} data-testid="account-points">
                   {formatBalance(key.balanceCents ?? 0)}
                   {typeof key.concurrency === 'number' ? ` · ${t('hiveKeyConcurrency', { count: key.concurrency })}` : ''}
                 </span>

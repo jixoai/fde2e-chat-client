@@ -563,3 +563,17 @@ export const IconAccountOutline16 = () => (
     <path d="M2.75 13.25c.7-2.15 2.8-3.5 5.25-3.5s4.55 1.35 5.25 3.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
   </svg>
 )
+
+/** 积分与交易：圆形积分代币 + 双向箭头（单色 16px currentColor） */
+export const IconTradeOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.3" />
+    <path
+      d="M5.4 5.9h5.2M5.4 8h5.2M6.6 5.9l1.4 2.1 1.4-2.1M6.2 10.1h3.6"
+      stroke="currentColor"
+      strokeWidth="1.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+)

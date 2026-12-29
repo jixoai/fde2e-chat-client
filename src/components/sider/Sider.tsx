@@ -1,7 +1,7 @@
 import clsx from 'clsx'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import { IconAccountOutline16, IconPanelLeftOutline16, IconSettingsOutline16, NewChatIcon } from '../base/icons.js'
+import { IconAccountOutline16, IconPanelLeftOutline16, IconSettingsOutline16, IconTradeOutline16, NewChatIcon } from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
 import { newChat, removeSession, useChatStore } from '../../services/chat/store.js'
@@ -13,6 +13,7 @@ import { showToast } from '../base/toastState.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { HIVE_ENABLED, useRuntimeConfig } from '../../services/config.js'
 import { openHiveAccount, openHiveLogin } from '../auth/hiveAuthState.js'
+import { openTradePanel } from '../trade/tradeUiState.js'
 import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
 import { SessionItem } from './SessionItem.js'
 import styles from './Sider.module.css'
@@ -95,6 +96,22 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
       </div>
       <div className={styles.bottom}>
         {HIVE_ENABLED ? <HiveAccountButton /> : null}
+        <button
+          type="button"
+          className={styles.settings}
+          data-testid="open-trade-panel"
+          onClick={() => {
+            openTradePanel()
+            if (mobile) {
+              closeMobileSider()
+            }
+          }}
+        >
+          <span className={styles.settingsIcon}>
+            <IconTradeOutline16 />
+          </span>
+          <span className={styles.settingsLabel}>{t('tradePanelEntry')}</span>
+        </button>
         <button type="button" className={styles.settings} onClick={() => openSettings('general')}>
           <span className={styles.settingsIcon}>
             <IconSettingsOutline16 />
@@ -176,7 +193,7 @@ const HiveAccountButton = () => {
       </span>
       <span className={styles.settingsLabel}>
         {account
-          ? `${account.displayName || account.username}${key?.bound && typeof key.balanceCents === 'number' ? ` · $${(key.balanceCents / 100).toFixed(2)}` : ''}`
+          ? `${account.displayName || account.username}${key?.bound && typeof key.balanceCents === 'number' ? ` · ${key.balanceCents} 积分` : ''}`
           : t('hiveAccountButton')}
       </span>
     </button>
