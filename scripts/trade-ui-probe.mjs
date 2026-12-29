@@ -104,7 +104,8 @@ const allTradeUi = ['TradePanel.tsx', 'TransferTab.tsx', 'IntentsTab.tsx', 'Ledg
 const app = readFileSync(path.join(root, 'src/app/App.tsx'), 'utf8')
 const sider = readFileSync(path.join(root, 'src/components/sider/Sider.tsx'), 'utf8')
 const account = readFileSync(path.join(root, 'src/components/auth/HiveAccountDialog.tsx'), 'utf8')
-const uiHaystack = `${allTradeUi}\n${sider}\n${account}\n${app}`
+const noticeCardSource = readFileSync(path.join(root, 'src/components/messages/MiniAppNoticeCard.tsx'), 'utf8')
+const uiHaystack = `${allTradeUi}\n${sider}\n${account}\n${app}\n${noticeCardSource}`
 const requiredTestIds = [
   'open-trade-panel', 'account-open-trade-panel', 'trade-panel',
   'trade-tab-transfer', 'trade-tab-intents', 'trade-tab-ledger', 'trade-tab-products', 'trade-tab-orders', 'trade-tab-subscriptions',
@@ -116,6 +117,7 @@ const requiredTestIds = [
   'trade-subscription-item', 'trade-unsubscribe', 'trade-subscribe-topic', 'trade-subscribe-from', 'trade-subscribe-submit',
   'trade-confirm-layer', 'trade-confirm-submit', 'trade-confirm-cancel-intent', 'trade-confirm-cancel', 'trade-confirm-close', 'trade-confirm-error',
   'trade-password-dialog', 'trade-password-input', 'trade-password-confirm-input', 'trade-password-submit', 'trade-password-error', 'trade-old-password-input', 'trade-new-password-input', 'trade-new-password-confirm-input', 'trade-password-cancel',
+  'miniapp-notice-card',
 ]
 for (const id of requiredTestIds) {
   // 模板字面量动态拼接的 testid（如 trade-tab-${item.key}）按前缀检查
@@ -147,7 +149,10 @@ assert.ok(app.includes('<TradePanel />') && app.includes('<TradeDialogs />'), 'A
 assert.ok(sider.includes('data-testid="open-trade-panel"'), 'Sider 应有 open-trade-panel')
 assert.ok(account.includes('data-testid="account-open-trade-panel"'), 'HiveAccountDialog 应有 account-open-trade-panel')
 const userMsg = readFileSync(path.join(root, 'src/components/messages/UserMessage.tsx'), 'utf8')
+const noticeCard = readFileSync(path.join(root, 'src/components/messages/MiniAppNoticeCard.tsx'), 'utf8')
 assert.ok(userMsg.includes('message.name'), 'UserMessage 应渲染 message.name 徽标')
+assert.ok(userMsg.includes('<MiniAppNoticeCard'), 'UserMessage 应渲染小程序通知卡片')
+assert.ok(noticeCard.includes('data-testid="miniapp-notice-card"'), 'MiniAppNoticeCard 应有 data-testid="miniapp-notice-card"')
 
 rmSync(outDir, { recursive: true, force: true })
 console.log('PROBE PASS: presets 校验/注入 + UI 选择器/文案/挂载探针全部通过；testids =', requiredTestIds.length)

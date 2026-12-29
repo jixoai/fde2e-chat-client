@@ -16,6 +16,7 @@ import {
 } from './BranchSwitcher.js'
 import { MessageFile } from './MessageFile.js'
 import { CopyButton } from './CopyButton.js'
+import { MiniAppNoticeCard } from './MiniAppNoticeCard.js'
 import styles from './UserMessage.module.css'
 
 export const UserMessage = memo(function UserMessage({
@@ -56,9 +57,10 @@ export const UserMessage = memo(function UserMessage({
     }
   }
 
+  const notice = message.notice
   return (
     <div className={clsx(styles.container, isFirst && styles.isFirst)}>
-      {message.name ? (
+      {message.name && !notice ? (
         <div className={styles.eventTag} data-testid="user-message-event-tag">
           事件 · <span className={styles.eventTopic}>{message.name}</span>
         </div>
@@ -110,20 +112,30 @@ export const UserMessage = memo(function UserMessage({
         </div>
       ) : (
         <>
-          {message.content ? <div className={styles.bubble}>{message.content}</div> : null}
+          {notice ? (
+            <MiniAppNoticeCard sessionId={sessionId} notice={notice} />
+          ) : message.content ? (
+            <div className={styles.bubble}>{message.content}</div>
+          ) : null}
           <div className={styles.bottom}>
             <div className={clsx(styles.actions, isLast && styles.alwaysShow)}>
-              {message.content ? <CopyButton text={message.content} /> : null}
-              <IconButton
-                icon={<IconEditOutline16 />}
-                tooltip={t('editMessage')}
-                tooltipPlacement="bottom"
-                disabled={busy}
-                onClick={() => {
-                  setDraft(message.content)
-                  setEditing(true)
-                }}
-              />
+              {notice ? (
+                <CopyButton text={notice.text} />
+              ) : message.content ? (
+                <CopyButton text={message.content} />
+              ) : null}
+              {notice ? null : (
+                <IconButton
+                  icon={<IconEditOutline16 />}
+                  tooltip={t('editMessage')}
+                  tooltipPlacement="bottom"
+                  disabled={busy}
+                  onClick={() => {
+                    setDraft(message.content)
+                    setEditing(true)
+                  }}
+                />
+              )}
             </div>
             <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
           </div>

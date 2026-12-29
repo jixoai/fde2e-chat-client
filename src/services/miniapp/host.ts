@@ -15,13 +15,16 @@ import { getGatewayConfig } from '../config.js'
 import { noteSessionMiniApp } from '../chat/backgroundSessions.js'
 import {
   BridgeError,
+  buildNoticeResultMessage,
   buildWebMcpResultMessage,
   clampToolResult,
   parseAnnouncement,
   parseHostCall,
+  parseNoticeMessage,
   parsePushChat,
   parseResultMessage,
   parseWebMcpMessage,
+  type NoticeMessage,
   type RuntimeAction,
 } from './bridge.js'
 import {
@@ -34,6 +37,9 @@ import {
   HOST_CHAT_MAX_CONCURRENCY,
   MINIAPP_HOST_CALL_MESSAGE,
   MINIAPP_HOST_RESULT_MESSAGE,
+  MINIAPP_NOTICE_MESSAGE,
+  MINIAPP_NOTICE_RESULT_MESSAGE,
+  MINIAPP_NOTICE_TIMEOUT_MS,
   MINIAPP_PUSH_CHAT_MESSAGE,
   MINIAPP_READY_MESSAGE,
   MINIAPP_SEMANTIC_MESSAGE,
@@ -554,6 +560,7 @@ export const stopMiniAppInstance = (instanceId: string): boolean => {
     hostChatControllers.delete(instanceId)
     hostChatInFlightByInstance.delete(instanceId)
   }
+  abortInstanceNotices(instanceId)
   for (const [requestId, pending] of [...pendingTools]) {
     if (pending.instanceId === instanceId) {
       pendingTools.delete(requestId)
@@ -1140,6 +1147,239 @@ const handleHostCall = async (instanceId: string, requestId: string, args: Recor
 }
 
 // ---------------------------------------------------------------------------
+// notice: FDE2E_HOST.notify(notice, options?) → 结构化通知卡片 + 可选模型回合
+// ---------------------------------------------------------------------------
+
+type PendingNotice = {
+  instanceId: string
+  requestId: string
+  frame: Window | null
+  controller: AbortController
+  timer: ReturnType<typeof setTimeout>
+  /** 原始结果回发（不受 stopped 影响；abort 时用它回 HTML_APP_STALE） */
+  post: (ok: boolean, payload?: { sessionId?: string; toolsCalled?: number; error?: string }) => void
+  /** 当前回合的响应函数（带调试日志与 stopped 保护），运行开始后由 runNoticeTurn 设置 */
+  respond: (ok: boolean, payload?: { sessionId?: string; toolsCalled?: number; error?: string }) => void
+  stopped: boolean
+}
+
+/** 在途通知（requestId → pending）；实例 stop 时中止并回 HTML_APP_STALE */
+const pendingNotices = new Map<string, PendingNotice>()
+/** 每个实例的通知串行队列（同一实例多个 notify 排队执行，不并发抢会话） */
+const noticeQueueByInstance = new Map<string, Promise<void>>()
+
+const postNoticeResultToFrame = (
+  frame: Window | null,
+  instanceId: string,
+  requestId: string,
+  ok: boolean,
+  payload: { sessionId?: string; toolsCalled?: number; error?: string } = {}
+) => {
+  const built = buildNoticeResultMessage({
+    requestId,
+    ok,
+    ...(ok ? { result: { sessionId: payload.sessionId ?? '', toolsCalled: payload.toolsCalled ?? 0 } } : { error: payload.error ?? 'CHAT_FAILED' }),
+  })
+  if (!built) {
+    return
+  }
+  const message = { type: MINIAPP_NOTICE_RESULT_MESSAGE, ...built }
+  if (frame) {
+    try {
+      frame.postMessage(message, '*')
+      return
+    } catch {
+      // frame 已卸载，退回当前实例 frame
+    }
+  }
+  postToInstance(instanceId, message)
+}
+
+/** 中止某实例的所有在途通知（stop 实例 / 删除会话时调用）：回 HTML_APP_STALE 并 abort 控制器 */
+function abortInstanceNotices(instanceId: string): void {
+  for (const [requestId, pending] of [...pendingNotices]) {
+    if (pending.instanceId !== instanceId) {
+      continue
+    }
+    pending.stopped = true
+    pendingNotices.delete(requestId)
+    clearTimeout(pending.timer)
+    try {
+      pending.controller.abort()
+    } catch {
+      // ignore
+    }
+    pending.post(false, { error: 'HTML_APP_STALE' })
+  }
+  noticeQueueByInstance.delete(instanceId)
+}
+
+const runNoticeTurn = async (
+  instanceId: string,
+  message: NoticeMessage,
+  pending: PendingNotice
+): Promise<void> => {
+  if (pending.stopped) {
+    return
+  }
+  const instance = getInstance(instanceId)
+  if (!instance) {
+    pending.respond(false, { error: 'HTML_APP_STALE' })
+    return
+  }
+  const internal = instanceInternals.get(instanceId)
+  const appName = internal?.record.name ?? instance.appId
+  const startedAt = Date.now()
+  if (debugEnabled()) {
+    pushMiniAppDebugLog({
+      category: 'notice',
+      direction: 'in',
+      name: 'notice',
+      summary: `${message.notice.kind}${message.notice.title ? ` · ${message.notice.title}` : ''} · ${summarizeValue(message.notice.text, 80)}${message.notice.command ? ' · command' : ''}`,
+      payload: { requestId: message.requestId, notice: message.notice, run: message.run },
+    })
+  }
+  const respond = (ok: boolean, payload: { sessionId?: string; toolsCalled?: number; error?: string } = {}) => {
+    if (pending.stopped) {
+      return
+    }
+    pending.post(ok, payload)
+    if (debugEnabled()) {
+      pushMiniAppDebugLog({
+        category: 'notice',
+        direction: 'out',
+        name: 'notice',
+        ok,
+        summary: ok
+          ? `session ${payload.sessionId ?? ''} · toolsCalled ${payload.toolsCalled ?? 0} · ${Date.now() - startedAt}ms`
+          : payload.error ?? 'CHAT_FAILED',
+        durationMs: Date.now() - startedAt,
+        payload: ok ? { requestId: message.requestId, sessionId: payload.sessionId, toolsCalled: payload.toolsCalled } : { requestId: message.requestId, error: payload.error },
+      })
+    }
+  }
+  pending.respond = respond
+  const notice = {
+    app: instance.appId,
+    appName,
+    ...(message.notice.title ? { title: message.notice.title } : {}),
+    text: message.notice.text,
+    ...(message.notice.command ? { command: message.notice.command } : {}),
+    kind: message.notice.kind,
+  } as const
+  // 网关未配置：仍写卡片（run=false），再回 HOST_UNAVAILABLE（不丢通知、不 hang）
+  const gatewayMissing = message.run && !getGatewayConfig()
+  try {
+    const chatStore = await import('../chat/store.js')
+    const result = await chatStore.runMiniAppNotice(notice, {
+      sessionId: instance.sessionId,
+      run: gatewayMissing ? false : message.run,
+      signal: pending.controller.signal,
+    })
+    if (gatewayMissing) {
+      if (result.ok) {
+        respond(false, { error: 'HOST_UNAVAILABLE' })
+      } else {
+        respond(false, { error: result.error })
+      }
+      return
+    }
+    if (pending.stopped) {
+      // stop 已回 HTML_APP_STALE（respond 幂等，不再重复 post）
+      return
+    }
+    if (result.ok) {
+      respond(true, { sessionId: result.sessionId, toolsCalled: result.toolsCalled })
+    } else {
+      respond(false, { error: result.error })
+    }
+  } catch {
+    if (pending.stopped) {
+      return
+    }
+    if (pending.controller.signal.aborted) {
+      respond(false, { error: 'HOST_TIMEOUT' })
+    } else {
+      respond(false, { error: 'CHAT_FAILED' })
+    }
+  }
+}
+
+const handleNotice = (instanceId: string, value: unknown, frameAtStart: Window | null) => {
+  const message = parseNoticeMessage(value)
+  if (!message) {
+    debugLog({
+      category: 'error',
+      direction: 'in',
+      name: 'notice',
+      ok: false,
+      summary: 'notice 消息格式不合法，已丢弃',
+      payload: value,
+    })
+    // 若 requestId 合法，回失败结果避免页面一直等超时
+    const rawRequestId = (value as { requestId?: unknown })?.requestId
+    if (typeof rawRequestId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(rawRequestId)) {
+      postNoticeResultToFrame(frameAtStart, instanceId, rawRequestId, false, { error: 'CHAT_FAILED' })
+    }
+    return
+  }
+  if (!getInstance(instanceId)) {
+    postNoticeResultToFrame(frameAtStart, instanceId, message.requestId, false, { error: 'HTML_APP_STALE' })
+    return
+  }
+  if (pendingNotices.has(message.requestId)) {
+    debugLog({
+      category: 'error',
+      direction: 'in',
+      name: 'notice',
+      ok: false,
+      summary: `重复的 notice requestId (${message.requestId})，已忽略`,
+    })
+    return
+  }
+  const controller = new AbortController()
+  const timer = setTimeout(() => {
+    if (!pendingNotices.has(message.requestId)) {
+      return
+    }
+    controller.abort()
+  }, MINIAPP_NOTICE_TIMEOUT_MS)
+  const post = (ok: boolean, payload?: { sessionId?: string; toolsCalled?: number; error?: string }) => {
+    postNoticeResultToFrame(frameAtStart, instanceId, message.requestId, ok, payload)
+  }
+  const pending: PendingNotice = {
+    instanceId,
+    requestId: message.requestId,
+    frame: frameAtStart,
+    controller,
+    timer,
+    stopped: false,
+    post,
+    respond: post,
+  }
+  pendingNotices.set(message.requestId, pending)
+  const cleanupPending = () => {
+    clearTimeout(timer)
+    pendingNotices.delete(message.requestId)
+  }
+  const run = async () => {
+    try {
+      await runNoticeTurn(instanceId, message, pending)
+    } finally {
+      cleanupPending()
+    }
+  }
+  const previous = noticeQueueByInstance.get(instanceId) ?? Promise.resolve()
+  const tail = previous.then(run, run).catch(() => {})
+  noticeQueueByInstance.set(instanceId, tail)
+  void tail.then(() => {
+    if (noticeQueueByInstance.get(instanceId) === tail) {
+      noticeQueueByInstance.delete(instanceId)
+    }
+  })
+}
+
+// ---------------------------------------------------------------------------
 // WebMCP：iframe FDE2E_WEBMCP.listTools()/call(name,args) → 统一注册表
 // ---------------------------------------------------------------------------
 
@@ -1477,25 +1717,38 @@ const onWindowMessage = (event: MessageEvent) => {
     : ''
   const mapped = frameOwners.get(source)
   const resolvedInstanceId = mapped && instanceInternals.has(mapped) ? mapped : undefined
-  if (!resolvedInstanceId && staleFrames.has(source) && messageType === MINIAPP_WEBMCP_MESSAGE) {
+  if (
+    !resolvedInstanceId &&
+    staleFrames.has(source) &&
+    (messageType === MINIAPP_WEBMCP_MESSAGE || messageType === MINIAPP_NOTICE_MESSAGE)
+  ) {
     // 已停止实例的残留 iframe：对 WebMCP 调用立即回稳定错误码（不让页面一直等超时）
     const requestId = typeof (data as { requestId?: unknown }).requestId === 'string'
       ? (data as { requestId: string }).requestId
       : ''
     if (requestId) {
-      try {
-        source.postMessage(
-          {
-            type: MINIAPP_WEBMCP_RESULT_MESSAGE,
-            requestId,
-            ok: false,
-            error: 'HTML_APP_UNAVAILABLE',
-            message: '小程序未打开',
-          },
-          '*'
-        )
-      } catch {
-        // frame 已卸载
+      if (messageType === MINIAPP_NOTICE_MESSAGE) {
+        const built = buildNoticeResultMessage({ requestId, ok: false, error: 'HTML_APP_STALE' })
+        try {
+          source.postMessage({ type: MINIAPP_NOTICE_RESULT_MESSAGE, ...built }, '*')
+        } catch {
+          // frame 已卸载
+        }
+      } else {
+        try {
+          source.postMessage(
+            {
+              type: MINIAPP_WEBMCP_RESULT_MESSAGE,
+              requestId,
+              ok: false,
+              error: 'HTML_APP_UNAVAILABLE',
+              message: '小程序未打开',
+            },
+            '*'
+          )
+        } catch {
+          // frame 已卸载
+        }
       }
     }
     return
@@ -1675,6 +1928,12 @@ const onWindowMessage = (event: MessageEvent) => {
     return
   }
 
+  if (messageType === MINIAPP_NOTICE_MESSAGE) {
+    const frameAtStart = instanceInternals.get(resolvedInstanceId)?.frame ?? source
+    handleNotice(resolvedInstanceId, data, frameAtStart)
+    return
+  }
+
   if (messageType.startsWith('fde2e:miniapp:')) {
     debugLog({
       category: 'error',
@@ -1713,6 +1972,7 @@ export {
   parseResultMessage,
   parseAnnouncement,
   parseHostCall,
+  parseNoticeMessage,
   parsePushChat,
   type RuntimeAction,
   type MiniAppRecord,

@@ -587,3 +587,28 @@ export const IconPinOutline16 = () => (
   </svg>
 )
 
+
+/** 小程序通知 · 落子/行动（单色 16px currentColor） */
+export const IconNoticeMoveOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path d="M3.2 12.8 12.8 3.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    <path d="M8.4 3.2h4.4v4.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    <circle cx="3.2" cy="12.8" r="1.4" stroke="currentColor" strokeWidth="1.3" />
+  </svg>
+)
+
+/** 小程序通知 · 结果（单色 16px currentColor） */
+export const IconNoticeResultOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <circle cx="8" cy="8" r="5.8" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M5.4 8.1 7.2 9.9l3.4-3.6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+)
+
+/** 小程序通知 · 提示（单色 16px currentColor） */
+export const IconNoticeHintOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path d="M8 2.2a3.6 3.6 0 0 0-2.2 6.45c.36.28.58.7.62 1.15h3.16c.04-.45.26-.87.62-1.15A3.6 3.6 0 0 0 8 2.2Z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+    <path d="M6.5 12.4h3M7.1 14h1.8" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+  </svg>
+)

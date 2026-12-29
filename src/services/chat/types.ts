@@ -39,6 +39,22 @@ export type UserMessage = MessageBranch & {
    * 展示时可用于标注来源；普通用户输入消息不带该字段。历史导入/导出不保留该字段。
    */
   name?: string
+  /**
+   * 小程序结构化通知（FDE2E_HOST.notify）：text 给用户卡片正文显示；command 仅进模型上下文
+   * （`[指令] ...`）且绝不渲染给用户；app 为实例 appId，appName 为展示名。
+   */
+  notice?: UserNotice
+}
+
+export type UserNoticeKind = 'info' | 'move' | 'result' | 'hint' | 'error'
+
+export type UserNotice = {
+  app: string
+  appName: string
+  title?: string
+  text: string
+  command?: string
+  kind?: UserNoticeKind
 }
 
 /** 思考块：thinking_delta 累积，签名随 signature_delta 到达；历史轮次的思考不回传 */

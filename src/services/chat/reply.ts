@@ -252,6 +252,23 @@ const isUsableReply = (message: Message): message is AssistantMessage =>
   message.stopReason !== 'refusal' &&
   getReplyText(message) !== ''
 
+/**
+ * 用户消息投影给模型的文本：带 notice 时按 `[FROM app:<appName>] <text>` 组装，command 追加
+ * `\n[指令] <command>`（不渲染给用户）；content 为空但带 notice 时也按此组装，避免丢指令。
+ */
+const toUserText = (message: UserMessage): string => {
+  if (message.content) {
+    return message.content
+  }
+  const notice = message.notice
+  if (!notice) {
+    return ''
+  }
+  const appName = notice.appName || notice.app || 'app'
+  const base = `[FROM app:${appName}] ${notice.text}`
+  return notice.command ? `${base}\n[指令] ${notice.command}` : base
+}
+
 /** 用户消息转请求：文本 + 内联附件块（图片在前，文本文件在后） */
 const toUserParam = (message: UserMessage, resolveFile?: FilePartResolver): MessageParam => {
   const blocks: (InlineFilePart | TextBlockParam)[] = []
@@ -261,11 +278,12 @@ const toUserParam = (message: UserMessage, resolveFile?: FilePartResolver): Mess
       blocks.push(part)
     }
   }
-  if (message.content) {
-    blocks.push({ type: 'text', text: message.content })
+  const content = toUserText(message)
+  if (content) {
+    blocks.push({ type: 'text', text: content })
   }
   if (blocks.length === 0) {
-    return { role: 'user', content: message.content }
+    return { role: 'user', content }
   }
   if (blocks.length === 1 && blocks[0].type === 'text') {
     return { role: 'user', content: blocks[0].text }
@@ -363,7 +381,7 @@ export const toRequestMessages = (
 ): MessageParam[] => {
   const messages: MessageParam[] = []
   for (const [user, reply] of getContextRounds(history)) {
-    if (!user.content && user.files.length === 0) {
+    if (!user.content && user.files.length === 0 && !user.notice) {
       continue
     }
     messages.push(toUserParam(user, resolveFile))

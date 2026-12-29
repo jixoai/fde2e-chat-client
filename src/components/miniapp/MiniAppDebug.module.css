@@ -304,12 +304,32 @@
   color: var(--dsw-static-amber-100);
 }
 
+.badge_notice {
+  background-color: var(--dsw-static-blue-100);
+  color: var(--dsw-static-blue-900);
+}
+
+[data-ds-dark-theme] .badge_notice {
+  background-color: var(--dsw-static-blue-900);
+  color: var(--dsw-static-blue-100);
+}
+
 .badge_pushChat {
   background-color: var(--dsw-static-blue-100);
   color: var(--dsw-static-blue-900);
 }
 
-[data-ds-dark-theme] .badge_pushChat {
+[data-ds-dark-theme] .badge_notice {
+  background-color: var(--dsw-static-blue-100);
+  color: var(--dsw-static-blue-900);
+}
+
+[data-ds-dark-theme] .badge_notice {
+  background-color: var(--dsw-static-blue-900);
+  color: var(--dsw-static-blue-100);
+}
+
+.badge_pushChat {
   background-color: var(--dsw-static-blue-900);
   color: var(--dsw-static-blue-100);
 }

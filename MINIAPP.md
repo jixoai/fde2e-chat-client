@@ -50,6 +50,29 @@ const { text } = await window.FDE2E_HOST.call("chat", {
 // Ask the host to append a user message to the active conversation and start
 // streaming an AI reply. Ignored while a turn is already streaming/busy.
 window.FDE2E_HOST.pushChat("来自小程序的消息", { system: "可选" });
+
+// Structured notice card (preferred for games / AI turns):
+// - `title` / `text` are shown to the user (card header + body);
+// - `command` is an instruction for the model only and is NEVER rendered to the user;
+// - `kind` is one of info | move | result | hint | error (default info);
+// - `app` is optional (the host always normalizes it to the calling instance's appId).
+// By default the notice also triggers a normal model turn in the instance's session
+// (that turn sees the session's running-instance app_<token>_* semantic tools, including
+// analyze/move); pass options.run=false to only append the card. Resolves after the
+// turn settles with { ok: true, sessionId, toolsCalled } (toolsCalled = number of
+// tool_use blocks in the assistant reply), or rejects with a stable error code:
+// CHAT_FAILED (invalid payload/normalization or model failure), CHAT_BUSY (session is
+// streaming), RATE_LIMITED, HOST_TIMEOUT, HOST_UNAVAILABLE, API_KEY_FAILED,
+// INSUFFICIENT_POINTS, HTML_APP_STALE (instance stopped while pending).
+const { sessionId, toolsCalled } = await window.FDE2E_HOST.notify(
+  {
+    title: "玄枰",
+    text: "轮到智能体思考",
+    command: "请调用 app_<token>_move 工具走棋（先用 app_<token>_analyze 演算）",
+    kind: "move",
+  },
+  { run: true }
+);
 ```
 
 Call `window.fde2eAnnounceSemantic()` after state changes to let the host
@@ -65,13 +88,17 @@ Always available (DOM-level):
 - `html_snapshot`, `html_click`, `html_type`, `html_key`, `html_scroll`,
   `html_wait`, `html_focus`
 
-When an open app in the active session declares `FDE2E_APP.listActions()`, the host
-also registers one tool per action named `app_<6-char app hash>_<action>` for each
-running instance (up to 4 per session). Each action tool calls
-`FDE2E_APP.apply(action, args)` inside that instance's iframe. Server-side
-`web_search_20250305` is added when the chat's smart-search toggle is on.
+When a running app declares `FDE2E_APP.listActions()`, the host registers one tool per
+action named `app_<6-char app hash>_<action>` for each running instance across all
+sessions (up to 4 per session). Each action tool calls `FDE2E_APP.apply(action, args)`
+inside that instance's iframe: AI tool loops resolve the target by `ctx.sessionId`
+(the session running the loop, including background sessions), falling back to the
+active session when no session context is given. `buildTools(sessionId)` exposes
+`app_*` only for the instances of that session and `html_*` only when that session
+has a running instance, so a session without instances never sees miniapp tools.
+Server-side `web_search_20250305` is added when the chat's smart-search toggle is on.
 
-The active session's running apps (name/title, action list and `getState()` snapshot
+The request session's running apps (name/title, action list and `getState()` snapshot
 ≤ 2000 chars) are injected into the system prompt so the model knows what it can drive.
 HTML/DOM tool results are marked untrusted and clamped to 8 KB.
 
@@ -167,19 +194,65 @@ removed (`someevents_unsub` returns `FORBIDDEN` for `session-inbox`).
 | `fde2e:miniapp:host-call` | iframe → host | `{ requestId, name: "chat", args: { prompt, system?, maxTokens? } }` (runs in the active chat session) |
 | `fde2e:miniapp:host-result` | host → iframe | `{ requestId, ok, result?: { text }, error? }` |
 | `fde2e:miniapp:push-chat` | iframe → host | `{ text, options?: { system? } }` |
+| `fde2e:miniapp:notice` | iframe → host | `{ requestId, notice: { app?, title, text, command?, kind? }, options?: { run?: boolean } }` |
+| `fde2e:miniapp:notice-result` | host → iframe | `{ requestId, ok, result?: { sessionId, toolsCalled }, error? }` |
 
 Limits: tool args ≤ 32 KB, tool result ≤ 8 KB, tool timeout 6 s
 (`html_wait` 12 s), bridge message ≤ 64 KB, `pushChat` text ≤ 4 KB,
 host-call prompt ≤ 16 KB, system ≤ 4 KB, maxTokens 1..1024, host-call timeout 60 s,
 at most 2 concurrent host-call requests per app; up to 4 running mini-apps per session
-(64 KB result cap for `FDE2E_WEBMCP.call`).
+(64 KB result cap for `FDE2E_WEBMCP.call`). Notice payload limits: `text` non-empty
+≤ 2048 bytes, `title` ≤ 120 bytes, `command` ≤ 2048 bytes, `app` ≤ 64 bytes, `kind`
+∈ `info|move|result|hint|error`; invalid notices are dropped and answered with
+`{ ok: false, error: 'CHAT_FAILED' }` (never written to the session); timeout 60 s;
+at most 4 in-flight notices per iframe (`RATE_LIMITED`), and notices from the same
+instance are queued/serialized so two turns never race on one session.
+
+## Structured notices (`fde2e:miniapp:notice`)
+
+1. `FDE2E_HOST.notify(notice, options?)` validates the payload (runtime + host both
+   validate `parseNoticeMessage`: requestId syntax, field types, UTF-8 byte caps, kind
+   enum, message ≤ 64 KB) and sends `fde2e:miniapp:notice`. The host normalizes
+   `app` to the calling instance's `appId` and stores `appName = record.name`.
+2. The host appends a `role:'user'` message to the instance's owner session (not the
+   global active session, when they differ) with:
+   - `content`: `[FROM app:<appName>] <text>` (plus `
+[指令] <command>` when `command`
+     is present) — this is the model projection (`toRequestMessages`/`toUserParam`);
+   - `name`: `app:<appName>` (compatible with existing event-tag/source semantics);
+   - `notice`: `{ app, appName, title?, text, command?, kind }` — persisted in the
+     session JSON in IndexedDB with no schema migration.
+3. Model turn (`options.run !== false`): the host runs the normal streaming reply
+   pipeline (`streamReply` with tool loop) in that instance's session. `buildTools`
+   and `miniAppSystemContext` are resolved per session: that session's running
+   instances contribute their `app_<token>_<action>` semantic tools (including
+   `analyze` / `move`) and `html_*`; sessions without instances get neither. Tool
+   execution routes `app_*` by `ctx.sessionId` → the session's instance (so background
+   sessions work, not only the active one), with `html_*` also routed to that session.
+   `toolsCalled` in `notice-result` is the count of `tool_use` blocks in the settled
+   assistant reply. A busy session returns `CHAT_BUSY` without appending; gateway
+   errors map as host-call (`HOST_TIMEOUT/API_KEY_FAILED/INSUFFICIENT_POINTS/
+   RATE_LIMITED/CHAT_FAILED/HOST_UNAVAILABLE`). `options.run=false` appends and
+   persists the card only and resolves `{ ok: true, toolsCalled: 0 }` immediately.
+   If the gateway is not configured, the card is still written and the result is
+   `{ ok: false, error: 'HOST_UNAVAILABLE' }`. Stopping the instance aborts any
+   pending notice turn and replies `HTML_APP_STALE` (including late messages from the
+   stale iframe).
+4. UI: `UserMessage` renders `message.notice` as `MiniAppNoticeCard`
+   (`data-testid="miniapp-notice-card"`, `data-kind`, `data-app`): app name + title +
+   kind icon in the header, body text only (`notice.text`); `notice.command` is never
+   rendered; clicking focuses the still-running instance in that session and opens
+   the panel (no-op when unavailable). The legacy `事件 · <name>` tag is suppressed
+   for notice messages because the card header carries the source.
+5. Model projection guard (`reply.ts`): a notice message with empty `content` is
+   assembled from `notice.text` (+ `[指令] notice.command`) instead of being dropped.
 
 ## Debug panel
 
 Settings → "小程序调试面板" (localStorage `chat-demo:miniapp-debug`, off by default).
 When enabled, an edge-docked floating ball appears; clicking it opens a drawer with:
 
-- log tabs/filter by category (tool, semantic, host-call, push-chat, error, lifecycle),
+- log tabs/filter by category (tool, semantic, host-call, notice, push-chat, error, lifecycle),
   ring buffer of the latest 300 entries, secrets (apiKey/token/authorization/password/
   secret/cookie) redacted, payloads clamped;
 - manual invocation: call DOM or semantic tools, `pushChat`, reload the active app,

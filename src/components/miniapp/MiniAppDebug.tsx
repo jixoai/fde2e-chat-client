@@ -43,6 +43,7 @@ const FILTERS: { value: FilterValue; key: TranslationKey }[] = [
   { value: 'tool', key: 'miniAppDebugCategoryTool' },
   { value: 'semantic', key: 'miniAppDebugCategorySemantic' },
   { value: 'host-call', key: 'miniAppDebugCategoryHostCall' },
+  { value: 'notice', key: 'miniAppDebugCategoryNotice' },
   { value: 'push-chat', key: 'miniAppDebugCategoryPushChat' },
   { value: 'error', key: 'miniAppDebugCategoryError' },
   { value: 'lifecycle', key: 'miniAppDebugCategoryLifecycle' },
@@ -64,6 +65,7 @@ const categoryBadgeClass = (category: MiniAppDebugCategory): string => {
   if (category === 'tool') {return styles.badge_tool}
   if (category === 'semantic') {return styles.badge_semantic}
   if (category === 'host-call') {return styles.badge_hostCall}
+  if (category === 'notice') {return styles.badge_notice}
   if (category === 'push-chat') {return styles.badge_pushChat}
   if (category === 'error') {return styles.badge_error}
   return ''

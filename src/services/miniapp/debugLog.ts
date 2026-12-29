@@ -14,6 +14,7 @@ export type MiniAppDebugCategory =
   | 'tool'
   | 'semantic'
   | 'host-call'
+  | 'notice'
   | 'push-chat'
   | 'error'
   | 'lifecycle'

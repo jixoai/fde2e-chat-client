@@ -358,16 +358,22 @@ export const getTool = (name: string): WebMcpTool | undefined => tools.get(name)
 export type ChatToolDefOptions = {
   /** 是否包含 html_* / app_* 工具（只在打开小程序时给模型暴露） */
   includeHtml?: boolean
+  /** 允许暴露的 app_* 语义工具所属 appId 列表（按会话实例限定；缺省不限定） */
+  appIds?: readonly string[]
 }
 
 /** 聊天循环用：Anthropic ClientToolDef[]（按 name 排序，过滤 execute/annotations 等内部字段） */
 export const getChatToolDefs = (options: ChatToolDefOptions = {}): ClientToolDef[] => {
   const includeHtml = options.includeHtml !== false
+  const allowedAppIds = options.appIds !== undefined ? new Set(options.appIds) : null
   const defs: ClientToolDef[] = []
   for (const entry of [...tools.values()].sort((a, b) => a.tool.name.localeCompare(b.tool.name))) {
     const tool = entry.tool
     const source = tool.source ?? inferSource(tool.name)
     if (!includeHtml && (source === 'html' || source === 'app')) {
+      continue
+    }
+    if (source === 'app' && allowedAppIds !== null && !allowedAppIds.has(tool.appId ?? '')) {
       continue
     }
     defs.push({

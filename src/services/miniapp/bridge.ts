@@ -9,6 +9,12 @@ import {
   MAX_BRIDGE_MESSAGE_BYTES,
   MAX_TOOL_RESULT_BYTES,
   MINIAPP_HOST_CALL_MESSAGE,
+  MINIAPP_NOTICE_APP_MAX_BYTES,
+  MINIAPP_NOTICE_COMMAND_MAX_BYTES,
+  MINIAPP_NOTICE_KINDS,
+  MINIAPP_NOTICE_MESSAGE,
+  MINIAPP_NOTICE_TEXT_MAX_BYTES,
+  MINIAPP_NOTICE_TITLE_MAX_BYTES,
   MINIAPP_PUSH_CHAT_MESSAGE,
   MINIAPP_READY_MESSAGE,
   MINIAPP_RESULT_MESSAGE,
@@ -62,6 +68,31 @@ export type PushChatMessage = {
   requestId: string
   text: string
   system?: string
+}
+
+export type MiniAppNoticeKind = (typeof MINIAPP_NOTICE_KINDS)[number]
+
+/** 结构化通知（iframe → host）：text 给用户看，command 给模型看且不渲染，kind 决定卡片图标 */
+export type MiniAppNotice = {
+  app?: string
+  title: string
+  text: string
+  command?: string
+  kind: MiniAppNoticeKind
+}
+
+export type NoticeMessage = {
+  requestId: string
+  notice: MiniAppNotice
+  /** 默认触发模型回合；run=false 仅写卡片 */
+  run: boolean
+}
+
+export type NoticeResult = {
+  requestId: string
+  ok: boolean
+  result?: { sessionId: string; toolsCalled: number }
+  error?: string
 }
 
 export type WebMcpMessage = {
@@ -167,6 +198,110 @@ export const parsePushChat = (value: unknown): PushChatMessage | null => {
   if (typeof value.text !== 'string' || value.text.trim() === '') {return null}
   const system = typeof value.system === 'string' ? value.system.slice(0, 2000) : undefined
   return { requestId, text: value.text.slice(0, 4000), ...(system ? { system } : {}) }
+}
+
+/**
+ * 解析 iframe → 宿主的结构化通知消息（fde2e:miniapp:notice）：
+ *   { type, requestId, notice: { app?, title, text, command?, kind? }, options?: { run?: boolean } }
+ * 校验：notice 为对象；text 非空字符串 ≤ 2048 字节；title 可选 ≤ 120 字节；command 可选 ≤ 2048 字节；
+ * app 可选 ≤ 64 字节；kind ∈ info|move|result|hint|error（缺省 info）；options.run 可选布尔；
+ * 整条消息 JSON ≤ 64KB。不合法返回 null（调用方丢弃并记录错误，不写入会话）。
+ */
+export const parseNoticeMessage = (value: unknown): NoticeMessage | null => {
+  if (!isPlainObject(value) || value.type !== MINIAPP_NOTICE_MESSAGE) {return null}
+  const requestId = value.requestId
+  if (typeof requestId !== 'string' || !REQUEST_ID_PATTERN.test(requestId)) {return null}
+  if (!isSerializableAtMost(value, MAX_BRIDGE_MESSAGE_BYTES)) {return null}
+  const notice = value.notice
+  if (!isPlainObject(notice)) {return null}
+  if (typeof notice.text !== 'string' || notice.text.trim() === '') {return null}
+  if (utf8ByteLength(notice.text) > MINIAPP_NOTICE_TEXT_MAX_BYTES) {return null}
+  let title = ''
+  if (notice.title !== undefined && notice.title !== null) {
+    if (typeof notice.title !== 'string') {return null}
+    if (utf8ByteLength(notice.title) > MINIAPP_NOTICE_TITLE_MAX_BYTES) {return null}
+    title = notice.title
+  }
+  let command: string | undefined
+  if (notice.command !== undefined && notice.command !== null) {
+    if (typeof notice.command !== 'string') {return null}
+    if (utf8ByteLength(notice.command) > MINIAPP_NOTICE_COMMAND_MAX_BYTES) {return null}
+    if (notice.command !== '') {command = notice.command}
+  }
+  let app: string | undefined
+  if (notice.app !== undefined && notice.app !== null) {
+    if (typeof notice.app !== 'string') {return null}
+    if (utf8ByteLength(notice.app) > MINIAPP_NOTICE_APP_MAX_BYTES) {return null}
+    if (notice.app !== '') {app = notice.app}
+  }
+  let kind: MiniAppNoticeKind = 'info'
+  if (notice.kind !== undefined && notice.kind !== null) {
+    if (typeof notice.kind !== 'string' || !(MINIAPP_NOTICE_KINDS as readonly string[]).includes(notice.kind)) {
+      return null
+    }
+    kind = notice.kind as MiniAppNoticeKind
+  }
+  let run = true
+  const options = value.options
+  if (options !== undefined && options !== null) {
+    if (!isPlainObject(options)) {return null}
+    if (options.run !== undefined && typeof options.run !== 'boolean') {return null}
+    if (options.run === false) {run = false}
+  }
+  return {
+    requestId,
+    notice: {
+      ...(app !== undefined ? { app } : {}),
+      title,
+      text: notice.text,
+      ...(command !== undefined ? { command } : {}),
+      kind,
+    },
+    run,
+  }
+}
+
+/** 校验宿主 → iframe 的通知结果消息（fde2e:miniapp:notice-result） */
+export const parseNoticeResult = (value: unknown): NoticeResult | null => {
+  if (!isPlainObject(value) || value.type !== MINIAPP_NOTICE_MESSAGE + '-result') {return null}
+  const requestId = value.requestId
+  if (typeof requestId !== 'string' || !REQUEST_ID_PATTERN.test(requestId)) {return null}
+  if (typeof value.ok !== 'boolean') {return null}
+  if (value.ok) {
+    const result = value.result
+    if (!isPlainObject(result)) {return null}
+    const sessionId = typeof result.sessionId === 'string' ? result.sessionId : ''
+    const toolsCalled = typeof result.toolsCalled === 'number' && Number.isFinite(result.toolsCalled) && result.toolsCalled >= 0
+      ? Math.floor(result.toolsCalled)
+      : 0
+    return { requestId, ok: true, result: { sessionId, toolsCalled } }
+  }
+  const error = typeof value.error === 'string' && value.error !== '' ? value.error.slice(0, 200) : 'CHAT_FAILED'
+  return { requestId, ok: false, error }
+}
+
+/** 构造宿主 → iframe 的通知结果消息 */
+export const buildNoticeResultMessage = (input: {
+  requestId: string
+  ok: boolean
+  result?: { sessionId: string; toolsCalled: number }
+  error?: string
+}): NoticeResult | null => {
+  if (typeof input.requestId !== 'string' || !REQUEST_ID_PATTERN.test(input.requestId)) {
+    return null
+  }
+  if (input.ok) {
+    const sessionId = typeof input.result?.sessionId === 'string' ? input.result.sessionId : ''
+    const toolsCalled = typeof input.result?.toolsCalled === 'number' && Number.isFinite(input.result.toolsCalled) && input.result.toolsCalled >= 0
+      ? Math.floor(input.result.toolsCalled)
+      : 0
+    return { requestId: input.requestId, ok: true, result: { sessionId, toolsCalled } }
+  }
+  return {
+    requestId: input.requestId,
+    ok: false,
+    error: typeof input.error === 'string' && input.error !== '' ? input.error.slice(0, 200) : 'CHAT_FAILED',
+  }
 }
 
 /**

@@ -51,9 +51,12 @@ import {
   getActiveMiniAppInstances,
   getActiveMiniAppSessionId,
   getInstanceRecord as getInstanceRecordSafe,
+  getRunningInstances,
+  getSessionInstances,
   setActiveMiniAppSession,
   stopAllMiniAppsInSession,
   useMiniApp,
+  type MiniAppInstance,
 } from '../miniapp/host.js'
 import { registerTradeTools } from '../trade/tools.js'
 import { registerSomeEventsTools } from '../events/someevents.js'
@@ -74,6 +77,7 @@ import {
   type Session,
   type SessionSummary,
   type UserMessage,
+  type UserNotice,
 } from './types.js'
 
 /** 所有生成请求统一携带的助手身份说明（Hive 管理员提示词与小程序 system 追加在其后） */
@@ -926,8 +930,8 @@ const prepareInlineFiles = async (
  * 当前会话运行中的小程序系统提示（P2-10：列出活跃会话全部实例，最多 4 个：
  * 名/标题/动作/状态摘要），让模型知道可以操作哪些小程序。
  */
-const miniAppSystemContext = (): string => {
-  const instances = getActiveMiniAppInstances()
+const miniAppSystemContext = (sessionId?: string): string => {
+  const instances = sessionId ? getSessionInstances(sessionId) : getActiveMiniAppInstances()
   if (instances.length === 0) {return ''}
   const lines = [
     '## HTML 小程序',
@@ -1001,6 +1005,16 @@ const registerHtmlTools = () => {
             instanceId: caller.instanceId,
           })
         }
+        // P1-1：AI 工具循环按会话路由——后台会话的 notice 回合命中该会话实例（有实例才可用）
+        const loopSessionId = ctx?.sessionId
+        if (loopSessionId) {
+          if (getSessionInstances(loopSessionId).length === 0) {
+            throw new Error('HTML_APP_UNAVAILABLE')
+          }
+          return await requestMiniAppTool(def.name, toolRuntimeArgs(def.name, args), {
+            sessionId: loopSessionId,
+          })
+        }
         if (!getOpenMiniApp()) {
           throw new Error('HTML_APP_UNAVAILABLE')
         }
@@ -1012,9 +1026,10 @@ const registerHtmlTools = () => {
 }
 
 const syncAppTools = () => {
-  // 活跃会话中的每个运行实例（最多 4 个）各自贡献 app_<token>_<action> 语义工具；
-  // 工具名由 appId 短哈希确定，执行时按 appId 解析到该实例（按实例路由，不串扰）。
-  const instances = getActiveMiniAppInstances()
+  // 所有会话中的运行实例各自贡献 app_<token>_<action> 语义工具（含后台会话：AI notice 回合
+  // 可能在非活跃会话中执行）；工具名由 appId 短哈希确定，执行时优先按 ctx.sessionId 解析到
+  // 该会话的实例，缺省回退活跃会话实例（按实例路由，不串扰）。
+  const instances = getRunningInstances()
   const desired = new Map<string, { name: string; description: string; appId: string }>()
   for (const instance of instances) {
     for (const def of createSemanticToolDefinitions(instance.appId, instance.actions)) {
@@ -1057,7 +1072,12 @@ const syncAppTools = () => {
             instanceId: caller.instanceId,
           })
         }
-        const target = getActiveMiniAppInstances().find((item) => item.appId === def.appId)
+        // AI 工具循环所在会话（ctx.sessionId）优先：后台会话的 notice 回合也能命中自己的实例；
+        // 未传 ctx.sessionId 时保持活跃会话解析（既有行为）。
+        const loopSessionId = ctx?.sessionId
+        const target: MiniAppInstance | undefined = loopSessionId
+          ? getSessionInstances(loopSessionId).find((item) => item.appId === def.appId)
+          : getActiveMiniAppInstances().find((item) => item.appId === def.appId)
         if (!target) {
           throw new Error('HTML_APP_UNAVAILABLE')
         }
@@ -1217,7 +1237,8 @@ export const initToolRegistry = () => {
   })
   useMiniApp.subscribe((state) => {
     const active = getActiveMiniAppInstances()
-    const signature = `${getActiveMiniAppSessionId() ?? ''}|${active
+    const all = getRunningInstances()
+    const signature = `${getActiveMiniAppSessionId() ?? ''}|${all
       .map((item) => `${item.instanceId}:${item.status}:${item.title}:${item.actions.map((a) => `${a.name}=${a.description ?? ''}`).join(',')}`)
       .join(';')}|${state.activeId ?? ''}|${state.status}`
     if (signature !== lastMiniAppSignature) {
@@ -1239,11 +1260,25 @@ let lastMiniAppSignature = ''
 // 模块加载即初始化统一工具注册表（App 启动即导入本模块，保证 iframe/UI 在首条消息前也能调用工具）
 initToolRegistry()
 
-/** 当前请求的工具集合：从 WebMCP 注册表读取（html_* + app_* 仅打开小程序时）+ 联网搜索（服务端） */
-const buildTools = (search: boolean): ToolDef[] => {
+/**
+ * 当前请求的工具集合：从 WebMCP 注册表读取（html_* + app_* 仅当该会话运行着实例时）+ 联网搜索。
+ * app_* 按会话运行实例的 appId 限定：后台会话的 AI notice 回合拿到该会话实例的语义工具，
+ * 无实例会话不暴露 html_* / app_*（不跨会话泄漏）。
+ */
+const buildTools = (search: boolean, sessionId?: string): ToolDef[] => {
   initToolRegistry()
   const app = getOpenMiniApp()
-  const tools: ToolDef[] = [...getChatToolDefs({ includeHtml: !!app })]
+  const sessionInstances = sessionId
+    ? getSessionInstances(sessionId)
+    : getActiveMiniAppInstances()
+  const includeMiniAppTools = sessionInstances.length > 0 || (sessionId === undefined && !!app)
+  const appIds = sessionInstances.length > 0 ? sessionInstances.map((item) => item.appId) : undefined
+  const tools: ToolDef[] = [
+    ...getChatToolDefs({
+      includeHtml: includeMiniAppTools,
+      ...(appIds ? { appIds } : {}),
+    }),
+  ]
   if (search) {
     tools.push({ type: 'web_search_20250305', name: 'web_search' })
   }
@@ -1366,13 +1401,13 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     const systemParts = [DEFAULT_SYSTEM_PROMPT]
     if (config.systemPrompt) {systemParts.push(config.systemPrompt)}
     if (request.system) {systemParts.push(request.system)}
-    const miniAppContext = miniAppSystemContext()
+    const miniAppContext = miniAppSystemContext(sessionId)
     if (miniAppContext) {
       systemParts.push(miniAppContext)
     }
     const system = systemParts.join('\n\n')
     const search = initial.search ?? false
-    const tools = buildTools(search)
+    const tools = buildTools(search, sessionId)
     const model = config.model
     const modelOption = getModelOption(config, model)
     // 用户思考开关开启且当前模型配置了合法 thinkingEffort 时，随请求带 output_config.effort；
@@ -1818,6 +1853,175 @@ export const runHostChat = async (
     return { ok: false, error: 'CHAT_FAILED', message: '回复为空', sessionId }
   }
   return { ok: true, text, sessionId }
+}
+
+export type RunMiniAppNoticeOptions = {
+  /** 承载会话（实例所属会话）；缺省活跃会话 */
+  sessionId?: string
+  /** 是否触发模型回合（false 仅写卡片消息并持久化） */
+  run?: boolean
+  /** 外部取消信号（实例停止时 abort → HOST_TIMEOUT，由 host 侧再映射为 HTML_APP_STALE） */
+  signal?: AbortSignal
+}
+
+export type RunMiniAppNoticeResult =
+  | { ok: true; sessionId: string; toolsCalled: number }
+  | { ok: false; error: string; message: string; sessionId?: string }
+
+/**
+ * 小程序结构化通知（FDE2E_HOST.notify）的宿主实现：
+ * - 归一 notice（app=实例 appId、appName=展示名），写入一条 role=user 消息：
+ *   content=`[FROM app:<appName>] <text>`（有 command 时追加 `\n[指令] <command>`）、`name='app:'+appName`、
+ *   `notice` 结构化字段；持久化到 IndexedDB。
+ * - run=true（默认）：复用 streamReply 的流式回复与工具循环（该会话实例的 app_* 语义工具、html_*），
+ *   结束统计 assistant 回复里 tool_use 块数量 toolsCalled；错误沿用 hostChat 映射。
+ * - run=false：仅写消息卡片并持久化，立即返回 toolsCalled=0。
+ * - 会话正在生成 → CHAT_BUSY（不写入、不打断当前生成）。
+ */
+export const runMiniAppNotice = async (
+  notice: UserNotice,
+  options: RunMiniAppNoticeOptions = {}
+): Promise<RunMiniAppNoticeResult> => {
+  if (get().importingHistory || !get().ready) {
+    return { ok: false, error: 'CHAT_FAILED', message: '对话尚未就绪' }
+  }
+  if (options.signal?.aborted) {
+    return { ok: false, error: 'HOST_TIMEOUT', message: '宿主请求超时' }
+  }
+  const appName = notice.appName || notice.app
+  const text = notice.text
+  const command = notice.command
+  const content = `[FROM app:${appName}] ${text}${command ? `\n[指令] ${command}` : ''}`
+  const explicitSessionId = typeof options.sessionId === 'string' && options.sessionId.trim()
+    ? options.sessionId.trim()
+    : null
+  let sessionId: string | null = explicitSessionId ?? get().activeId
+  if (explicitSessionId) {
+    if (deletingSessions.has(explicitSessionId) || !get().sessions.some((session) => session.id === explicitSessionId)) {
+      return { ok: false, error: 'SESSION_NOT_FOUND', message: '会话不存在', sessionId: explicitSessionId }
+    }
+    if (!getSession(explicitSessionId)) {
+      await ensureSessionLoaded(explicitSessionId)
+      if (!getSession(explicitSessionId)) {
+        return { ok: false, error: 'SESSION_NOT_FOUND', message: '会话加载失败', sessionId: explicitSessionId }
+      }
+    }
+  } else if (sessionId !== null) {
+    const known = !deletingSessions.has(sessionId) && get().sessions.some((session) => session.id === sessionId)
+    if (!known) {
+      sessionId = null
+    } else if (!getSession(sessionId)) {
+      await ensureSessionLoaded(sessionId)
+      if (!getSession(sessionId)) {
+        sessionId = null
+      }
+    }
+  }
+  const now = Date.now()
+  if (sessionId === null) {
+    const session: Session = {
+      id: createId(),
+      title: deriveTitle(notice.title || text),
+      createdAt: now,
+      updatedAt: now,
+      messages: [],
+      rootMessageId: null,
+    }
+    sessionId = session.id
+    touchSession(session.id)
+    set((state) => ({
+      sessions: [toSessionSummary(session), ...state.sessions],
+      sessionCache: { ...state.sessionCache, [session.id]: session },
+      activeId: session.id,
+    }))
+  }
+  if (getStreamController(sessionId)) {
+    return { ok: false, error: 'CHAT_BUSY', message: '当前会话正在生成回复，请稍后重试', sessionId }
+  }
+  const current = getSession(sessionId)
+  if (!current) {
+    return { ok: false, error: 'CHAT_FAILED', message: '会话不存在', sessionId }
+  }
+  const history = getVisibleMessages(current)
+  const question: UserMessage = {
+    id: createId(),
+    role: 'user',
+    content,
+    files: [],
+    createdAt: now,
+    name: `app:${appName}`,
+    notice: {
+      app: notice.app,
+      appName,
+      ...(notice.title ? { title: notice.title } : {}),
+      text,
+      ...(command ? { command } : {}),
+      kind: notice.kind ?? 'info',
+    },
+  }
+  const run = options.run !== false
+  if (!run) {
+    updateSession(sessionId, (session) => ({
+      ...appendBranch(session, history.at(-1)?.id ?? null, [question]),
+      title: session.title || deriveTitle(notice.title || text),
+      updatedAt: now,
+    }))
+    persist(sessionId)
+    if (get().sessions.some((session) => session.id === sessionId)) {
+      noteSessionMessage(sessionId)
+    }
+    return { ok: true, sessionId, toolsCalled: 0 }
+  }
+  const reply = createReply()
+  updateSession(sessionId, (session) => ({
+    ...appendBranch(session, history.at(-1)?.id ?? null, [question, reply]),
+    title: session.title || deriveTitle(notice.title || text),
+    updatedAt: now,
+  }))
+  persist(sessionId)
+  if (get().sessions.some((session) => session.id === sessionId)) {
+    noteSessionMessage(sessionId)
+  }
+  trimSessionCache()
+  const onExternalAbort = () => {
+    getStreamController(sessionId)?.abort()
+  }
+  options.signal?.addEventListener('abort', onExternalAbort, { once: true })
+  try {
+    await streamReply(sessionId, reply, { history, question })
+  } finally {
+    options.signal?.removeEventListener('abort', onExternalAbort)
+  }
+  const settledSession = getSession(sessionId)
+  const settledReply =
+    settledSession?.messages.find((message): message is AssistantMessage =>
+      message.role === 'assistant' && message.id === reply.id
+    ) ??
+    (settledSession
+      ? [...settledSession.messages]
+          .reverse()
+          .find(
+            (message): message is AssistantMessage =>
+              message.role === 'assistant' && message.parentId === question.id
+          )
+      : undefined)
+  const aborted = options.signal?.aborted === true
+  if (!settledReply) {
+    if (aborted) {
+      return { ok: false, error: 'HOST_TIMEOUT', message: '宿主请求超时', sessionId }
+    }
+    return { ok: false, error: 'CHAT_FAILED', message: '回复未生成', sessionId }
+  }
+  const toolsCalled = settledReply.blocks.filter((block) => block.type === 'tool_use').length
+  if (settledReply.status === 'error' || settledReply.status === 'stopped') {
+    const mapped = mapHostChatReplyError(settledReply, aborted)
+    return { ok: false, error: mapped.error, message: mapped.message, sessionId }
+  }
+  if (settledReply.stopReason === 'refusal') {
+    const mapped = mapHostChatReplyError(settledReply, false)
+    return { ok: false, error: mapped.error, message: mapped.message, sessionId }
+  }
+  return { ok: true, sessionId, toolsCalled }
 }
 
 export { useRuntimeConfig, displayToolName }
