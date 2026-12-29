@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   cancelIntent,
   decryptOrderInput,
@@ -284,6 +284,11 @@ export const OrdersTab = () => {
   const account = useTradeStore((state) => state.account)
   const orders = useTradeStore((state) => state.orders)
   const loading = useTradeStore((state) => state.loading)
+
+  // 打开订单 Tab 时拉取最新订单状态（买家可能在别处已收到卖家发货 -> delivered）
+  useEffect(() => {
+    void refreshOrders()
+  }, [])
 
   const meId = account?.id ?? null
   const sorted = [...orders].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))

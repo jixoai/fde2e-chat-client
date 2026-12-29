@@ -398,11 +398,16 @@ input:focus, textarea:focus { border-color: var(--brand); }
       card.appendChild(el("span", "meta", describeSchema(product.inputSchema)));
 
       var actions = el("div", "rowEnd");
-      var buyBtn = el("button", "primary", isMine ? "我的商品" : offline ? "商家不在线" : "购买");
-      buyBtn.type = "button";
-      buyBtn.setAttribute("data-testid", "tm-buy-" + product.id);
-      buyBtn.disabled = offline || !!isMine;
-      actions.appendChild(buyBtn);
+      var buyBtn = null;
+      if (!isMine) {
+        buyBtn = el("button", "primary", offline ? "商家不在线" : "购买");
+        buyBtn.type = "button";
+        buyBtn.setAttribute("data-testid", "tm-buy-" + product.id);
+        buyBtn.disabled = offline;
+        actions.appendChild(buyBtn);
+      } else {
+        actions.appendChild(el("span", "meta", "卖家不可购买自己的商品"));
+      }
       card.appendChild(actions);
 
       var formBox = el("div", "formBox");
@@ -444,11 +449,12 @@ input:focus, textarea:focus { border-color: var(--brand); }
       submitRow.appendChild(cancelBtn);
       submitRow.appendChild(submitBtn);
       formBox.appendChild(submitRow);
-      card.appendChild(formBox);
-
-      buyBtn.addEventListener("click", function () {
-        formBox.hidden = !formBox.hidden;
-      });
+      if (!isMine) {
+        card.appendChild(formBox);
+        buyBtn.addEventListener("click", function () {
+          formBox.hidden = !formBox.hidden;
+        });
+      }
       cancelBtn.addEventListener("click", function () {
         formBox.hidden = true;
         formError.hidden = true;

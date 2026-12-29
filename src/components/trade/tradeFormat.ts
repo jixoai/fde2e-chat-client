@@ -161,9 +161,9 @@ export const describeOrderData = (data: unknown): string => {
         ? JSON.stringify(data.result)
         : String(data.result)
     if (pair) {
-      return `结果：${resultText}（a=${pair.a}，b=${pair.b}，a+b=${pair.sum}）`
+      return `${resultText}（a=${pair.a}，b=${pair.b}，a+b=${pair.sum}）`
     }
-    return `结果：${resultText}`
+    return resultText
   }
   const pair = readNumericPair(data)
   if (pair) {

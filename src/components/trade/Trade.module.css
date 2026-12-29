@@ -31,8 +31,11 @@
   flex-direction: column;
   box-sizing: border-box;
   width: min(860px, calc(100vw - 32px));
+  /* 明确高度（非仅 max-height）以便内部 flex 滚动区正确收缩，避免底部按钮被面板裁切 */
+  height: min(88vh, 860px);
   max-height: min(88vh, 860px);
   min-height: min(560px, calc(100vh - 32px));
+  overflow: hidden;
   border-radius: 24px;
   color: var(--dsw-alias-label-primary);
   background-color: var(--dsw-alias-bg-layer-2);
@@ -773,7 +776,14 @@
   }
 
   .tabs {
+    flex-wrap: wrap;
+    row-gap: 2px;
     padding: 0 12px;
+  }
+
+  .tab {
+    padding: 7px 9px 9px;
+    font-size: 13px;
   }
 
   .tabBody {

@@ -1167,6 +1167,12 @@ export const readOrderDelivery = async (
     if (!result.ok) {
       return result
     }
+    // 重新拉取订单列表：卖家交付后买家侧订单应从 paid 更新为 delivered
+    try {
+      await refreshOrders()
+    } catch {
+      // 状态刷新失败不阻塞交付内容展示
+    }
     return { ok: true, data: result.data, orderId }
   } catch (error) {
     if (error instanceof TradeApiError && error.status === 409) {

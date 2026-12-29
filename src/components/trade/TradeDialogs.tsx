@@ -251,7 +251,7 @@ const ConfirmLayer = () => {
             </div>
 
             <div className={styles.confirmRows}>
-              {intent.memo ? (
+              {intent.memo && !/^order:[0-9a-f-]{36}$/i.test(intent.memo) ? (
                 <div className={styles.confirmRow}>
                   <span className={styles.confirmRowLabel}>备注</span>
                   <span className={styles.confirmRowValue}>{intent.memo}</span>
