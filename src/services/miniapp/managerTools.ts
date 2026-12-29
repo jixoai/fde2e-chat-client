@@ -238,7 +238,7 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
     name: 'miniapp_run',
     source: 'custom',
     description:
-      '在指定会话（默认当前活跃会话）中运行小程序（同会话同 appId 幂等；每会话最多 4 个）。参数 id、可选 sessionId。返回 {ok:true,sessionId,instanceId} 或 {error:"NO_ACTIVE_SESSION"|"MINIAPP_NOT_FOUND"|"MINIAPP_LIMIT_REACHED",message}。',
+      '在指定会话（默认当前活跃会话；没有活跃会话时自动新建一个会话承载）中运行小程序（同会话同 appId 幂等；每会话最多 4 个）。参数 id、可选 sessionId。返回 {ok:true,sessionId,instanceId} 或 {error:"MINIAPP_NOT_FOUND"|"MINIAPP_LIMIT_REACHED",message}。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -251,17 +251,7 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
     annotations: { readOnlyHint: false },
     execute: async (args) => {
       const id = requireId(args)
-      let sessionId = str(args.sessionId)
-      if (!sessionId) {
-        const active = await activeSessionId()
-        if (!active) {
-          return {
-            error: 'NO_ACTIVE_SESSION',
-            message: '当前没有活跃会话：请先选择或创建一个会话，或传入 sessionId',
-          }
-        }
-        sessionId = active
-      }
+      const sessionId = str(args.sessionId)
       const result = await runMiniAppInSession(id, sessionId)
       if (!result.ok) {
         return { error: result.code, message: result.message }

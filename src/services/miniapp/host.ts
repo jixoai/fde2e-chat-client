@@ -316,18 +316,40 @@ export type RunMiniAppResult =
   | { ok: true; instanceId: string; sessionId: string }
   | { ok: false; code: string; message: string }
 
+/** 解析目标会话：显式 sessionId → 活跃会话 → 新建会话承载（Owner 原则：无会话自动建） */
+const resolveRunSessionId = async (
+  sessionId: string | null | undefined,
+  titleHint: string
+): Promise<string | null> => {
+  const explicit = typeof sessionId === 'string' ? sessionId.trim() : ''
+  if (explicit) {
+    return explicit
+  }
+  if (activeSessionId) {
+    return activeSessionId
+  }
+  try {
+    const chatStore = await import('../chat/store.js')
+    const resolved = await chatStore.ensureActiveSession(titleHint)
+    if (resolved) {
+      activeSessionId = resolved
+    }
+    return resolved
+  } catch {
+    return null
+  }
+}
+
 /**
- * 在指定会话中运行小程序：读记录 → 每会话上限 4（硬上限）→ 同会话同 appId 幂等 →
+ * 在指定会话中运行小程序：读记录 → 解析会话（缺省为活跃会话；无活跃会话时自动新建会话承载，
+ * 标题取小程序名）→ 每会话上限 4（硬上限）→ 同会话同 appId 幂等 →
  * 创建实例（loading）并自动把会话加入后台运行。
  */
 export const runMiniAppInSession = async (
   appId: string,
-  sessionId: string,
+  sessionId?: string | null,
   options: { record?: MiniAppRecord } = {}
 ): Promise<RunMiniAppResult> => {
-  if (!sessionId) {
-    return { ok: false, code: 'SESSION_REQUIRED', message: '缺少会话 id' }
-  }
   const record = options.record ?? (await getMiniApp(appId).catch(() => undefined))
   if (!record) {
     debugLog({
@@ -339,14 +361,19 @@ export const runMiniAppInSession = async (
     })
     return { ok: false, code: 'MINIAPP_NOT_FOUND', message: '小程序不存在或已被删除' }
   }
-  const list = getSessionInstances(sessionId)
+  const resolvedSessionId = await resolveRunSessionId(sessionId, record.name)
+  if (!resolvedSessionId) {
+    return { ok: false, code: 'SESSION_UNAVAILABLE', message: '无法创建会话' }
+  }
+  const targetSessionId: string = resolvedSessionId
+  const list = getSessionInstances(targetSessionId)
   const existing = list.find((item) => item.appId === appId)
   if (existing) {
     lastFocusedInstanceId = existing.instanceId
-    if (activeSessionId === null || activeSessionId === sessionId) {
+    if (activeSessionId === null || activeSessionId === targetSessionId) {
       syncLegacyFromInstance(existing)
     }
-    return { ok: true, instanceId: existing.instanceId, sessionId }
+    return { ok: true, instanceId: existing.instanceId, sessionId: targetSessionId }
   }
   if (list.length >= MAX_MINIAPP_PER_SESSION) {
     return {
@@ -355,11 +382,11 @@ export const runMiniAppInSession = async (
       message: `每个会话最多同时运行 ${MAX_MINIAPP_PER_SESSION} 个小程序`,
     }
   }
-  const instanceId = instanceIdFor(sessionId, appId)
+  const instanceId = instanceIdFor(targetSessionId, appId)
   const instance: MiniAppInstance = {
     instanceId,
     appId,
-    sessionId,
+    sessionId: targetSessionId,
     status: 'loading',
     title: record.title ?? '',
     actions: record.actions ?? [],
@@ -368,22 +395,22 @@ export const runMiniAppInSession = async (
   }
   instanceInternals.set(instanceId, { record, frame: null })
   writeInstances((state) => {
-    const current = Object.prototype.hasOwnProperty.call(state, sessionId) ? state[sessionId] : []
-    return { ...state, [sessionId]: [...current, instance] }
+    const current = Object.prototype.hasOwnProperty.call(state, targetSessionId) ? state[targetSessionId] : []
+    return { ...state, [targetSessionId]: [...current, instance] }
   })
   lastFocusedInstanceId = instanceId
-  if (activeSessionId === null || activeSessionId === sessionId) {
+  if (activeSessionId === null || activeSessionId === targetSessionId) {
     syncLegacyFromInstance(instance)
   }
-  noteSessionMiniApp(sessionId)
+  noteSessionMiniApp(targetSessionId)
   debugLog({
     category: 'lifecycle',
     direction: 'info',
     name: 'run',
-    summary: `运行小程序「${record.name}」(${record.id}) in session ${sessionId}`,
-    payload: { id: record.id, name: record.name, sessionId, instanceId },
+    summary: `运行小程序「${record.name}」(${record.id}) in session ${targetSessionId}`,
+    payload: { id: record.id, name: record.name, sessionId: targetSessionId, instanceId },
   })
-  return { ok: true, instanceId, sessionId }
+  return { ok: true, instanceId, sessionId: targetSessionId }
 }
 
 /**
@@ -477,22 +504,9 @@ export const stopAllMiniApps = (): number => {
   return stopped
 }
 
-/** 旧 UI 入口：打开小程序（在当前活跃会话中运行）；保留 options.keepPanel 语义 */
+/** 旧 UI 入口：打开小程序（在当前活跃会话中运行；无活跃会话时自动新建会话承载） */
 export const openMiniApp = async (id: string, options?: { keepPanel?: boolean }): Promise<void> => {
-  let sessionId: string | null = activeSessionId
-  if (!sessionId) {
-    try {
-      const chatStore = await import('../chat/store.js')
-      sessionId = chatStore.useChatStore.getState().activeId
-    } catch {
-      sessionId = null
-    }
-  }
-  if (!sessionId) {
-    useMiniApp.setState({ notice: { text: '请先打开或创建一个会话', error: true } })
-    return
-  }
-  const result = await runMiniAppInSession(id, sessionId)
+  const result = await runMiniAppInSession(id, activeSessionId ?? '')
   if (!result.ok) {
     useMiniApp.setState({ notice: { text: result.message, error: true } })
     debugLog({

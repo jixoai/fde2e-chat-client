@@ -415,14 +415,35 @@ background.closeBackgroundSession(S1)
   assert.equal(stopAll.stopped, 4)
   assert.equal(host.getSessionRunningCount(S1), 0)
 
-  // miniapp_run 无活跃会话 → NO_ACTIVE_SESSION（当前 activeId 是 S2，非空；临时 newChat 清空）
+  // miniapp_run 无活跃会话 → 自动新建会话承载并设为 activeId（Owner：体验统一）
   chatStore.newChat()
   assert.equal(chat.getState().activeId, null)
-  const noActive = JSON.parse((await registry.executeTool('miniapp_run', { id: createdA })).text)
-  assert.equal(noActive.error, 'NO_ACTIVE_SESSION')
+  const sessionsBeforeAuto = chat.getState().sessions.length
+  const autoRun = JSON.parse((await registry.executeTool('miniapp_run', { id: createdA })).text)
+  assert.equal(autoRun.ok, true, JSON.stringify(autoRun))
+  assert.ok(autoRun.sessionId, 'auto-created sessionId returned')
+  assert.equal(chat.getState().activeId, autoRun.sessionId, 'auto-created session becomes activeId')
+  assert.equal(chat.getState().sessions.length, sessionsBeforeAuto + 1, 'new session created')
+  const autoTitle = chat.getState().sessions.find((item) => item.id === autoRun.sessionId)?.title
+  assert.equal(autoTitle, 'probe-app-renamed', 'auto session title from app name')
+  assert.ok(chat.getState().sessionCache[autoRun.sessionId], 'auto session cached (messages/rootMessageId)')
+  assert.equal(host.getSessionRunningCount(autoRun.sessionId), 1, 'instance runs in auto-created session')
+  assert.ok(background.isBackgroundSession(autoRun.sessionId), 'auto session enters background')
+  // 直接调用 runMiniAppInSession(appId, null) 也自动建会话
+  chatStore.newChat()
+  assert.equal(chat.getState().activeId, null)
+  const directNull = await host.runMiniAppInSession(createdA, null, { record: { id: createdA, name: 'direct-null', html: '', injectedHtml: '', originalHash: 'h', injectedHash: 'h', runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 } })
+  assert.equal(directNull.ok, true, JSON.stringify(directNull))
+  assert.equal(chat.getState().activeId, directNull.sessionId, 'runMiniAppInSession(null) creates + activates session')
+  assert.equal(host.getSessionRunningCount(directNull.sessionId), 1)
+  host.stopMiniAppInSession(createdA, directNull.sessionId)
   // 恢复 S2 为活跃（selectSession 仅选择 activeId 不切换数据）
   chatStore.selectSession(S2)
   assert.equal(chat.getState().activeId, S2)
+  // 清理自动会话的实例，避免干扰后续计数
+  host.stopAllMiniAppsInSession(autoRun.sessionId)
+  background.dropBackgroundSession(autoRun.sessionId)
+  background.dropBackgroundSession(directNull.sessionId)
 
   // 删除：先运行后删除，实例被停且记录移除
   const runBeforeDel = JSON.parse((await registry.executeTool('miniapp_run', { id: createdB, sessionId: S2 })).text)
@@ -436,6 +457,41 @@ background.closeBackgroundSession(S1)
   const delAgain = JSON.parse((await registry.executeTool('miniapp_delete', { id: createdB })).text)
   assert.equal(delAgain.error, 'MINIAPP_NOT_FOUND')
   console.log('OK 4: run/上限 4/幂等/list_running/stop/delete 与后台自动加入')
+}
+
+// ---------------------------------------------------------------------------
+// 4b. 删除会话清理：removeSession 停止该会话实例并从后台运行 ids 移除（dropBackgroundSession）
+// ---------------------------------------------------------------------------
+{
+  // dropBackgroundSession 语义：从 ids 与 dismissed 都移除，不触发其它副作用
+  background.resetBackgroundSessions()
+  background.pinBackgroundSession(S1)
+  background.closeBackgroundSession(S1)
+  assert.equal(background.useBackgroundSessions.getState().dismissed.has(S1), true)
+  assert.equal(background.isBackgroundSession(S1), false)
+  background.dropBackgroundSession(S1)
+  assert.equal(background.useBackgroundSessions.getState().dismissed.has(S1), false, 'drop clears dismissed')
+  assert.equal(background.isBackgroundSession(S1), false)
+  assert.ok(typeof background.dropBackgroundSession === 'function')
+  // 创建临时会话 V，在 V 中运行小程序并 pin，再 removeSession(V)：
+  chatStore.newChat()
+  const vRes = await chatStore.runHostChat('待删除会话 V')
+  assert.equal(vRes.ok, true)
+  const V = vRes.sessionId
+  const runV = JSON.parse((await registry.executeTool('miniapp_run', { id: createdA, sessionId: V })).text)
+  assert.equal(runV.ok, true, JSON.stringify(runV))
+  assert.equal(host.getSessionRunningCount(V), 1)
+  assert.ok(background.isBackgroundSession(V))
+  const removed = await chatStore.removeSession(V)
+  assert.equal(removed, true, 'removeSession succeeds')
+  assert.equal(host.getSessionRunningCount(V), 0, 'removed session stops its miniapp instances')
+  assert.ok(!host.getRunningInstances().some((item) => item.sessionId === V), 'no ghost instances listed')
+  assert.ok(!background.listBackgroundSessions().includes(V), 'background ids cleaned')
+  assert.equal(background.useBackgroundSessions.getState().dismissed.has(V), false, 'dismissed cleaned')
+  assert.ok(!chat.getState().sessions.some((item) => item.id === V), 'session removed from list')
+  const runningAfterRemove = JSON.parse((await registry.executeTool('miniapp_list_running', {})).text)
+  assert.ok(!runningAfterRemove.items.some((item) => item.sessionId === V), 'miniapp_list_running has no removed session')
+  console.log('OK 4b: removeSession 停实例 + dropBackgroundSession 清理')
 }
 
 // ---------------------------------------------------------------------------

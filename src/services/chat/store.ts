@@ -50,13 +50,14 @@ import {
   getActiveMiniAppInstances,
   getActiveMiniAppSessionId,
   setActiveMiniAppSession,
+  stopAllMiniAppsInSession,
   useMiniApp,
 } from '../miniapp/host.js'
 import { registerTradeTools } from '../trade/tools.js'
 import { registerSomeEventsTools } from '../events/someevents.js'
 import { registerMiniAppManagerTools } from '../miniapp/managerTools.js'
 import { registerSessionTools } from './sessionTools.js'
-import { noteSessionActivity } from './backgroundSessions.js'
+import { dropBackgroundSession, noteSessionActivity } from './backgroundSessions.js'
 import {
   toSessionSummary,
   type AssistantMessage,
@@ -468,6 +469,42 @@ export const newChat = () => {
   }
 }
 
+/**
+ * 确保存在可用的活跃会话：activeId 有效则复用；否则新建一个会话（标题取 titleHint）
+ * 并设为 activeId（同 sendMessage(null)/runHostChat 的建法）。
+ * 供小程序运行等「无会话时自动建会话承载」的入口使用（Owner：体验统一）。
+ */
+export const ensureActiveSession = async (titleHint?: string): Promise<string | null> => {
+  if (!get().ready) {
+    await initChat()
+  }
+  if (get().importingHistory) {
+    return null
+  }
+  const currentId = get().activeId
+  if (currentId && get().sessions.some((session) => session.id === currentId)) {
+    return currentId
+  }
+  const now = Date.now()
+  const title = titleHint?.trim() ? deriveTitle(titleHint.trim()) || titleHint.trim().slice(0, 32) : ''
+  const session: Session = {
+    id: createId(),
+    title,
+    createdAt: now,
+    updatedAt: now,
+    messages: [],
+    rootMessageId: null,
+  }
+  touchSession(session.id)
+  set((state) => ({
+    sessions: [toSessionSummary(session), ...state.sessions],
+    sessionCache: { ...state.sessionCache, [session.id]: session },
+    activeId: session.id,
+  }))
+  persist(session.id)
+  return session.id
+}
+
 export const selectSession = (id: string) => {
   if (!get().importingHistory && get().sessions.some((session) => session.id === id)) {
     touchSession(id)
@@ -517,6 +554,9 @@ const removeSessionData = async (id: string): Promise<boolean> => {
     if (epoch !== historyEpoch) {
       return true
     }
+    // 删除会话同时停止该会话运行的小程序实例并清理后台运行标记（避免残留 ghost 实例/ids）
+    stopAllMiniAppsInSession(id)
+    dropBackgroundSession(id)
     sessionLoads.delete(id)
     sessionAccess.delete(id)
     unsavedSessions.delete(id)

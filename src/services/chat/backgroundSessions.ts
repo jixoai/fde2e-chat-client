@@ -60,6 +60,24 @@ export const closeBackgroundSession = (id: string): void => {
   })
 }
 
+/**
+ * 会话被删除时清理：从 ids 移除并清除 dismissed（不触发其它副作用）。
+ * 与 close（标记 dismissed）和 unpin（保留 dismissed）语义不同。
+ */
+export const dropBackgroundSession = (id: string): void => {
+  if (!id) {
+    return
+  }
+  useBackgroundSessions.setState((state) => {
+    if (!state.ids.includes(id) && !state.dismissed.has(id)) {
+      return state
+    }
+    const dismissed = new Set(state.dismissed)
+    dismissed.delete(id)
+    return { ids: withoutId(state.ids, id), dismissed }
+  })
+}
+
 export const isBackgroundSession = (id: string): boolean =>
   useBackgroundSessions.getState().ids.includes(id)
 
