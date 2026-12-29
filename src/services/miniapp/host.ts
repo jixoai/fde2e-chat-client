@@ -10,6 +10,7 @@
  */
 import { create } from 'zustand'
 import { completeMessage, ApiError } from '../api/client.js'
+import { withToolOrigin } from '../webmcp/context.js'
 import { getGatewayConfig } from '../config.js'
 import {
   BridgeError,
@@ -622,7 +623,7 @@ const handleWebMcpMessage = async (message: ReturnType<typeof parseWebMcpMessage
       payload: { name, args },
     })
     try {
-      const outcome = await registry.executeTool(name, args)
+      const outcome = await withToolOrigin('miniapp', () => registry.executeTool(name, args))
       if (outcome.ok) {
         let result: unknown = outcome.value
         if (result === undefined) {

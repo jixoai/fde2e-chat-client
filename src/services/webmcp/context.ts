@@ -1,0 +1,32 @@
+/**
+ * 工具执行来源上下文：区分 AI 工具循环（'tool'）与小程序 iframe（'miniapp'）。
+ *
+ * - `registry.executeTool` 默认来源为 'tool'；
+ * - 小程序宿主调用 `registry.executeTool` 时用 `withToolOrigin('miniapp', …)` 包裹；
+ * - 发起类交易工具按 `getToolOrigin()` 把来源写进确认图层状态（便于 UI 区分展示）。
+ * 使用栈式作用域，异步嵌套/并发时按最后一次 push 还原。
+ */
+export type ToolOrigin = 'tool' | 'miniapp'
+
+const originStack: ToolOrigin[] = []
+
+export const getToolOrigin = (): ToolOrigin =>
+  originStack.length > 0 ? (originStack[originStack.length - 1] as ToolOrigin) : 'tool'
+
+export const withToolOrigin = async <T>(
+  origin: ToolOrigin,
+  fn: () => Promise<T> | T
+): Promise<T> => {
+  originStack.push(origin)
+  try {
+    return await fn()
+  } finally {
+    // 优先移除本次压栈的同类项（从末尾找），避免并发交错时残留过期来源
+    for (let i = originStack.length - 1; i >= 0; i -= 1) {
+      if (originStack[i] === origin) {
+        originStack.splice(i, 1)
+        break
+      }
+    }
+  }
+}

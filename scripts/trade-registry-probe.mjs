@@ -30,6 +30,9 @@ export * as tradeStore from '../src/services/trade/store.js'
 export * as someevents from '../src/services/events/someevents.js'
 export * as bridge from '../src/services/miniapp/bridge.js'
 export * as miniappTools from '../src/services/miniapp/tools.js'
+export * as api from '../src/services/trade/api.js'
+export * as context from '../src/services/webmcp/context.js'
+export * as hive from '../src/services/hive.js'
 `
 )
 
@@ -240,6 +243,230 @@ assert.equal(bridge.parseWebMcpMessage({ type: 'fde2e:miniapp:webmcp', requestId
 const resMsg = bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result: { a: 1 } })
 assert.deepEqual(resMsg, { requestId: 'r1', ok: true, result: { a: 1 } })
 assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result: { big: 'x'.repeat(70000) } }), null)
+
+// 10. B-P1#1：401 E_TRADE_SIGNATURE_INVALID 不清 Hive 会话，保留错误码
+{
+  const storageKey = 'chat-demo:hive-token'
+  const savedToken = globalThis.localStorage.getItem(storageKey)
+  assert.ok(savedToken, 'probe token exists')
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify({ code: 'E_TRADE_SIGNATURE_INVALID', message: '签名校验失败' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  const err = await mod.api.confirmTradeIntent('intent-1', 'bad-sig').catch((e) => e)
+  assert.equal(err.code, 'E_TRADE_SIGNATURE_INVALID')
+  assert.notEqual(err.name, 'HiveAuthError')
+  assert.equal(globalThis.localStorage.getItem(storageKey), savedToken, 'signature 401 must not clear session')
+  // 真 E_UNAUTHENTICATED 仍然清会话
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify({ code: 'E_UNAUTHENTICATED', message: '请重新登录' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  const authErr = await mod.api.fetchTradeMe().catch((e) => e)
+  assert.equal(authErr.code, 'E_UNAUTHENTICATED')
+  assert.equal(authErr.message, '登录状态已失效，请重新登录')
+  assert.equal(globalThis.localStorage.getItem(storageKey), null, 'unauthenticated 401 clears session')
+  // 恢复 token 供后续检查（同时恢复 hive 内存会话状态）
+  globalThis.localStorage.setItem(storageKey, savedToken)
+  mod.hive.useHiveSession.setState({
+    token: savedToken,
+    account: { id: 'acct-a', username: 'alice', displayName: 'Alice' },
+  })
+}
+
+// 11. B-P2-3：同 seq 同 from 不同 subid 只处理一次
+{
+  const { someevents } = mod
+  let frames = 0
+  const unsubscribe = someevents.subscribeEvents(() => {
+    frames += 1
+  })
+  const before = someevents.useSomeEvents.getState()
+  void before
+  await someevents.__handleLiveFrameForTest({
+    seq: 9001,
+    topic: 'account:acct-a',
+    subid: 'sub-1',
+    from: 'miniapp:probe',
+    data: { type: 'order.paid' },
+  })
+  await someevents.__handleLiveFrameForTest({
+    seq: 9001,
+    topic: 'account:acct-a',
+    subid: 'sub-2',
+    from: 'miniapp:probe',
+    data: { type: 'order.paid' },
+  })
+  unsubscribe()
+  assert.equal(frames, 1, 'same seq+from deduped across subids')
+  // 同 seq 但不同 from 仍分别处理
+  let frames2 = 0
+  const unsub2 = someevents.subscribeEvents(() => {
+    frames2 += 1
+  })
+  await someevents.__handleLiveFrameForTest({
+    seq: 9001,
+    topic: 'account:acct-a',
+    subid: 'sub-3',
+    from: 'miniapp:other',
+    data: { type: 'order.paid' },
+  })
+  unsub2()
+  assert.equal(frames2, 1, 'different from not deduped')
+}
+
+// 12. B-P2-5：工具执行来源上下文（默认 tool，host 包裹为 miniapp）
+{
+  const { context, tradeStore: ts } = mod
+  assert.equal(context.getToolOrigin(), 'tool')
+  let inner = null
+  await context.withToolOrigin('miniapp', async () => {
+    inner = context.getToolOrigin()
+  })
+  assert.equal(inner, 'miniapp')
+  assert.equal(context.getToolOrigin(), 'tool')
+  // initiate_transfer 在 miniapp 来源下写入 confirmDialog.source='miniapp'
+  const keepFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/api/chat/trade/transfers')) {
+      return new Response(
+        JSON.stringify({
+          intent: {
+            id: 'intent-mini',
+            kind: 'transfer',
+            status: 'pending',
+            fromAccountId: 'acct-a',
+            fromUsername: 'alice',
+            fromDisplayName: 'Alice',
+            toAccountId: 'acct-b',
+            toUsername: 'bob',
+            toDisplayName: 'Bob',
+            amountCents: 5,
+            memo: '',
+            confirmNonce: 'nonce',
+            canonicalString: 'fde2e-trade-confirm-v1\nintent-mini\ntransfer\nacct-a\nacct-b\n5\nnonce',
+            createdAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 600000).toISOString(),
+          },
+          counterparty: { accountId: 'acct-b', username: 'bob', displayName: 'Bob', publicKeyEnc: 'x', publicKeySign: 'y', keyFingerprint: 'z' },
+        }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } }
+      )
+    }
+    throw new Error('unexpected fetch ' + String(url))
+  }
+  const miniOutcome = await context.withToolOrigin('miniapp', () =>
+    registry.executeTool('trade_initiate_transfer', { toAccountId: 'acct-b', amountCents: 5 })
+  )
+  if (!miniOutcome.ok || !JSON.parse(miniOutcome.text).needsConfirmation) {
+    throw new Error('miniapp initiate failed: ' + JSON.stringify(miniOutcome))
+  }
+  assert.equal(ts.useTradeStore.getState().confirmDialog?.source, 'miniapp')
+  globalThis.fetch = keepFetch
+}
+
+// 13. B-P2-6：getUser 仅精确匹配；trade_list_products 始终先刷新
+{
+  const { tradeStore: ts } = mod
+  const keepFetch = globalThis.fetch
+  const requested = []
+  globalThis.fetch = async (url) => {
+    const u = String(url)
+    requested.push(u)
+    if (u.includes('/api/chat/trade/lookup')) {
+      return new Response(
+        JSON.stringify({ items: [{ accountId: 'acct-b1', username: 'bobby', displayName: 'Bobby', tradeReady: true }], total: 1 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    }
+    if (u.includes('/api/chat/trade/products')) {
+      return new Response(
+        JSON.stringify({ items: [{ id: 'p1', sellerAccountId: 's1', sellerUsername: 's', sellerDisplayName: 'S', name: '新商品', description: '', priceCents: 10, inputSchema: null, publicKeyEnc: 'x', sellerOnline: false, status: 'active', createdAt: new Date().toISOString() }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    }
+    throw new Error('unexpected fetch ' + u)
+  }
+  assert.equal(await ts.getUser('bob'), null, 'prefix query must not fallback to first item')
+  assert.equal((await ts.getUser('bobby'))?.accountId, 'acct-b1')
+  const listOut = await registry.executeTool('trade_list_products', {})
+  assert.equal(listOut.ok, true)
+  assert.ok(requested.some((u) => u.includes('/api/chat/trade/products')), 'list_products always refreshes remote')
+  assert.ok(JSON.parse(listOut.text).items.some((item) => item.id === 'p1'))
+  globalThis.fetch = keepFetch
+}
+
+// 14. B-P1#3：收到 order.paid 事件后自动刷新 orders（防抖）
+{
+  const { tradeStore: ts, someevents } = mod
+  const keepFetch = globalThis.fetch
+  let ordersFetches = 0
+  const me = {
+    account: { id: 'acct-a', username: 'alice', displayName: 'Alice' },
+    points: { balanceCents: 100, groupKey: 'normal', groupName: '普通组', concurrency: 4 },
+    trade: { keyRegistered: false, keyFingerprint: null, publicKeyEnc: null, publicKeySign: null },
+  }
+  const order = {
+    id: 'ord-1', productId: 'p1', productName: '测试商品',
+    sellerAccountId: 's1', sellerUsername: 's', sellerDisplayName: 'S',
+    buyerAccountId: 'acct-a', buyerUsername: 'alice', buyerDisplayName: 'Alice',
+    priceCents: 10, status: 'paid', refIntentId: 'intent-1', buyerPublicKeyEnc: 'x',
+    createdAt: new Date().toISOString(),
+  }
+  globalThis.fetch = async (url) => {
+    const u = String(url)
+    if (u.includes('/api/chat/trade/orders')) {
+      ordersFetches += 1
+      return new Response(JSON.stringify({ items: [order] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (u.endsWith('/api/chat/trade/me')) {
+      return new Response(JSON.stringify(me), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (u.includes('/api/chat/trade/intents')) {
+      return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (u.includes('/api/chat/trade/ledger')) {
+      return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (u.includes('/api/chat/trade/products')) {
+      return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (u.includes('/api/chat/events/subscriptions')) {
+      return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    throw new Error('unexpected fetch ' + u)
+  }
+  await ts.refreshMe()
+  // 等事件订阅（动态 import）挂上
+  await new Promise((r) => setTimeout(r, 50))
+  await someevents.__handleLiveFrameForTest({
+    seq: 9100,
+    topic: 'product:p1:orders',
+    subid: 'sub-x',
+    from: 'miniapp:probe2',
+    data: { type: 'order.paid', orderId: 'ord-1' },
+  })
+  await new Promise((r) => setTimeout(r, 450))
+  assert.ok(ordersFetches >= 1, 'SSE order.paid triggered orders refresh')
+  assert.ok(ts.useTradeStore.getState().orders.some((o) => o.id === 'ord-1'), 'orders state updated from SSE')
+
+  // 未登录（无 token）时事件不触发请求也不抛错
+  globalThis.localStorage.removeItem('chat-demo:hive-token')
+  mod.tradeStore.resetTradeStore()
+  const before = ordersFetches
+  await someevents.__handleLiveFrameForTest({
+    seq: 9101,
+    topic: 'product:p1:orders',
+    subid: 'sub-y',
+    from: 'miniapp:probe3',
+    data: { type: 'order.paid', orderId: 'ord-1' },
+  })
+  await new Promise((r) => setTimeout(r, 300))
+  assert.equal(ordersFetches, before, 'no refresh when unauthenticated')
+  globalThis.fetch = keepFetch
+}
 
 globalThis.fetch = originalFetch
 console.log('PROBE PASS: registry/tools/events/bridge checks ok; tool count =', names.length)

@@ -357,7 +357,9 @@ const handleFrameData = async (payload: unknown): Promise<void> => {
   if (!Number.isFinite(seq) || seq <= 0 || !topic) {
     return
   }
-  const dedupeKey = `${seq}|${from}|${subid}`
+  // 同 seq 同 from 只处理一次（同一 from 同主题多个 subid 会各收一帧，避免重复注入/重复投递）；
+  // 无 from（如发布事件/账户主题广播）时退回 subid 维度。
+  const dedupeKey = from ? `${seq}|${from}` : `${seq}|${subid}`
   if (!rememberSeen(dedupeKey)) {
     return
   }

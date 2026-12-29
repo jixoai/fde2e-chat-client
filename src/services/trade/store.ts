@@ -467,6 +467,114 @@ export const refreshTrade = async (): Promise<{ ok: boolean; error?: string }> =
   }
 }
 
+// ---------------------------------------------------------------------------
+// SSE 事件驱动刷新：收到订单/账户/商品相关事件后自动刷新订单与交易数据
+// ---------------------------------------------------------------------------
+
+const EVENT_REFRESH_DEBOUNCE_MS = 200
+const EVENT_REFRESH_TOPIC_PREFIXES = ['order:', 'account:', 'product:']
+const EVENT_REFRESH_DATA_TYPES = new Set([
+  'trade.transfer.completed',
+  'trade.payment.completed',
+  'order.paid',
+  'order.delivered',
+])
+
+let eventRefreshTimer: ReturnType<typeof setTimeout> | null = null
+let eventRefreshInFlight = false
+let eventRefreshPending = false
+let eventRefreshSubscribed = false
+let eventRefreshUnsubscribe: (() => void) | null = null
+
+const eventNeedsRefresh = (event: { topic?: unknown; data?: unknown }): boolean => {
+  const topic = typeof event.topic === 'string' ? event.topic : ''
+  if (EVENT_REFRESH_TOPIC_PREFIXES.some((prefix) => topic.startsWith(prefix))) {
+    return true
+  }
+  const data = event.data
+  if (data !== null && typeof data === 'object') {
+    const type = (data as { type?: unknown }).type
+    if (typeof type === 'string' && EVENT_REFRESH_DATA_TYPES.has(type)) {
+      return true
+    }
+  }
+  return false
+}
+
+const runEventRefresh = async (): Promise<void> => {
+  if (eventRefreshInFlight) {
+    eventRefreshPending = true
+    return
+  }
+  // 未登录/无令牌时直接跳过（SSE 断开期间的事件不应触发请求）
+  if (!getHiveToken() || !getTrade().account) {
+    return
+  }
+  eventRefreshInFlight = true
+  try {
+    await refreshOrders()
+    await refreshTrade()
+  } catch {
+    // 刷新失败不打断事件流；错误已落到 lastError 或忽略
+  } finally {
+    eventRefreshInFlight = false
+    if (eventRefreshPending) {
+      eventRefreshPending = false
+      scheduleEventRefresh()
+    }
+  }
+}
+
+const scheduleEventRefresh = () => {
+  if (typeof setTimeout !== 'function') {
+    void runEventRefresh()
+    return
+  }
+  if (eventRefreshTimer !== null) {
+    clearTimeout(eventRefreshTimer)
+  }
+  eventRefreshTimer = setTimeout(() => {
+    eventRefreshTimer = null
+    void runEventRefresh()
+  }, EVENT_REFRESH_DEBOUNCE_MS)
+}
+
+/**
+ * 挂一次 SSE 事件订阅（动态导入 events 服务避免循环依赖；幂等，未登录/无 SSE 时静默）。
+ * someevents 的 SSE 在模块加载即 startEventsBridge()；这里订阅其分发出来的事件，
+ * 只要当前已登录且已有账号数据才触发刷新。
+ */
+export const ensureEventRefreshSubscription = (): void => {
+  if (eventRefreshSubscribed) {
+    return
+  }
+  eventRefreshSubscribed = true
+  void import('../events/someevents.js')
+    .then((mod) => {
+      const unsubscribe = mod.subscribeEvents((event) => {
+        try {
+          if (!getHiveToken() || !getTrade().account) {
+            return
+          }
+          if (eventNeedsRefresh(event)) {
+            scheduleEventRefresh()
+          }
+        } catch {
+          // 订阅回调异常不影响 SSE
+        }
+      })
+      // 仅保留一个订阅（防模块重载/测试重复挂载）
+      if (eventRefreshUnsubscribe) {
+        eventRefreshUnsubscribe()
+      }
+      eventRefreshUnsubscribe = unsubscribe
+    })
+    .catch(() => {
+      // events 服务不可用（如 SSR/无窗环境）：允许后续重试
+      eventRefreshSubscribed = false
+    })
+}
+
 const listSubscriptionsSafe = async (): Promise<TradeSubscription[]> => {
   // events 服务负责订阅缓存；此处动态导入避免循环依赖
   const mod = await import('../events/someevents.js')
@@ -645,6 +753,19 @@ export const rotateTradePassword = async (
   }
   try {
     const oldKeys = await deriveTradeKeys(accountId, oldPassword)
+    // 先与已注册公钥比对：旧密码错误时派生出的公钥不匹配，直接可读报错，不发轮换请求
+    let registered = getTrade().trade
+    if (!registered?.publicKeyEnc || !registered?.publicKeySign) {
+      const me = await refreshMe()
+      registered = me?.trade ?? getTrade().trade
+    }
+    if (
+      registered?.publicKeyEnc &&
+      (oldKeys.publicKeyEnc !== registered.publicKeyEnc ||
+        (registered.publicKeySign && oldKeys.publicKeySign !== registered.publicKeySign))
+    ) {
+      return { ok: false, error: '交易密码不正确' }
+    }
     const newKeys = await deriveTradeKeys(accountId, newPassword)
     const previousSignature = signRotate(oldKeys.signScalar, {
       accountId,
@@ -679,6 +800,9 @@ export const rotateTradePassword = async (
     })
     return { ok: true }
   } catch (error) {
+    if (error instanceof TradeApiError && error.code === 'E_TRADE_SIGNATURE_INVALID') {
+      return { ok: false, error: '交易密码不正确' }
+    }
     return { ok: false, error: tradeErrorMessage(error) }
   }
 }
@@ -700,16 +824,17 @@ export const lookupUser = async (q: string): Promise<{ items: TradeLookupItem[];
   }
 }
 
-/** 获取某个用户的可交易信息（lookup 精确匹配第一个） */
+/**
+ * 获取某个用户的可交易信息：仅精确匹配 username 或 accountId 才命中（避免前缀查询误把
+ * 第一个候选当作目标用户）；未命中返回 null。
+ */
 export const getUser = async (q: string): Promise<TradeLookupItem | null> => {
   const result = await lookupUser(q)
   const trimmed = q.trim()
   return (
     result.items.find(
       (item) => item.username === trimmed || item.accountId === trimmed
-    ) ??
-    result.items[0] ??
-    null
+    ) ?? null
   )
 }
 
@@ -848,7 +973,17 @@ export const confirmIntent = async (
     return { ok: true, result }
   } catch (error) {
     if (error instanceof TradeApiError && error.code === 'E_TRADE_SIGNATURE_INVALID') {
-      return { ok: false, error: TRADE_ERROR_MESSAGES.E_TRADE_SIGNATURE_INVALID }
+      // 服务端验签失败：当前内存私钥可能已过期/账号密钥已轮换 → 锁定并重新要求输入交易密码
+      lockTrade()
+      setTrade({
+        passwordDialog: {
+          mode: 'confirm',
+          intentId: intent.id,
+          pendingAction: 'confirm_intent',
+          error: '交易密码不正确，请重新输入',
+        },
+      })
+      return { ok: false, error: TRADE_ERROR_MESSAGES.E_TRADE_SIGNATURE_INVALID, locked: true }
     }
     return { ok: false, error: tradeErrorMessage(error) }
   }
@@ -1335,4 +1470,7 @@ export {
 useHiveSession.subscribe((state) => {
   syncTradeAccount(getHiveToken() ? (state.account?.id ?? null) : null)
 })
+
+// 模块加载即挂一次 SSE 事件驱动刷新订阅（动态导入，无浏览器/未登录时静默失败）
+ensureEventRefreshSubscription()
 

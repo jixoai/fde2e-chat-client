@@ -822,7 +822,7 @@ input:focus, textarea:focus { border-color: var(--brand); }
     state.busy[key] = true;
     btn.disabled = true;
     var subscribed = state.subscriptions.some(function (s) { return s.topic === "product:" + product.id + ":orders"; });
-    var subid = "orders-" + shortId(product.id);
+    var subid = "tm-orders-" + shortId(product.id);
     var task;
     if (subscribed) {
       task = call("trade_unsubscribe", { subid: subid, from: FROM })

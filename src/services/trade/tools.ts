@@ -47,6 +47,7 @@ import {
   type TradeProductDTO,
 } from './api.js'
 import { registerTool, WebMcpToolError, type WebMcpTool } from '../webmcp/registry.js'
+import { getToolOrigin } from '../webmcp/context.js'
 
 /**
  * 工具结果安全截断（≤8KB 由 registry 统一处理；这里额外做不可信/大小保护，返回 JSON 字符串）。
@@ -211,7 +212,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
           if (hint && hint.trim()) {
             const found = await getUser(hint.trim())
             if (!found) {
-              return { error: 'E_USER_NOT_FOUND', message: '未找到该用户' }
+              return { error: 'E_USER_NOT_FOUND', message: '未找到该用户（可用 trade_lookup_user 查询 accountId）' }
             }
             if (!found.tradeReady) {
               return { error: 'E_USER_NOT_READY', message: '对方尚未设置交易密码，暂不可交易' }
@@ -233,7 +234,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
           amountCents,
           ...(memo ? { memo } : {}),
           ...(idempotencyKey ? { idempotencyKey } : {}),
-          source: 'tool',
+          source: getToolOrigin() === 'miniapp' ? 'miniapp' : 'tool',
         })
         if (!result.ok) {
           return {
@@ -302,7 +303,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
         }
         const result = await createOrder(product, buyerInput, {
           ...(idempotencyKey ? { idempotencyKey } : {}),
-          source: 'tool',
+          source: getToolOrigin() === 'miniapp' ? 'miniapp' : 'tool',
         })
         if (!result.ok) {
           return {
@@ -434,9 +435,11 @@ export const createTradeTools = (): TradeMcpTool[] => {
       execute: async (args) => {
         const q = (optionalString(args, 'query') ?? optionalString(args, 'q') ?? '').trim()
         const includeMine = args.includeMine === true
-        if (args.refresh === true || q || includeMine) {
-          await refreshProducts({ ...(q ? { q } : {}), includeMine: true })
-        }
+        // 始终先刷新远端：新会话/缓存过期时也能拿到当前可售商品与最新 sellerOnline；
+        // 过滤在客户端按 includeMine/active 与 q 再收敛（列表接口对卖家隐私只返回 active）。
+        const refreshed = await refreshProducts({ ...(q ? { q } : {}), includeMine: true })
+        // 刷新失败（如未登录）时退回本地缓存，仍由调用方看到可读错误由上层处理
+        void refreshed
         const state = useTradeStore.getState()
         const items = state.products
           .filter((item) => (includeMine ? true : item.status === 'active'))

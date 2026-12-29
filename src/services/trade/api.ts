@@ -2,7 +2,8 @@
  * trade-points-p2p HTTP API（契约 §1–§3，chat Bearer）。
  *
  * - 全部走 `${HIVE_API_ORIGIN}/api/chat/trade/*` 与 `/api/chat/events/*`；
- * - 401 与 hive.ts 一致：仅当失效的仍是当前会话令牌时清本地登录态；
+ * - 401 区分鉴权失效（E_UNAUTHENTICATED/无 code → 清本地登录态）与业务 401（如
+ *   E_TRADE_SIGNATURE_INVALID → 保留会话，返回 TradeApiError 供上层提示/重新解锁）；
  * - 错误信封 `{code,message,hint?,action?,technical?}` 解析为 TradeApiError（含 status/code/
  *   details 与 existingIntentId），供 store/UI/工具层给出可读错误。
  */
@@ -375,8 +376,14 @@ export const tradeRequest = async <T>(
   } catch (error) {
     throw new TradeApiError(errorMessageFromUnknown(error), { code: 'E_NETWORK' })
   }
-  if (response.status === 401 && token) {
-    if (getHiveToken() === token) {
+  if (response.status === 401) {
+    const err = await readErrorBody(response)
+    // 401 不全是登录失效：confirm/rotate 验签失败返回 401 E_TRADE_SIGNATURE_INVALID，
+    // 此时必须保留登录会话，只把错误码抛给上层（store 提示「交易密码不正确」/重新解锁）。
+    if (err.code && err.code !== 'E_UNAUTHENTICATED') {
+      throw err
+    }
+    if (token && getHiveToken() === token) {
       clearHiveSession()
     }
     throw new HiveAuthError('登录状态已失效，请重新登录', 401, 'E_UNAUTHENTICATED')
