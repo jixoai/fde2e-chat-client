@@ -4,18 +4,22 @@
  * - postMessage 桥：iframe ↔ 宿主（工具请求/结果、语义上报、host-call、push-chat）；
  * - `requestTool`：AI 工具调用入口（html_* DOM 工具与 app 语义动作）；
  * - `handleHostCall`：`window.FDE2E_HOST.call("chat", …)` 能力（用当前网关配置直连）；
- * - push-chat：小程序主动发消息触发 AI 对话（回调由 chat store 注册）。
+ * - push-chat：小程序主动发消息触发 AI 对话（回调由 chat store 注册）；
+ * - WebMCP：iframe `window.FDE2E_WEBMCP.listTools()/call(name,args)` 经 postMessage 调用统一注册表；
+ * - 事件投递：`deliverMiniAppEvent` 向打开的小程序 postMessage `fde2e:miniapp:event`。
  */
 import { create } from 'zustand'
 import { completeMessage, ApiError } from '../api/client.js'
 import { getGatewayConfig } from '../config.js'
 import {
   BridgeError,
+  buildWebMcpResultMessage,
   clampToolResult,
   parseAnnouncement,
   parseHostCall,
   parsePushChat,
   parseResultMessage,
+  parseWebMcpMessage,
   type RuntimeAction,
 } from './bridge.js'
 import {
@@ -33,6 +37,11 @@ import {
   MINIAPP_SEMANTIC_MESSAGE,
   MINIAPP_TOOL_MESSAGE,
   MINIAPP_RESULT_MESSAGE,
+  MINIAPP_WEBMCP_MESSAGE,
+  MINIAPP_WEBMCP_RESULT_MESSAGE,
+  MINIAPP_EVENT_MESSAGE,
+  MINIAPP_WEBMCP_ARGS_MAX_BYTES,
+  MINIAPP_WEBMCP_RESULT_MAX_BYTES,
   TOOL_TIMEOUT_MS,
   WAIT_TIMEOUT_MS,
   MINIAPP_RUNTIME_VERSION,
@@ -223,6 +232,58 @@ const postToFrame = (message: unknown) => {
   } catch {
     // frame 已卸载
   }
+}
+
+/** 小程序事件投递：宿主 → 当前打开的小程序 iframe（fde2e:miniapp:event） */
+export type MiniAppEventPayload = {
+  /** 订阅来源标识（miniapp:<appId>；v1 只有一个打开的小程序，直接投递到当前 frame） */
+  from?: string
+  topic: string
+  data: unknown
+  seq: number
+}
+
+/** 记录哪些 miniapp:<appId> 来源曾订阅（用于诊断/未来多小程序路由） */
+const miniappFromTokens = new Set<string>()
+export const noteMiniAppFrom = (from: string) => {
+  if (typeof from === 'string' && from.startsWith('miniapp:')) {
+    miniappFromTokens.add(from.slice('miniapp:'.length))
+  }
+}
+export const getSubscribedMiniAppTokens = (): string[] => [...miniappFromTokens]
+
+/**
+ * 向打开的小程序投递 someevents 事件。未打开小程序时返回 false（事件丢弃但不报错）。
+ * 边界（v1）：同一时刻仅一个打开的小程序，不按 appId 做多路路由；事件携带 from 供页面自判。
+ */
+export const deliverMiniAppEvent = (event: MiniAppEventPayload): boolean => {
+  const state = useMiniApp.getState()
+  if (!frameWindow || !state.activeId || state.status === 'closed') {
+    debugLog({
+      category: 'error',
+      direction: 'in',
+      name: 'event',
+      ok: false,
+      summary: `事件未投递（小程序未打开）：${event.topic} #${event.seq}`,
+    })
+    return false
+  }
+  const message = {
+    type: MINIAPP_EVENT_MESSAGE,
+    ...(event.from ? { from: event.from } : {}),
+    topic: event.topic,
+    data: event.data,
+    seq: event.seq,
+  }
+  postToFrame(message)
+  debugLog({
+    category: 'semantic',
+    direction: 'in',
+    name: 'event',
+    summary: `事件投递 ${event.topic} #${event.seq}（${event.from ?? 'miniapp'}）`,
+    payload: { topic: event.topic, seq: event.seq, from: event.from },
+  })
+  return true
 }
 
 /** 调试日志开关：关闭时不构造摘要/payload，保持零行为变化 */
@@ -468,6 +529,170 @@ const handleHostCall = async (requestId: string, args: Record<string, unknown>) 
 }
 
 // ---------------------------------------------------------------------------
+// WebMCP：iframe FDE2E_WEBMCP.listTools()/call(name,args) → 统一注册表
+// ---------------------------------------------------------------------------
+
+const sendWebMcpResult = (payload: {
+  requestId: string
+  ok: boolean
+  result?: unknown
+  error?: string
+  message?: string
+}) => {
+  const built = buildWebMcpResultMessage(payload)
+  if (!built) {
+    postToFrame({
+      type: MINIAPP_WEBMCP_RESULT_MESSAGE,
+      requestId: payload.requestId,
+      ok: false,
+      error: payload.ok ? 'HTML_APP_TOO_LARGE' : (payload.error ?? 'TOOL_ERROR'),
+      message: payload.ok ? '工具结果超过 64KB 上限' : (payload.message ?? ''),
+    })
+    return false
+  }
+  const serialized = JSON.stringify(built)
+  if (utf8ByteLength(serialized) > MINIAPP_WEBMCP_RESULT_MAX_BYTES) {
+    postToFrame({
+      type: MINIAPP_WEBMCP_RESULT_MESSAGE,
+      requestId: payload.requestId,
+      ok: false,
+      error: 'HTML_APP_TOO_LARGE',
+      message: '工具结果超过 64KB 上限',
+    })
+    return false
+  }
+  postToFrame({ type: MINIAPP_WEBMCP_RESULT_MESSAGE, ...built })
+  return true
+}
+
+const handleWebMcpMessage = async (message: ReturnType<typeof parseWebMcpMessage>) => {
+  if (!message) {
+    return
+  }
+  // 未知/不存在的工具统一稳定错误码（不依赖 registry 是否加载成功）
+  if (message.op === 'call') {
+    const name = message.name ?? ''
+    const args = message.args ?? {}
+    const currentApp = useMiniApp.getState()
+    if (!frameWindow || !currentApp.activeId || currentApp.status === 'closed') {
+      sendWebMcpResult({
+        requestId: message.requestId,
+        ok: false,
+        error: 'HTML_APP_UNAVAILABLE',
+        message: '小程序未打开',
+      })
+      return
+    }
+    if (utf8ByteLength(JSON.stringify(args)) > MINIAPP_WEBMCP_ARGS_MAX_BYTES) {
+      sendWebMcpResult({
+        requestId: message.requestId,
+        ok: false,
+        error: 'HTML_APP_TOO_LARGE',
+        message: '工具参数超过 32KB',
+      })
+      return
+    }
+    let registry: typeof import('../webmcp/registry.js') | null = null
+    try {
+      registry = await import('../webmcp/registry.js')
+    } catch {
+      sendWebMcpResult({
+        requestId: message.requestId,
+        ok: false,
+        error: 'WEBMCP_UNAVAILABLE',
+        message: '工具注册表暂不可用',
+      })
+      return
+    }
+    if (!registry.getTool(name)) {
+      sendWebMcpResult({
+        requestId: message.requestId,
+        ok: false,
+        error: 'UNKNOWN_TOOL',
+        message: '未知工具或页面不支持这个操作',
+      })
+      return
+    }
+    const startedAt = Date.now()
+    debugLog({
+      category: 'tool',
+      direction: 'in',
+      name,
+      summary: `webmcp call ${name}(${summarizeValue(args, 120)})`,
+      payload: { name, args },
+    })
+    try {
+      const outcome = await registry.executeTool(name, args)
+      if (outcome.ok) {
+        let result: unknown = outcome.value
+        if (result === undefined) {
+          try {
+            result = JSON.parse(outcome.text) as unknown
+          } catch {
+            result = outcome.text
+          }
+        }
+        const ok = sendWebMcpResult({ requestId: message.requestId, ok: true, result })
+        if (debugEnabled()) {
+          pushMiniAppDebugLog({
+            category: 'tool',
+            direction: 'out',
+            name,
+            ok,
+            summary: summarizeValue(result),
+            durationMs: Date.now() - startedAt,
+            payload: result,
+          })
+        }
+      } else {
+        sendWebMcpResult({
+          requestId: message.requestId,
+          ok: false,
+          error: outcome.error ?? 'TOOL_ERROR',
+          ...(outcome.message ? { message: outcome.message } : {}),
+        })
+        if (debugEnabled()) {
+          pushMiniAppDebugLog({
+            category: 'tool',
+            direction: 'out',
+            name,
+            ok: false,
+            summary: outcome.error ?? 'TOOL_ERROR',
+            durationMs: Date.now() - startedAt,
+          })
+        }
+      }
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: unknown }).code)
+        : 'TOOL_ERROR'
+      sendWebMcpResult({
+        requestId: message.requestId,
+        ok: false,
+        error: code,
+        message: error instanceof Error ? error.message : '工具执行失败',
+      })
+    }
+    return
+  }
+  if (message.op === 'listTools') {
+    try {
+      const registry = await import('../webmcp/registry.js')
+      const tools = registry.getToolSummaries()
+      sendWebMcpResult({ requestId: message.requestId, ok: true, result: tools })
+    } catch (error) {
+      sendWebMcpResult({
+        requestId: message.requestId,
+        ok: false,
+        error: 'WEBMCP_UNAVAILABLE',
+        message: error instanceof Error ? error.message : '注册表暂不可用',
+      })
+    }
+    return
+  }
+}
+
+// ---------------------------------------------------------------------------
 // push-chat：小程序主动发消息触发 AI 对话
 // ---------------------------------------------------------------------------
 
@@ -626,6 +851,23 @@ const onWindowMessage = (event: MessageEvent) => {
       name: 'result',
       ok: false,
       summary: '工具结果消息协议错误，已丢弃',
+      payload: data,
+    })
+    return
+  }
+
+  const webMcp = parseWebMcpMessage(data)
+  if (webMcp) {
+    void handleWebMcpMessage(webMcp)
+    return
+  }
+  if (messageType === MINIAPP_WEBMCP_MESSAGE) {
+    debugLog({
+      category: 'error',
+      direction: 'in',
+      name: 'webmcp',
+      ok: false,
+      summary: 'WebMCP 消息协议错误，已丢弃',
       payload: data,
     })
     return

@@ -231,3 +231,12 @@ export const errorCodeFromUnknown = (error: unknown): string => {
   if (/^[A-Z][A-Z0-9_]{1,40}$/.test(message)) {return message}
   return 'HTML_APP_ERROR'
 }
+
+/** 统一结构化工具错误 JSON 文本（AI 循环与注册表共用） */
+export const buildToolErrorText = (code: string, message: string): string => {
+  try {
+    return JSON.stringify({ error: code, message })
+  } catch {
+    return '{"error":"TOOL_ERROR"}'
+  }
+}

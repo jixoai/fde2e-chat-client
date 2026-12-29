@@ -13,6 +13,8 @@ import {
   MINIAPP_READY_MESSAGE,
   MINIAPP_RESULT_MESSAGE,
   MINIAPP_SEMANTIC_MESSAGE,
+  MINIAPP_WEBMCP_ARGS_MAX_BYTES,
+  MINIAPP_WEBMCP_MESSAGE,
 } from './runtime.js'
 
 export type BridgeErrorCode =
@@ -62,7 +64,23 @@ export type PushChatMessage = {
   system?: string
 }
 
+export type WebMcpMessage = {
+  requestId: string
+  op: 'listTools' | 'call'
+  name?: string
+  args?: Record<string, unknown>
+}
+
+export type WebMcpResultMessage = {
+  requestId: string
+  ok: boolean
+  result?: unknown
+  error?: string
+  message?: string
+}
+
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
+const WEBMCP_TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 const ACTION_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/
 const MAX_ACTIONS = 24
 
@@ -150,6 +168,53 @@ export const parsePushChat = (value: unknown): PushChatMessage | null => {
   const system = typeof value.system === 'string' ? value.system.slice(0, 2000) : undefined
   return { requestId, text: value.text.slice(0, 4000), ...(system ? { system } : {}) }
 }
+
+/**
+ * 解析 iframe → 宿主的 WebMCP 调用消息（fde2e:miniapp:webmcp）：
+ *   { type, requestId, op: 'listTools' } 或 { type, requestId, op: 'call', name, args }
+ * 校验 requestId、工具名、args 为对象且 JSON ≤ 32KB；不合法返回 null。
+ */
+export const parseWebMcpMessage = (value: unknown): WebMcpMessage | null => {
+  if (!isPlainObject(value) || value.type !== MINIAPP_WEBMCP_MESSAGE) {return null}
+  const requestId = value.requestId
+  if (typeof requestId !== 'string' || !REQUEST_ID_PATTERN.test(requestId)) {return null}
+  const op = value.op
+  if (op === 'listTools') {
+    return { requestId, op: 'listTools' }
+  }
+  if (op !== 'call') {return null}
+  const name = value.name
+  if (typeof name !== 'string' || !WEBMCP_TOOL_NAME_PATTERN.test(name)) {return null}
+  const args = value.args ?? {}
+  if (!isPlainObject(args)) {return null}
+  if (!isSerializableAtMost(args, MINIAPP_WEBMCP_ARGS_MAX_BYTES)) {return null}
+  return { requestId, op: 'call', name, args }
+}
+
+/** 宿主 → iframe 的 WebMCP 结果消息（fde2e:miniapp:webmcp-result）；结果大小上限 64KB */
+export const buildWebMcpResultMessage = (input: {
+  requestId: string
+  ok: boolean
+  result?: unknown
+  error?: string
+  message?: string
+}): WebMcpResultMessage | null => {
+  if (typeof input.requestId !== 'string' || !REQUEST_ID_PATTERN.test(input.requestId)) {
+    return null
+  }
+  if (input.ok) {
+    if (!('result' in input)) {return null}
+    if (!isSerializableAtMost(input.result, MAX_BRIDGE_MESSAGE_BYTES)) {return null}
+    return { requestId: input.requestId, ok: true, result: input.result }
+  }
+  const error = typeof input.error === 'string' ? input.error.slice(0, 80) : 'TOOL_ERROR'
+  const message = typeof input.message === 'string' ? input.message.slice(0, 400) : undefined
+  return { requestId: input.requestId, ok: false, error, ...(message ? { message } : {}) }
+}
+
+/** 校验 WebMCP 结果消息是否在 64KB 以内 */
+export const isWebMcpResultSized = (value: unknown): boolean =>
+  isSerializableAtMost(value, MAX_BRIDGE_MESSAGE_BYTES)
 
 /** 工具结果交给模型前的截断（8KB） */
 export const clampToolResult = (value: unknown): { text: string; truncated: boolean } => {

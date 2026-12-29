@@ -9,11 +9,17 @@
  *   out { type: "fde2e:miniapp:host-call", requestId, name, args }         页面 → 宿主（能力白名单 chat）
  *   in  { type: "fde2e:miniapp:host-result", requestId, ok, result | error }宿主 → 页面
  *   out { type: "fde2e:miniapp:push-chat", requestId, text }               页面 → 宿主（主动触发 AI 对话）
+ *   out { type: "fde2e:miniapp:webmcp", requestId, op, name?, args? }      页面 → 宿主（调用统一 WebMCP 注册表）
+ *   in  { type: "fde2e:miniapp:webmcp-result", requestId, ok, result|error } 宿主 → 页面
+ *   in  { type: "fde2e:miniapp:event", topic, data, seq, from? }           宿主 → 页面（someevents 事件投递）
  *
  * 页面可见 API：
  *   window.FDE2E_HOST.call("chat", { prompt, system?, maxTokens? }) → Promise<{text}>
  *   window.FDE2E_HOST.pushChat(text)                                → 向当前会话推送一条用户消息并触发 AI 回复
- *   window.FDE2E_APP（兼容 window.FDE2E_GAME）= { listActions(), getState(), apply(action, args) }
+ *   window.FDE2E_WEBMCP.listTools()                                 → Promise<工具摘要列表>
+ *   window.FDE2E_WEBMCP.call(name, args)                            → Promise<工具结果（JSON）>
+ *   window.addEventListener("fde2e:miniapp:event", e => e.detail)   → 订阅事件（{topic, data, seq, from}）
+ *   window.FDE2E_APP（兼容 window.FDE2E_GAME）= { listActions(), getState(), apply(action, args), onEvent? }
  *
  * 安全边界：
  * - 只接受来自当前 iframe 的消息；参数/结果有大小上限；页面文本一律按不可信数据处理。
@@ -21,7 +27,7 @@
  */
 
 /** 注入的 runtime 版本；改协议时递增（inject 用它做幂等替换）。 */
-export const MINIAPP_RUNTIME_VERSION = 1
+export const MINIAPP_RUNTIME_VERSION = 2
 
 export const MINIAPP_RUNTIME_SCRIPT_ID = 'fde2e-miniapp-bridge'
 export const MINIAPP_RUNTIME_MARKER_BEGIN = 'fde2e-miniapp-bridge begin'
@@ -34,6 +40,16 @@ export const MINIAPP_RESULT_MESSAGE = 'fde2e:miniapp:result'
 export const MINIAPP_HOST_CALL_MESSAGE = 'fde2e:miniapp:host-call'
 export const MINIAPP_HOST_RESULT_MESSAGE = 'fde2e:miniapp:host-result'
 export const MINIAPP_PUSH_CHAT_MESSAGE = 'fde2e:miniapp:push-chat'
+export const MINIAPP_WEBMCP_MESSAGE = 'fde2e:miniapp:webmcp'
+export const MINIAPP_WEBMCP_RESULT_MESSAGE = 'fde2e:miniapp:webmcp-result'
+export const MINIAPP_EVENT_MESSAGE = 'fde2e:miniapp:event'
+
+/** iframe → 宿主 WebMCP 调用参数上限（JSON 字节） */
+export const MINIAPP_WEBMCP_ARGS_MAX_BYTES = 32 * 1024
+/** 宿主 → iframe WebMCP 结果上限（JSON 字节） */
+export const MINIAPP_WEBMCP_RESULT_MAX_BYTES = 64 * 1024
+/** WebMCP 调用超时 */
+export const MINIAPP_WEBMCP_TIMEOUT_MS = 60_000
 
 /** 单文件 HTML 上限（UTF-8 字节） */
 export const MAX_HTML_APP_BYTES = 4 * 1024 * 1024
@@ -73,6 +89,11 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
   var HOST_CALL_MESSAGE = "fde2e:miniapp:host-call";
   var HOST_RESULT_MESSAGE = "fde2e:miniapp:host-result";
   var PUSH_CHAT_MESSAGE = "fde2e:miniapp:push-chat";
+  var WEBMCP_MESSAGE = "fde2e:miniapp:webmcp";
+  var WEBMCP_RESULT_MESSAGE = "fde2e:miniapp:webmcp-result";
+  var EVENT_MESSAGE = "fde2e:miniapp:event";
+  var WEBMCP_TIMEOUT_MS = 60000;
+  var WEBMCP_MAX_ARGS_BYTES = 32768;
   var HOST_CAPABILITIES = ["chat"];
   var HOST_TIMEOUT_MS = 60000;
   var HOST_MAX_CONCURRENCY = 2;
@@ -166,6 +187,119 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
       hostPendingByCap.value[name] = active + 1;
       post({ type: HOST_CALL_MESSAGE, requestId: requestId, name: name, args: payload });
     });
+  }
+  function webMcpPendingRef() {
+    if (!window.__FDE2E_WEBMCP_PENDING__) window.__FDE2E_WEBMCP_PENDING__ = { value: {}, seq: 0 };
+    return window.__FDE2E_WEBMCP_PENDING__;
+  }
+  function webMcpRequest(op, payload, timeoutMs) {
+    var ref = webMcpPendingRef();
+    ref.seq += 1;
+    var requestId = "w" + ref.seq + "-" + Date.now().toString(36);
+    var timer = setTimeout(function () {
+      if (!ref.value[requestId]) return;
+      delete ref.value[requestId];
+      rejectPending(ref, requestId, hostReject("WEBMCP_TIMEOUT", "宿主工具调用超时"));
+    }, timeoutMs);
+    return new Promise(function (resolve, reject) {
+      ref.value[requestId] = { resolve: resolve, reject: reject, timer: timer };
+      var message = { type: WEBMCP_MESSAGE, requestId: requestId, op: op };
+      if (payload && typeof payload === "object") {
+        for (var key in payload) {
+          if (Object.prototype.hasOwnProperty.call(payload, key)) message[key] = payload[key];
+        }
+      }
+      post(message);
+    });
+  }
+  function rejectPending(ref, requestId, error) {
+    var pending = ref.value[requestId];
+    if (!pending) return;
+    delete ref.value[requestId];
+    clearTimeout(pending.timer);
+    pending.reject(error);
+  }
+  function listWebMcpTools() {
+    return webMcpRequest("listTools", {}, 30000);
+  }
+  function callWebMcpTool(name, args) {
+    if (typeof name !== "string" || name.length < 1 || name.length > 64 || !/^[A-Za-z0-9_-]+$/.test(name)) {
+      return Promise.reject(hostReject("UNKNOWN_TOOL", "工具名不合法"));
+    }
+    var payload = args === undefined ? {} : args;
+    if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+      return Promise.reject(hostReject("INVALID_ARGUMENTS", "参数必须是对象"));
+    }
+    var encoded;
+    try { encoded = JSON.stringify(payload); } catch (error) { encoded = null; }
+    if (encoded === null) return Promise.reject(hostReject("INVALID_ARGUMENTS", "参数无法序列化"));
+    if (byteLength(encoded) > WEBMCP_MAX_ARGS_BYTES) {
+      return Promise.reject(hostReject("HTML_APP_TOO_LARGE", "参数超过 32KB"));
+    }
+    return webMcpRequest("call", { name: name, args: payload }, WEBMCP_TIMEOUT_MS);
+  }
+  function handleWebMcpResult(data) {
+    var requestId = typeof data.requestId === "string" ? data.requestId.slice(0, 64) : "";
+    if (requestId === "") return;
+    var ref = webMcpPendingRef();
+    var pending = ref.value[requestId];
+    if (!pending) return;
+    delete ref.value[requestId];
+    clearTimeout(pending.timer);
+    if (data.ok === true) {
+      if (data.result !== undefined) pending.resolve(data.result);
+      else if (typeof data.text === "string") {
+        try { pending.resolve(JSON.parse(data.text)); } catch (error) { pending.resolve(data.text); }
+      } else pending.resolve(null);
+      return;
+    }
+    var error = typeof data.error === "string" && data.error !== "" ? data.error.slice(0, 200) : "TOOL_ERROR";
+    pending.reject(new Error(error));
+  }
+  function handleEvent(data) {
+    var topic = typeof data.topic === "string" ? data.topic.slice(0, 200) : "";
+    var seq = typeof data.seq === "number" ? data.seq : Number(data.seq) || 0;
+    var from = typeof data.from === "string" ? data.from.slice(0, 128) : "";
+    var detail = { type: EVENT_MESSAGE, topic: topic, data: data.data, seq: seq, from: from };
+    try {
+      var eventMessage = new MessageEvent(EVENT_MESSAGE, { data: detail });
+      eventMessage.topic = detail.topic;
+      eventMessage.seq = detail.seq;
+      eventMessage.from = detail.from;
+      window.dispatchEvent(eventMessage);
+    } catch (error) {
+      try {
+        window.dispatchEvent(new MessageEvent(EVENT_MESSAGE, { data: detail }));
+      } catch (ignored2) { /* no-op */ }
+    }
+    try {
+      window.dispatchEvent(new CustomEvent(EVENT_MESSAGE, { detail: detail }));
+    } catch (error) {
+      try {
+        var fallback = document.createEvent("CustomEvent");
+        fallback.initCustomEvent(EVENT_MESSAGE, false, false, detail);
+        window.dispatchEvent(fallback);
+      } catch (ignored) { /* no-op */ }
+    }
+    var api = window.FDE2E_APP || window.FDE2E_GAME || null;
+    if (api !== null && typeof api === "object" && typeof api.onEvent === "function") {
+      try {
+        var result = api.onEvent(detail);
+        if (result && typeof result.then === "function") result.catch(function () {});
+      } catch (error) { /* page handler errors ignored */ }
+    }
+  }
+  if (!window.__FDE2E_WEBMCP_API__) {
+    window.__FDE2E_WEBMCP_API__ = {
+      listTools: listWebMcpTools,
+      call: callWebMcpTool,
+      onEvent: null
+    };
+  }
+  try {
+    Object.defineProperty(window, "FDE2E_WEBMCP", { value: window.__FDE2E_WEBMCP_API__, configurable: true, writable: true });
+  } catch (error) {
+    window.FDE2E_WEBMCP = window.__FDE2E_WEBMCP_API__;
   }
   function pushChat(text, options) {
     if (typeof text !== "string" || text.replace(/\s+/g, "") === "") {
@@ -794,7 +928,9 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
     var data = event.data;
     if (!data || typeof data !== "object") return;
     if (data.type === TOOL_MESSAGE) { handleTool(data); return; }
-    if (data.type === HOST_RESULT_MESSAGE) { handleHostResult(data); }
+    if (data.type === HOST_RESULT_MESSAGE) { handleHostResult(data); return; }
+    if (data.type === WEBMCP_RESULT_MESSAGE) { handleWebMcpResult(data); return; }
+    if (data.type === EVENT_MESSAGE) { handleEvent(data); }
   });
 
   var lastAnnounced = "";

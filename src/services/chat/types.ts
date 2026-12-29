@@ -34,6 +34,11 @@ export type UserMessage = MessageBranch & {
   content: string
   files: FileAttachment[]
   createdAt: number
+  /**
+   * 消息注入来源（可选）：someevents 事件注入时记录主题名（如 `product:<id>:orders`），
+   * 展示时可用于标注来源；普通用户输入消息不带该字段。历史导入/导出不保留该字段。
+   */
+  name?: string
 }
 
 /** 思考块：thinking_delta 累积，签名随 signature_delta 到达；历史轮次的思考不回传 */

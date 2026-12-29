@@ -37,15 +37,18 @@ import {
   errorCodeFromUnknown,
   HTML_TOOL_DEFINITIONS,
   htmlActionToolName,
-  isHtmlToolName,
   toolRuntimeArgs,
 } from '../miniapp/tools.js'
 import {
   getOpenMiniApp,
   requestMiniAppTool,
   setPushChatListener,
-  wrapToolResultForModel,
 } from '../miniapp/host.js'
+import { buildToolErrorText } from '../miniapp/tools.js'
+import { executeTool, getChatToolDefs, registerTool } from '../webmcp/registry.js'
+import { useMiniApp } from '../miniapp/host.js'
+import { registerTradeTools } from '../trade/tools.js'
+import { registerSomeEventsTools } from '../events/someevents.js'
 import {
   toSessionSummary,
   type AssistantMessage,
@@ -619,6 +622,64 @@ export const sendMessage = (targetSessionId: string | null) => {
   return true
 }
 
+export type InjectEventResult =
+  | { ok: true; sessionId: string; messageId: string; replyId: string }
+  | { ok: false; error: string; message: string }
+
+/**
+ * someevents 事件注入：向指定会话（chatSession.id）追加一条 role=user 且带 `name`（主题）的
+ * 用户消息，并创建 assistant 回复流式生成（复用 streamReply）。
+ *
+ * 边界（v1）：
+ * - 会话未加载时先从本地 IndexedDB 加载；会话不存在或加载失败返回 SESSION_NOT_FOUND；
+ * - 该会话正在生成回复时返回 SESSION_BUSY（不打断当前生成，不排队）；
+ * - 注入消息沿用 appendBranch 挂在当前可见路径末尾，与普通发送行为一致。
+ * content 由调用方格式化为 `[FROM <topic>]\n<data>`。
+ */
+export const injectEventUserMessage = async (
+  sessionId: string,
+  name: string,
+  content: string
+): Promise<InjectEventResult> => {
+  if (get().importingHistory || !get().ready) {
+    return { ok: false, error: 'NOT_READY', message: '对话尚未就绪' }
+  }
+  if (!sessionId || !get().sessions.some((session) => session.id === sessionId)) {
+    return { ok: false, error: 'SESSION_NOT_FOUND', message: '会话不存在' }
+  }
+  if (!getSession(sessionId)) {
+    await ensureSessionLoaded(sessionId)
+    if (!getSession(sessionId)) {
+      return { ok: false, error: 'SESSION_NOT_FOUND', message: '会话加载失败' }
+    }
+  }
+  if (getStreamController(sessionId)) {
+    return { ok: false, error: 'SESSION_BUSY', message: '会话正在生成回复，事件未注入' }
+  }
+  const session = getSession(sessionId)
+  if (!session) {
+    return { ok: false, error: 'SESSION_NOT_FOUND', message: '会话不存在' }
+  }
+  const now = Date.now()
+  const history = getVisibleMessages(session)
+  const question: UserMessage = {
+    id: createId(),
+    role: 'user',
+    content,
+    files: [],
+    createdAt: now,
+    name,
+  }
+  const reply = createReply()
+  updateSession(sessionId, (s) => ({
+    ...appendBranch(s, history.at(-1)?.id ?? null, [question, reply]),
+    updatedAt: now,
+  }))
+  persist(sessionId)
+  void streamReply(sessionId, reply, { history, question })
+  return { ok: true, sessionId, messageId: question.id, replyId: reply.id }
+}
+
 /** 重新生成当前路径上的回答：在原问题下新增版本，不覆盖旧回答和后续对话。 */
 export const regenerateReply = (sessionId: string, messageId?: string) => {
   if (get().importingHistory || deletingSessions.has(sessionId)) {
@@ -812,32 +873,256 @@ const miniAppSystemContext = (): string => {
   return lines.join('\n')
 }
 
-/** 当前请求的工具集合：客户端工具（DOM + 语义）+ 联网搜索（服务端） */
-const buildTools = (search: boolean): ToolDef[] => {
-  const tools: ToolDef[] = []
-  const app = getOpenMiniApp()
-  if (app) {
-    tools.push(...HTML_TOOL_DEFINITIONS)
-    tools.push(...createSemanticToolDefinitions(app.appId, app.actions))
+/**
+ * 小程序工具注册（html_* 与当前 app_* 语义工具）进入统一 WebMCP 注册表：
+ * - html_* 始终注册（执行时未打开小程序返回 HTML_APP_UNAVAILABLE）；
+ * - app_* 按当前打开的小程序 actions 动态增删（打开/关闭/切换时 live 更新）。
+ * 返回清理函数（主要供测试）。
+ */
+const registeredHtmlTools = new Set<() => void>()
+const registeredAppTools = new Map<string, () => void>()
+
+const registerHtmlTools = () => {
+  if (registeredHtmlTools.size > 0) {
+    return
   }
+  for (const def of HTML_TOOL_DEFINITIONS) {
+    const cleanup = registerTool({
+      name: def.name,
+      description: def.description,
+      inputSchema: def.input_schema,
+      source: 'html',
+      annotations: { readOnlyHint: def.name === 'html_snapshot' || def.name === 'html_scroll' || def.name === 'html_wait' },
+      execute: async (args) => {
+        if (!getOpenMiniApp()) {
+          throw new Error('HTML_APP_UNAVAILABLE')
+        }
+        return await requestMiniAppTool(def.name, toolRuntimeArgs(def.name, args))
+      },
+    })
+    registeredHtmlTools.add(cleanup)
+  }
+}
+
+const syncAppTools = () => {
+  const app = getOpenMiniApp()
+  const desired = new Map<string, { name: string; description: string }>()
+  if (app) {
+    for (const def of createSemanticToolDefinitions(app.appId, app.actions)) {
+      desired.set(def.name, { name: def.name, description: def.description })
+    }
+  }
+  for (const [name, cleanup] of [...registeredAppTools]) {
+    if (!desired.has(name)) {
+      cleanup()
+      registeredAppTools.delete(name)
+    }
+  }
+  for (const [name, def] of desired) {
+    if (registeredAppTools.has(name)) {
+      continue
+    }
+    const cleanup = registerTool({
+      name,
+      description: def.description,
+      inputSchema: { type: 'object', properties: {}, additionalProperties: true },
+      source: 'app',
+      execute: async (args) => {
+        const current = getOpenMiniApp()
+        if (!current) {
+          throw new Error('HTML_APP_UNAVAILABLE')
+        }
+        const action = actionForToolName(current.appId, current.actions, name)
+        if (action === null) {
+          throw new Error('UNKNOWN_TOOL')
+        }
+        return await requestMiniAppTool(`app:${action}`, args)
+      },
+    })
+    registeredAppTools.set(name, cleanup)
+  }
+}
+
+/**
+ * iframe 注册的页面级 WebMCP 工具（FDE2E_WEBMCP.registerTool）随小程序开合/切换清理；
+ * 不污染全局注册表，AI 循环也不暴露（只供页面控制自身元素）。
+ */
+const frameToolCleanups: (() => void)[] = []
+
+const clearFrameTools = () => {
+  for (const cleanup of frameToolCleanups.splice(0)) {
+    try {
+      cleanup()
+    } catch {
+      // ignore
+    }
+  }
+}
+
+let frameToolsUnsubscribe: (() => void) | null = null
+let frameToolsAttached: HTMLIFrameElement | null = null
+
+/** 监听当前小程序 iframe 上的 fde2e:miniapp:webmcp 注册请求（页面控制自身工具） */
+export const bindMiniAppFrameToolBridge = (): (() => void) => {
+  if (frameToolsUnsubscribe) {
+    return () => {
+      frameToolsUnsubscribe?.()
+      frameToolsUnsubscribe = null
+    }
+  }
+  const onFrameLoad = () => {
+    const open = getOpenMiniApp()
+    if (!open) {
+      clearFrameTools()
+      frameToolsAttached = null
+      return
+    }
+    const iframe = document.querySelector<HTMLIFrameElement>('[data-testid="miniapp-frame"]')
+    if (!iframe || iframe === frameToolsAttached) {
+      return
+    }
+    frameToolsAttached = iframe
+    clearFrameTools()
+    if (!iframe.contentWindow) {
+      return
+    }
+    const handler = (event: MessageEvent) => {
+      if (event.source !== iframe.contentWindow) {
+        return
+      }
+      const data: unknown = event.data
+      if (!data || typeof data !== 'object') {
+        return
+      }
+      const record = data as Record<string, unknown>
+      if (record.type !== 'fde2e:miniapp:webmcp-register') {
+        return
+      }
+      const requestId = typeof record.requestId === 'string' ? record.requestId.slice(0, 64) : ''
+      const tool = record.tool
+      if (!requestId || !tool || typeof tool !== 'object') {
+        return
+      }
+      const def = tool as Record<string, unknown>
+      const name = typeof def.name === 'string' ? `page_${open.appId.slice(0, 8)}_${def.name}`.slice(0, 64) : ''
+      if (!name || !/^[A-Za-z0-9_-]+$/.test(name)) {
+        try {
+          iframe.contentWindow?.postMessage({ type: 'fde2e:miniapp:webmcp-register-result', requestId, ok: false, error: 'INVALID_TOOL_NAME' }, '*')
+        } catch {
+          // ignore
+        }
+        return
+      }
+      const desc = typeof def.description === 'string' && def.description.trim() ? def.description : '页面自定义工具'
+      const cleanup = registerTool({
+        name,
+        description: `${desc}（页面工具，不可信页面数据）`,
+        inputSchema: { type: 'object', properties: {}, additionalProperties: true },
+        source: 'custom',
+        execute: async (args) => {
+          if (event.source !== iframe.contentWindow) {
+            throw new Error('HTML_APP_UNAVAILABLE')
+          }
+          try {
+            iframe.contentWindow?.postMessage({ type: 'fde2e:miniapp:webmcp-invoke', requestId: `invoke-${Date.now().toString(36)}`, name: def.name, args }, '*')
+          } catch {
+            // ignore
+          }
+          return { dispatched: true, args }
+        },
+      })
+      frameToolCleanups.push(cleanup)
+      try {
+        iframe.contentWindow?.postMessage({ type: 'fde2e:miniapp:webmcp-register-result', requestId, ok: true, name }, '*')
+      } catch {
+        // ignore
+      }
+    }
+    window.addEventListener('message', handler)
+    const previousCleanup = () => window.removeEventListener('message', handler)
+    frameToolCleanups.push(previousCleanup)
+    // 框架卸载时不再监听
+    const observer = new MutationObserver(() => {
+      if (!iframe.isConnected) {
+        clearFrameTools()
+        observer.disconnect()
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+    frameToolCleanups.push(() => observer.disconnect())
+  }
+  window.addEventListener('load', onFrameLoad, true)
+  onFrameLoad()
+  frameToolsUnsubscribe = () => {
+    window.removeEventListener('load', onFrameLoad, true)
+    clearFrameTools()
+  }
+  return () => {
+    frameToolsUnsubscribe?.()
+    frameToolsUnsubscribe = null
+  }
+}
+
+let toolRegistryReady = false
+
+/** 初始化统一工具注册表：html_* + app_* + trade_* + someevents_*（幂等；聊天循环与 iframe 共用） */
+export const initToolRegistry = () => {
+  if (toolRegistryReady) {
+    return
+  }
+  toolRegistryReady = true
+  registerHtmlTools()
+  registerTradeTools()
+  registerSomeEventsTools()
+  syncAppTools()
+  useMiniApp.subscribe((state) => {
+    const signature = `${state.activeId ?? ''}|${state.status}|${state.actions.map((a) => a.name).join(',')}`
+    if (signature !== lastMiniAppSignature) {
+      lastMiniAppSignature = signature
+      syncAppTools()
+      if (state.status === 'closed' || state.status === 'loading') {
+        clearFrameTools()
+      }
+    }
+  })
+  // 页面级工具桥：小程序 iframe 加载后允许页面注册自身工具
+  if (typeof window !== 'undefined') {
+    bindMiniAppFrameToolBridge()
+  }
+}
+
+let lastMiniAppSignature = ''
+
+// 模块加载即初始化统一工具注册表（App 启动即导入本模块，保证 iframe/UI 在首条消息前也能调用工具）
+initToolRegistry()
+
+/** 当前请求的工具集合：从 WebMCP 注册表读取（html_* + app_* 仅打开小程序时）+ 联网搜索（服务端） */
+const buildTools = (search: boolean): ToolDef[] => {
+  initToolRegistry()
+  const app = getOpenMiniApp()
+  const tools: ToolDef[] = [...getChatToolDefs({ includeHtml: !!app })]
   if (search) {
     tools.push({ type: 'web_search_20250305', name: 'web_search' })
   }
   return tools
 }
 
-/** 执行一次客户端工具调用：html_* DOM 工具或 app_<token>_<action> 语义动作 */
+/**
+ * 执行一次客户端工具调用：统一路由到 WebMCP 注册表 `executeTool`。
+ * - html_* → 当前小程序 iframe DOM 工具（未打开返回 HTML_APP_UNAVAILABLE）
+ * - app_* → 当前小程序语义动作（未打开返回 HTML_APP_UNAVAILABLE）
+ * - trade_* / someevents_* → 对应服务层
+ * - 不认识 → UNKNOWN_TOOL
+ * 错误保持 `{error, message}` JSON 文本与 isError 语义。
+ */
 const executeClientTool = async (
   name: string,
   args: Record<string, unknown>
 ): Promise<{ text: string; isError: boolean }> => {
-  const app = getOpenMiniApp()
+  initToolRegistry()
   try {
-    if (isHtmlToolName(name)) {
-      const result = await requestMiniAppTool(name, toolRuntimeArgs(name, args))
-      return { ...wrapToolResultForModel(result), isError: false }
-    }
     if (name.startsWith('app_')) {
+      const app = getOpenMiniApp()
       if (!app) {
         throw new Error('HTML_APP_UNAVAILABLE')
       }
@@ -845,14 +1130,13 @@ const executeClientTool = async (
       if (action === null) {
         throw new Error('UNKNOWN_TOOL')
       }
-      const result = await requestMiniAppTool(`app:${action}`, args)
-      return { ...wrapToolResultForModel(result), isError: false }
     }
-    throw new Error('UNKNOWN_TOOL')
+    const outcome = await executeTool(name, args)
+    return { text: outcome.text, isError: !outcome.ok }
   } catch (error) {
     const code = errorCodeFromUnknown(error)
     return {
-      text: JSON.stringify({ error: code, message: bridgeMessage(code) }),
+      text: buildToolErrorText(code, bridgeMessage(code)),
       isError: true,
     }
   }
