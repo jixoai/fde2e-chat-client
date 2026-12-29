@@ -94,13 +94,13 @@
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   padding: 0;
   border: none;
   border-radius: 12px;
-  background-color: var(--dsw-alias-button-primary-fill);
-  color: var(--dsw-alias-label-primary-foreground);
+  background-color: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
   box-shadow:
     0 2px 6px rgba(0, 0, 0, 0.12),
     0 1px 2px rgba(72, 104, 178, 0.16);
@@ -111,26 +111,27 @@
     box-shadow var(--ds-transition-duration) var(--ds-ease-in-out);
 
   &:hover {
-    background-color: var(--dsw-alias-button-primary-hover);
+    background-color: var(--dsw-alias-interactive-bg-hover);
     box-shadow:
       0 4px 10px rgba(0, 0, 0, 0.14),
       0 1px 3px rgba(72, 104, 178, 0.2);
   }
 
   &:active {
-    background-color: var(--dsw-alias-button-primary-hover);
+    background-color: var(--dsw-alias-interactive-bg-hover);
   }
 
   &:focus-visible {
-    box-shadow: 0 0 0 2px var(--dsw-alias-label-primary-foreground),
+    box-shadow: 0 0 0 2px var(--dsw-alias-bg-layer-2),
       0 0 0 4px var(--dsw-alias-button-primary-fill);
   }
 }
 
 .miniAppLogo {
   display: block;
-  width: 22px;
-  height: 22px;
+  width: 32px;
+  height: 32px;
+  flex: none;
 }
 
 @media not all and (min-width: 768px) {
@@ -140,13 +141,13 @@
   }
 
   .miniAppButton {
-    width: 34px;
-    height: 34px;
+    width: 38px;
+    height: 38px;
     border-radius: 11px;
   }
 
   .miniAppLogo {
-    width: 20px;
-    height: 20px;
+    width: 30px;
+    height: 30px;
   }
 }

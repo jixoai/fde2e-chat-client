@@ -14,6 +14,7 @@ import { openSettings } from '../settings/settingsDialogState.js'
 import { HIVE_ENABLED, useRuntimeConfig } from '../../services/config.js'
 import { openHiveAccount, openHiveLogin } from '../auth/hiveAuthState.js'
 import { openTradePanel } from '../trade/tradeUiState.js'
+import { BrandMark } from '../base/BrandMark.js'
 import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
 import { SessionItem } from './SessionItem.js'
 import styles from './Sider.module.css'
@@ -55,7 +56,10 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   return (
     <div className={clsx(styles.sider, mobile && styles.mobile)}>
       <div className={styles.top}>
-        <div className={styles.appName}>{t('appName')}</div>
+        <div className={styles.brand}>
+          <BrandMark className={styles.brandMark} />
+          <span className={styles.appName}>{t('appName')}</span>
+        </div>
         <IconButton
           size="m"
           icon={<IconPanelLeftOutline16 />}

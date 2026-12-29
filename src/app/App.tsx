@@ -36,7 +36,7 @@ import { MiniAppDebug } from '../components/miniapp/MiniAppDebug.js'
 import { TradePanel } from '../components/trade/TradePanel.js'
 import { TradeDialogs } from '../components/trade/TradeDialogs.js'
 import { Toast } from '../components/base/Toast.js'
-import { BrandMark } from '../components/base/BrandMark.js'
+import { Function } from 'kubai-icons-react'
 import { Tooltip } from '../components/base/Tooltip.js'
 import { Button } from '../components/base/Button.js'
 import { CollapsedSider } from '../components/sider/CollapsedSider.js'
@@ -264,7 +264,7 @@ export const App = () => {
                       aria-label={t('miniAppButton')}
                       onClick={() => setMiniAppPanelOpen(true)}
                     >
-                      <BrandMark className={styles.miniAppLogo} />
+                      <Function size={32} color="#EC4899" className={styles.miniAppLogo} />
                     </button>
                   </Tooltip>
                 </div>
