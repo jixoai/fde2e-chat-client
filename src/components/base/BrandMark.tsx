@@ -1,20 +1,18 @@
+import iconUrl from '../../assets/brand/icon-64.png'
+
 /**
- * fde2e 品牌标志（c2-aperture-frame 主稿）：
- * 手写 6 矩形（4 框段 + 2 角块臂）nonzero 并集，viewBox 裁到字形域（256..768），
- * currentColor 继承 —— 跟随按钮/导航文字颜色。
+ * fde2e 品牌标志（macOS 超椭圆液态玻璃 F 字标）：
+ * 由 Vitro 设计渲染（src/assets/brand/FDE2E-Chat.icon / icon-1024.png），
+ * 此处使用 64px PNG（24px 展示下 1x/2x 均清晰），className 控制显示尺寸。
  */
 export const BrandMark = ({ className }: { className?: string }) => (
-  <svg
+  <img
     className={className}
-    viewBox="256 256 512 512"
-    fill="none"
+    src={iconUrl}
+    alt=""
     aria-hidden="true"
-    focusable="false"
-  >
-    <path
-      fill="currentColor"
-      d="M256 256 H634 V306 H256 Z M718 484 H768 V768 H718 Z M256 256 H306 V768 H256 Z M256 718 H768 V768 H256 Z"
-    />
-    <path fill="currentColor" d="M662 256 H768 V306 H662 Z M718 256 H768 V456 H718 Z" />
-  </svg>
+    draggable={false}
+    width={24}
+    height={24}
+  />
 )

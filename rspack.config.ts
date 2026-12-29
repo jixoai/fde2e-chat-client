@@ -89,6 +89,7 @@ export const createConfig = ({
         type: 'javascript/auto',
       },
       { test: /\.(woff2?|ttf)$/, type: 'asset/resource' },
+      { test: /\.(png|webp|svg)$/, type: 'asset/resource' },
       { test: /\.html$/, exclude: /[\\/]src[\\/]index\.html$/, type: 'asset/source' },
     ],
   },
