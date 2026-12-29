@@ -270,6 +270,43 @@ export const updateMiniAppHtml = async (
   return { ok: true, record }
 }
 
+/**
+ * 原子编辑源码（代码编辑工具用）：先在内存中校验+注入（失败不写任何字段），通过后按 id 覆盖 html，
+ * 保持 id/name/description/title/actions/createdAt 不变；返回新 record（用于 syncInstanceRecord 与 lint）。
+ * 与 updateMiniAppHtml 的差别：返回带注入结果的新记录，失败不落库；记录不存在时 MINIAPP_NOT_FOUND。
+ */
+export const replaceMiniAppHtml = async (
+  id: string,
+  nextHtml: string,
+  options: { touch?: boolean } = {}
+): Promise<
+  | { ok: true; record: MiniAppRecord; injection: HtmlInjection }
+  | { ok: false; code: string; message: string }
+> => {
+  const db = await getDB()
+  const existing = await db.get('apps', id)
+  if (!existing) {
+    return { ok: false, code: 'MINIAPP_NOT_FOUND', message: '小程序不存在或已被删除' }
+  }
+  const checked = await validateAndInject(nextHtml)
+  if (!checked.ok) {
+    return checked
+  }
+  const { injection } = checked
+  const record: MiniAppRecord = {
+    ...existing,
+    html: nextHtml,
+    injectedHtml: injection.injectedHtml,
+    originalHash: injection.originalHash,
+    injectedHash: injection.injectedHash,
+    runtimeVersion: injection.runtimeVersion,
+    originalBytes: injection.originalBytes,
+    updatedAt: options.touch === false ? existing.updatedAt : Date.now(),
+  }
+  await db.put('apps', record)
+  return { ok: true, record, injection }
+}
+
 export const deleteMiniApp = async (id: string): Promise<void> => {
   const db = await getDB()
   await db.delete('apps', id)

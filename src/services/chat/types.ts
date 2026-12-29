@@ -79,6 +79,13 @@ export type TextPart = {
   isTemplate?: boolean
 }
 
+/** 工具结果附带的图片（如 miniapp_screenshot 的 PNG base64，随 tool_result image block 回传） */
+export type ToolResultImage = {
+  mediaType: string
+  /** base64（不含 dataURL 前缀） */
+  dataBase64: string
+}
+
 /** 客户端工具调用（AI 控制 HTML 小程序 / 页面 DOM） */
 export type ClientToolCallPart = {
   type: 'tool_use'
@@ -91,6 +98,8 @@ export type ClientToolCallPart = {
   result?: string
   isError?: boolean
   status: 'running' | 'done' | 'error'
+  /** 工具结果附带的图片（用于 UI 缩略展示与历史回放的 tool_result image block） */
+  resultImages?: ToolResultImage[]
 }
 
 /** 服务端工具调用与结果块按协议原样保存（联网搜索） */

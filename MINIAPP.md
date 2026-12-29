@@ -121,6 +121,25 @@ or trigger the AI). The 💡 buttons call `FDE2E_GAME.apply('analyze')`, display
 recommendations/danger hints, toggle off on a second click, and leave `getState()`
 unchanged.
 
+Environment API (`FDE2E_HOST.env`): mini apps always run in a phone-like viewport —
+full-screen portrait on mobile (~390×844) and a ~480px-wide side panel on desktop
+(height ~900). Build for portrait/narrow layouts (`100dvh`/`svh`, `clamp()`,
+portrait media queries) and read live container size from:
+
+```js
+const { width, height, orientation, device } = window.FDE2E_HOST.env // device: 'mobile' | 'desktop'
+window.addEventListener("fde2e:miniapp:env", (e) => {
+  // e.detail = { width, height, orientation, device }
+})
+```
+
+`FDE2E_HOST.env` is a live getter computed from the iframe's own
+`innerWidth`/`innerHeight` (`orientation` is `portrait|landscape`, `device` is
+`mobile` when width < 768). The runtime listens to `resize` (and orientation
+media query) and dispatches the `fde2e:miniapp:env` custom event when the size
+changes; it also posts `{type:"fde2e:miniapp:env", env}` to the host, and the
+host may send an env hint (`device`/container size) to the iframe.
+
 Call `window.fde2eAnnounceSemantic()` after state changes to let the host
 refresh its cached action/state snapshot (the host also polls periodically).
 
@@ -191,6 +210,50 @@ never restricted by the iframe whitelist):
   Deleting a chat session stops all mini-apps running in it and clears its
   background-running marker. Editing metadata/source (`miniapp_update` or the panel)
   refreshes all running instances of that app (`syncInstanceRecord`).
+  `miniapp_create`/`miniapp_update` descriptions state the phone-like viewport
+  requirement (portrait/mobile-friendly; desktop ~480px side panel) and `FDE2E_HOST.env`.
+- Source read/edit tools (all keep `id`, re-validate + re-inject, sync running instances
+  with `syncInstanceRecord`, never corrupt the record on failure, and return the
+  post-write lint diagnostics):
+  - `miniapp_read_metadata {id}` → `{id,name,description?,htmlBytes,lineCount,originalHash,
+    injectedHash,actions,title,updatedAt?,lint}` (no HTML body; full-file lint summary).
+  - `miniapp_read_lines {id, start, end}` (1-based inclusive; `start>=1`, `end>=start`;
+    `end` past EOF clamps with `clamped:true`; `start` past EOF / `end<start` / non-integer
+    → `E_VALIDATION`; ≤400 lines / 64KB per call) → `{id,totalLines,start,end,lines:[{line,text}],
+    text,clamped?,lint}`. `lint` only includes diagnostics whose start line falls in
+    `[start,end]` (offset/line 1-based from the lint runtime).
+  - `miniapp_replace {id, old?, new?, all?, occurrence?, startLine?, endLine?, range?}`:
+    exact text replace (first occurrence by default; `all:true` all; missing `old` →
+    `NOT_FOUND` advising `miniapp_read_lines`) or line-range replace (1-based inclusive
+    `startLine..endLine` or `range:{start,end}`; `endLine` past EOF → `E_VALIDATION`) →
+    `{ok,id,replaced,totalLines,lint}`.
+  - `miniapp_insert {id, startLine, content, position?:"before"|"after"}` (default
+    `after`; `1..lineCount+1`, `lineCount+1` appends at end) → `{ok,id,insertedAt,position,totalLines,lint}`.
+  - `miniapp_append {id, content}` (before the last `</body>` when present, else at EOF;
+    runtime injection stays idempotent) → `{ok,id,appendedTo:"body-end"|"file-end",totalLines,lint}`.
+- Screenshot tool: `miniapp_screenshot {instanceId?, appId?, id?, sessionId?, selector?}`
+  captures the target instance inside its iframe with the bundled SnapDOM
+  (`@zumer/snapdom` 3.12.0, inlined as a string asset `src/assets/snapdom-inline.ts` and
+  executed in the iframe) and returns `{ok,instanceId,width,height,bytes}` plus an image
+  content block. The host posts `fde2e:miniapp:screenshot {requestId, selector?, source}`
+  to the iframe, the runtime renders `documentElement` (or `selector`) to a PNG dataURL
+  and replies `fde2e:miniapp:screenshot-result {requestId, ok, dataUrl?, width?, height?,
+  bytes?, error?}` (separate 6MB message cap — regular bridge messages stay 64KB).
+  Codes: `HTML_APP_UNAVAILABLE`, `INVALID_SELECTOR`, `TARGET_NOT_FOUND`,
+  `SNAPDOM_UNAVAILABLE`, `SCREENSHOT_FAILED`, `SCREENSHOT_TOO_LARGE`, `HTML_APP_TIMEOUT`,
+  `HTML_APP_STALE`.
+- Automatic lint diagnostics: `miniapp_read_metadata`, `miniapp_read_lines`,
+  `miniapp_replace`/`insert`/`append`, `miniapp_create` and `miniapp_update` all return
+  `lint: {available, count, bySeverity:{error,warning,info}, diagnostics: LintDiagnostic[]
+  (first 20, compacted), truncated?}`. `LintDiagnostic` follows the shared protocol
+  (`source:'html'|'javascript'|'css'`, `ruleId`, `severity:'error'|'warning'|'info'`,
+  `message`, `location:{start:{line,column,offset},end?}`, optional `suggestion`/`fix`).
+  No diagnostics → `{available:true,count:0,bySeverity:{error:0,warning:0,info:0},diagnostics:[]}`.
+  The adapter (`src/services/miniapp/lintBridge.ts`) dynamically imports
+  `src/lint/index.ts`'s `lintHTML(html)` once the lint-runtime branch is merged; until then
+  (or on error) it reports `{available:false, diagnostics:[]}` and never fabricates
+  diagnostics. `setLintRunner(fn)` injects a runner for probes/tests. Tool results stay
+  clamped to 8KB; diagnostics are truncated to the first 20 with `count` always intact.
 - Background sessions: `session_list {backgroundOnly?}`, `session_send_message {sessionId, text, fromSessionId?}`,
   `session_stop {sessionId}`, `session_set_background {sessionId, background}`. Codes:
   `SESSION_BUSY`, `SESSION_NOT_FOUND`, `NOT_READY`, `SESSION_INJECT_FAILED`,
@@ -212,7 +275,11 @@ never restricted by the iframe whitelist):
     instance's own `app_*` tools are returned (e.g. an app with 7 DOM tools + 8 actions
     sees 15 tools); no trade/events/manager/session tools are shown.
   - The AI tool loop (`executeTool` without `iframe: true`) is not subject to this
-    whitelist and continues to see all tools (global registry stays 41 tools).
+    whitelist and continues to see all tools. Global registry: 24 `trade_*` + 5
+    `someevents_*` + 14 `miniapp_*` (`list/get/create/update/delete/run/stop/list_running`
+    + `read_metadata/read_lines/replace/insert/append/screenshot`) + 4 `session_*` + 7
+    `html_*` = **54 tools** (47 without the `html_*` registrations; `trade-registry-probe`
+    expects 47, `agent-runtime-probe`/`miniapp-shell-probe` expect 54 with `html_*`).
 
 ### Cross-session inbox (`session:inbox`)
 
@@ -244,12 +311,17 @@ removed (`someevents_unsub` returns `FORBIDDEN` for `session-inbox`).
 | `fde2e:miniapp:push-chat` | iframe → host | `{ text, options?: { system? } }` |
 | `fde2e:miniapp:notice` | iframe → host | `{ requestId, notice: { app?, title, text, command?, kind? }, options?: { run?: boolean } }` |
 | `fde2e:miniapp:notice-result` | host → iframe | `{ requestId, ok, result?: { sessionId, toolsCalled }, error? }` |
+| `fde2e:miniapp:env` | iframe → host / host → iframe | `{ env: { width, height, orientation, device }, seq? }` (updates + device/container hint) |
+| `fde2e:miniapp:screenshot` | host → iframe | `{ requestId, selector?, source }` (SnapDOM IIFE source for the iframe) |
+| `fde2e:miniapp:screenshot-result` | iframe → host | `{ requestId, ok, dataUrl?, width?, height?, bytes?, error? }` (≤6MB) |
 
 Limits: tool args ≤ 32 KB, tool result ≤ 8 KB, tool timeout 6 s
 (`html_wait` 12 s), bridge message ≤ 64 KB, `pushChat` text ≤ 4 KB,
 host-call prompt ≤ 16 KB, system ≤ 4 KB, maxTokens 1..1024, host-call timeout 60 s, notice text/command ≤ 2 KB,
 at most 2 concurrent host-call requests per app; up to 4 running mini-apps per session
-(64 KB result cap for `FDE2E_WEBMCP.call`). Notice payload limits: `text` non-empty
+(64 KB result cap for `FDE2E_WEBMCP.call`; screenshot result up to 6 MB on its own
+message type). `miniapp_read_lines` caps at 400 lines / 64 KB per call; edits cap
+`new`/`content` at 1 MB; `miniapp_replace` range mode caps 2000 lines. Notice payload limits: `text` non-empty
 ≤ 2048 bytes, `title` ≤ 120 bytes, `command` ≤ 2048 bytes, `app` ≤ 64 bytes, `kind`
 ∈ `info|move|result|hint|error`; invalid notices are dropped and answered with
 `{ ok: false, error: 'CHAT_FAILED' }` (never written to the session); timeout 60 s;
@@ -294,6 +366,51 @@ instance are queued/serialized so two turns never race on one session.
    for notice messages because the card header carries the source.
 5. Model projection guard (`reply.ts`): a notice message with empty `content` is
    assembled from `notice.text` (+ `[指令] notice.command`) instead of being dropped.
+
+## Host shell: iframe keepalive, mobile shell, DPR compensation
+
+- **Permanent iframe keepalive** (`src/services/miniapp/frameHost.ts`): each running
+  instance's `<iframe sandbox="allow-scripts" srcdoc=...>` is created once when the
+  instance starts and held permanently in a module-level fixed layer
+  `#fde2e-miniapp-frame-layer` (`position:fixed; inset:0; z-index:35; pointer-events:none`).
+  The panel renders only a slot (`[data-testid="miniapp-instance"]`); `attachMiniAppSlot`
+  registers the slot element and the layer positions the holder over the slot's
+  `getBoundingClientRect()` (the iframe node is **never moved between parents**, since
+  re-parenting an iframe reloads it in Chromium/WebKit — and `moveBefore` is
+  Chromium-only). Hiding (panel close, switching session, toggling the list view, mobile
+  "back to chat", switching tabs) sets the layer/holder to `display:none`; the same DOM
+  node, `contentWindow` and JS state survive and the page is **not reloaded**. Only
+  `stopMiniAppInstance`/`removeInstanceFrame` removes the node; source edits
+  (`syncInstanceRecord` → `syncInstanceFrameRecord`) update `srcdoc` only when
+  `injectedHtml` changed.
+- **Mobile shell** (`MiniAppPanel.tsx`): on <768px the panel is a fixed full-viewport page
+  (`position:fixed; height:var(--app-viewport-height,100dvh)`), header has
+  `miniapp-back-to-chat` (closes the panel without stopping instances → iframe stays in
+  the stash layer) and `miniapp-panel-session-switch` (opens a body-portaled session
+  picker `miniapp-session-picker` with `miniapp-session-picker-item` / `…-all` entries;
+  picking a session calls `selectSession`). Desktop keeps the right-side drawer with
+  `miniapp-panel-close` (`miniapp-reload`, `miniapp-toggle-list`, `miniapp-open-list` tab
+  entry stay available on both). New i18n keys: `miniAppBackToChat`,
+  `miniAppSessionSwitch`, `miniAppSessionListTitle`, `miniAppSessionListEmpty`,
+  `miniAppStashHint`, `toolStepScreenshotAlt`, `miniAppShotSize` (zh/en synced).
+- **DPR/container compensation**: Chromium's sandboxed OOPIF (opaque origin,
+  `sandbox="allow-scripts"`) under device emulation/DPR≠1 renders the child viewport
+  scaled by `1/dpr` (a 390×695 iframe reports `innerWidth=260`, causing the app to draw in
+  only ~2/3 × 2/3 of the slot — the mobile "1/4" report). The runtime posts its
+  `{width,height}` env; `frameHost.observeScale` locks `scale = env/rect` on first show
+  and enlarges the iframe's CSS size by `1/scale` (holder `overflow:hidden` clips the
+  excess), so the child viewport equals the slot and the page renders 1:1 full-width.
+  Real browsers without the bug give `scale=1` (no change). Desktop DPR=2 behaves the same
+  way (element 2× slot height).
+- **Tool-result images**: `miniapp_screenshot` returns `withToolImages(..., [{mediaType,
+  dataBase64}])`; `executeTool` exposes `outcome.images`; the store records
+  `resultImages` on the `tool_use` block and builds `tool_result` content as
+  `[{type:'text',text},{type:'image',source:{type:'base64',media_type,data}}]` (Anthropic
+  tool_result image content). `reply.ts#toolResultContent` replays them in history;
+  `context.ts` budgets images as a fixed 1600 tokens (not base64 length), and
+  `ReplyArea.ToolStepRow` shows thumbnail(s) (`tool-step-images`/`tool-step-image`, alt
+  text) rather than base64. The `document.modelContext` shim also exposes `images` as
+  dataURLs for the debug panel.
 
 ## Debug panel
 

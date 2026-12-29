@@ -48,6 +48,11 @@ import {
   MINIAPP_WEBMCP_MESSAGE,
   MINIAPP_WEBMCP_RESULT_MESSAGE,
   MINIAPP_EVENT_MESSAGE,
+  MINIAPP_ENV_MESSAGE,
+  MINIAPP_SCREENSHOT_MESSAGE,
+  MINIAPP_SCREENSHOT_RESULT_MESSAGE,
+  MAX_SCREENSHOT_MESSAGE_BYTES,
+  SCREENSHOT_TIMEOUT_MS,
   MINIAPP_WEBMCP_ARGS_MAX_BYTES,
   MINIAPP_WEBMCP_RESULT_MAX_BYTES,
   TOOL_TIMEOUT_MS,
@@ -59,6 +64,7 @@ import {
   getMiniApp,
   importMiniAppFromText,
   listMiniApps,
+  replaceMiniAppHtml,
   updateMiniAppMeta,
   type MiniAppMeta,
   type MiniAppRecord,
@@ -66,6 +72,15 @@ import {
 import { utf8ByteLength, truncateUtf8 } from './utf8.js'
 import { useSettings } from '../settings.js'
 import { pushMiniAppDebugLog, summarizeValue } from './debugLog.js'
+import {
+  applyInstanceEnv,
+  ensureInstanceFrame,
+  getInstanceFrame,
+  removeInstanceFrame,
+  syncInstanceFrameRecord,
+  type MiniAppFrameEnv,
+} from './frameHost.js'
+import { SNAPDOM_SOURCE } from '../../assets/snapdom-inline.js'
 
 export type MiniAppStatus = 'closed' | 'loading' | 'ready' | 'error'
 export type MiniAppInstanceStatus = 'loading' | 'ready' | 'error'
@@ -169,6 +184,28 @@ type InstanceInternal = {
   frame: Window | null
 }
 
+/**
+ * 模块级 iframe 保活：实例创建时即由 frameHost 创建并永久持有 iframe（不依赖 React 挂载），
+ * 面板槽位只是登记位置。无 DOM 环境（Node 探针）返回 null（探针直接 attachMiniAppFrame）。
+ */
+const ensureInstanceFrameMount = (instanceId: string, record: MiniAppRecord): void => {
+  try {
+    let mounted: HTMLIFrameElement | null = null
+    mounted = ensureInstanceFrame(instanceId, record, () => {
+      if (mounted) {
+        attachMiniAppFrame(instanceId, mounted)
+      }
+      markMiniAppLoaded(instanceId)
+    })
+    if (!mounted) {
+      return
+    }
+    attachMiniAppFrame(instanceId, mounted)
+  } catch {
+    // 非浏览器环境或 DOM 不可用：由能力测试/调用方自行 attachMiniAppFrame
+  }
+}
+
 const instanceInternals = new Map<string, InstanceInternal>()
 /** iframe contentWindow → instanceId（onWindowMessage 按来源路由） */
 const frameOwners = new Map<Window, string>()
@@ -239,6 +276,8 @@ export const syncInstanceRecord = (appId: string, record: MiniAppRecord): number
     const internal = instanceInternals.get(instance.instanceId)
     if (internal) {
       internal.record = record
+      // 模块级 iframe 宿主：只有 injectedHtml 变化才更新 srcdoc（重新加载该实例），否则不触碰 DOM
+      syncInstanceFrameRecord(instance.instanceId, record)
     }
   }
   useMiniApp.setState((state) => {
@@ -466,7 +505,7 @@ export const runMiniAppInSession = async (
   sessionId?: string | null,
   options: { record?: MiniAppRecord } = {}
 ): Promise<RunMiniAppResult> => {
-  const record = options.record ?? (await getMiniApp(appId).catch(() => undefined))
+  let record = options.record ?? (await getMiniApp(appId).catch(() => undefined))
   if (!record) {
     debugLog({
       category: 'lifecycle',
@@ -476,6 +515,18 @@ export const runMiniAppInSession = async (
       summary: `运行失败：小程序不存在 (${appId})`,
     })
     return { ok: false, code: 'MINIAPP_NOT_FOUND', message: '小程序不存在或已被删除' }
+  }
+  // 旧 runtime 版本（如 v3）的已存记录在运行时自动重新注入当前 runtime（env/screenshot 依赖 v4+）；
+  // 不改 updatedAt，再次运行时已是最新版本则跳过。失败时沿用原记录。
+  if (!options.record && record.runtimeVersion !== MINIAPP_RUNTIME_VERSION) {
+    try {
+      const refreshed = await replaceMiniAppHtml(record.id, record.html, { touch: false })
+      if (refreshed.ok) {
+        record = { ...refreshed.record, updatedAt: record.updatedAt }
+      }
+    } catch {
+      // 探针传入的临时 record 不在 IndexedDB 中：忽略
+    }
   }
   const resolvedSession = await resolveRunSessionId(sessionId, record.name)
   if (!resolvedSession.ok) {
@@ -514,6 +565,7 @@ export const runMiniAppInSession = async (
     error: null,
   }
   instanceInternals.set(instanceId, { record, frame: null })
+  ensureInstanceFrameMount(instanceId, record)
   writeInstances((state) => {
     const current = Object.prototype.hasOwnProperty.call(state, targetSessionId) ? state[targetSessionId] : []
     return { ...state, [targetSessionId]: [...current, instance] }
@@ -547,6 +599,7 @@ export const stopMiniAppInstance = (instanceId: string): boolean => {
     staleFrames.set(internal.frame, instanceId)
   }
   instanceInternals.delete(instanceId)
+  removeInstanceFrame(instanceId)
   const controllers = hostChatControllers.get(instanceId)
   if (controllers) {
     for (const controller of controllers) {
@@ -561,6 +614,7 @@ export const stopMiniAppInstance = (instanceId: string): boolean => {
     hostChatInFlightByInstance.delete(instanceId)
   }
   abortInstanceNotices(instanceId)
+  abortInstanceScreenshots(instanceId)
   for (const [requestId, pending] of [...pendingTools]) {
     if (pending.instanceId === instanceId) {
       pendingTools.delete(requestId)
@@ -1004,6 +1058,165 @@ export const markMiniAppLoaded = (instanceId?: string): void => {
     patchInstanceState(targetId, { status: 'ready' })
   }
 }
+
+// ---------------------------------------------------------------------------
+// screenshot: 宿主 → iframe（内嵌 SnapDOM）→ PNG dataURL
+// ---------------------------------------------------------------------------
+
+export type MiniAppScreenshotRequestOptions = RequestMiniAppToolOptions & {
+  selector?: string
+}
+
+export type MiniAppScreenshotResult = {
+  instanceId: string
+  dataUrl: string
+  width: number
+  height: number
+  bytes: number
+}
+
+type PendingScreenshot = {
+  resolve: (value: MiniAppScreenshotResult) => void
+  reject: (error: unknown) => void
+  timer: ReturnType<typeof setTimeout>
+  instanceId: string
+}
+
+const pendingScreenshots = new Map<string, PendingScreenshot>()
+let screenshotSeq = 0
+
+/**
+ * 请求目标实例截图：postMessage `fde2e:miniapp:screenshot` 到 iframe，runtime 用内嵌 SnapDOM
+ * 把 documentElement（或 selector）渲染成 PNG dataURL 回传（单独 6MB 上限，不占用 64KB 常规桥消息）。
+ * 失败返回稳定错误码：HTML_APP_UNAVAILABLE / HTML_APP_TIMEOUT / INVALID_SELECTOR / TARGET_NOT_FOUND /
+ * SNAPDOM_UNAVAILABLE / SCREENSHOT_FAILED / SCREENSHOT_TOO_LARGE / HTML_APP_STALE。
+ */
+export const requestMiniAppScreenshot = (
+  opts: MiniAppScreenshotRequestOptions = {}
+): Promise<MiniAppScreenshotResult> => {
+  const instanceId = resolveTargetInstanceId(opts)
+  const internal = instanceId ? instanceInternals.get(instanceId) : null
+  if (!instanceId || !internal || !internal.frame) {
+    return Promise.reject(new BridgeError('HTML_APP_UNAVAILABLE', '小程序未打开'))
+  }
+  const selector = typeof opts.selector === 'string' ? opts.selector.trim() : ''
+  if (selector.length > 200) {
+    return Promise.reject(new BridgeError('HTML_APP_ERROR', 'INVALID_SELECTOR'))
+  }
+  const requestId = `s${++screenshotSeq}-${Date.now().toString(36)}`
+  return new Promise<MiniAppScreenshotResult>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingScreenshots.delete(requestId)
+      reject(new BridgeError('HTML_APP_TIMEOUT', `截图在 ${SCREENSHOT_TIMEOUT_MS / 1000}s 内没有完成`))
+    }, SCREENSHOT_TIMEOUT_MS)
+    pendingScreenshots.set(requestId, { resolve, reject, timer, instanceId })
+    postToInstance(instanceId, {
+      type: MINIAPP_SCREENSHOT_MESSAGE,
+      requestId,
+      ...(selector ? { selector } : {}),
+      source: SNAPDOM_SOURCE,
+    })
+  })
+}
+
+/** 停止实例时拒绝其 pending 截图（HTML_APP_STALE） */
+const abortInstanceScreenshots = (instanceId: string): void => {
+  for (const [requestId, pending] of [...pendingScreenshots]) {
+    if (pending.instanceId !== instanceId) {
+      continue
+    }
+    pendingScreenshots.delete(requestId)
+    clearTimeout(pending.timer)
+    pending.reject(new BridgeError('HTML_APP_STALE', '小程序已关闭或切换'))
+  }
+}
+
+/** 解析 iframe 的 screenshot-result 消息（严格校验形状、dataURL 前缀与上限）；不合法返回 null */
+const parseScreenshotResultMessage = (
+  value: unknown
+): {
+  requestId: string
+  ok: boolean
+  dataUrl?: string
+  width?: number
+  height?: number
+  bytes?: number
+  error?: string
+} | null => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return null
+  }
+  const record = value as Record<string, unknown>
+  if (record.type !== MINIAPP_SCREENSHOT_RESULT_MESSAGE) {
+    return null
+  }
+  const requestId = typeof record.requestId === 'string' ? record.requestId : ''
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(requestId)) {
+    return null
+  }
+  if (typeof record.ok !== 'boolean') {
+    return null
+  }
+  if (!record.ok) {
+    const error = typeof record.error === 'string' && record.error ? record.error.slice(0, 80) : 'SCREENSHOT_FAILED'
+    return { requestId, ok: false, error }
+  }
+  const dataUrl = typeof record.dataUrl === 'string' ? record.dataUrl : ''
+  if (!dataUrl.startsWith('data:image/png;base64,') || !dataUrl.includes(',')) {
+    return null
+  }
+  if (utf8ByteLength(dataUrl) > MAX_SCREENSHOT_MESSAGE_BYTES) {
+    return { requestId, ok: false, error: 'SCREENSHOT_TOO_LARGE' }
+  }
+  const width = typeof record.width === 'number' && Number.isFinite(record.width) && record.width > 0
+    ? Math.round(record.width)
+    : 0
+  const height = typeof record.height === 'number' && Number.isFinite(record.height) && record.height > 0
+    ? Math.round(record.height)
+    : 0
+  const bytes = typeof record.bytes === 'number' && Number.isFinite(record.bytes) && record.bytes > 0
+    ? Math.round(record.bytes)
+    : Math.round(((dataUrl.length - dataUrl.indexOf(',') - 1) * 3) / 4)
+  return { requestId, ok: true, dataUrl, width, height, bytes }
+}
+
+/** 处理 iframe 上报的环境（DPR 自适配补偿；env 事件已由 runtime 自身驱动页面） */
+const handleEnvMessage = (instanceId: string, value: unknown): void => {
+  if (typeof value !== 'object' || value === null) {
+    return
+  }
+  const record = value as Record<string, unknown>
+  const raw = record.env
+  if (typeof raw !== 'object' || raw === null) {
+    return
+  }
+  const envRecord = raw as Record<string, unknown>
+  const width = Number(envRecord.width)
+  const height = Number(envRecord.height)
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return
+  }
+  const env: MiniAppFrameEnv = {
+    width: Math.round(width),
+    height: Math.round(height),
+    orientation: width > height ? 'landscape' : 'portrait',
+    device: envRecord.device === 'mobile' || envRecord.device === 'desktop'
+      ? envRecord.device
+      : width < 768
+        ? 'mobile'
+        : 'desktop',
+  }
+  try {
+    const iframe = getInstanceFrame(instanceId)
+    if (iframe && iframe.ownerDocument === (typeof document !== 'undefined' ? document : null)) {
+      applyInstanceEnv(instanceId, env)
+    }
+  } catch {
+    // 非 DOM 环境（Node 探针）忽略
+  }
+}
+
+export { attachMiniAppSlot, getFrameHostSnapshot, getInstanceOverlayContainer, disposeAllInstanceFrames } from './frameHost.js'
 
 // ---------------------------------------------------------------------------
 // host-call: FDE2E_HOST.call("chat", …)
@@ -1931,6 +2144,47 @@ const onWindowMessage = (event: MessageEvent) => {
   if (messageType === MINIAPP_NOTICE_MESSAGE) {
     const frameAtStart = instanceInternals.get(resolvedInstanceId)?.frame ?? source
     handleNotice(resolvedInstanceId, data, frameAtStart)
+    return
+  }
+
+  if (messageType === MINIAPP_ENV_MESSAGE) {
+    handleEnvMessage(resolvedInstanceId, data)
+    return
+  }
+
+  if (messageType === MINIAPP_SCREENSHOT_RESULT_MESSAGE) {
+    const result = parseScreenshotResultMessage(data)
+    if (!result) {
+      debugLog({
+        category: 'error',
+        direction: 'in',
+        name: 'screenshot',
+        ok: false,
+        summary: '截图结果消息协议错误，已丢弃',
+        payload: { requestId: (data as { requestId?: unknown }).requestId },
+      })
+      return
+    }
+    const pending = pendingScreenshots.get(result.requestId)
+    if (!pending) {
+      return
+    }
+    if (pending.instanceId !== resolvedInstanceId) {
+      return
+    }
+    pendingScreenshots.delete(result.requestId)
+    clearTimeout(pending.timer)
+    if (result.ok && result.dataUrl) {
+      pending.resolve({
+        instanceId: resolvedInstanceId,
+        dataUrl: result.dataUrl,
+        width: result.width ?? 0,
+        height: result.height ?? 0,
+        bytes: result.bytes ?? 0,
+      })
+    } else {
+      pending.reject(new BridgeError('HTML_APP_ERROR', result.error ?? 'SCREENSHOT_FAILED'))
+    }
     return
   }
 

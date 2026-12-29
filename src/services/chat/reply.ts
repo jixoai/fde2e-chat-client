@@ -292,6 +292,39 @@ const toUserParam = (message: UserMessage, resolveFile?: FilePartResolver): Mess
 }
 
 /**
+ * 工具结果 → tool_result content：有 resultImages 时输出多模态块数组
+ * [{type:'text',text}, {type:'image',source:{...}}]（Anthropic 协议允许 tool_result content 为块数组），
+ * 否则保持纯字符串。图片超过可选字节上限时省略（避免撑爆上下文/请求体）。
+ */
+export const TOOL_RESULT_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+
+export const toolResultContent = (
+  result: string,
+  images?: { mediaType: string; dataBase64: string }[]
+): ToolResultParam['content'] => {
+  const usable = (images ?? []).filter(
+    (item) =>
+      typeof item.mediaType === 'string' &&
+      item.mediaType.startsWith('image/') &&
+      typeof item.dataBase64 === 'string' &&
+      item.dataBase64.length > 0 &&
+      item.dataBase64.length <= TOOL_RESULT_IMAGE_MAX_BYTES
+  )
+  if (usable.length === 0) {
+    return result
+  }
+  return [
+    { type: 'text', text: result },
+    ...usable.map(
+      (item): ImageBlockParam => ({
+        type: 'image',
+        source: { type: 'base64', media_type: item.mediaType, data: item.dataBase64 },
+      })
+    ),
+  ]
+}
+
+/**
  * 把一条助手回复转成请求消息序列（Anthropic 协议）：
  * 文本与工具调用归入 assistant 消息；每个工具调用的结果作为下一条 user 消息的
  * tool_result 块；工具调用后的新文本另起 assistant 消息。不含思考块与联网搜索服务端块
@@ -337,13 +370,14 @@ export const toAssistantParams = (reply: AssistantMessage): MessageParam[] => {
         name: block.name,
         input: block.input,
       })
+      const content = toolResultContent(block.result ?? '', block.resultImages)
       if (block.result !== undefined && block.status === 'done') {
-        toolResults.push({ type: 'tool_result', tool_use_id: block.id, content: block.result })
+        toolResults.push({ type: 'tool_result', tool_use_id: block.id, content })
       } else if (block.result !== undefined) {
         toolResults.push({
           type: 'tool_result',
           tool_use_id: block.id,
-          content: block.result,
+          content,
           is_error: true,
         })
       }

@@ -235,14 +235,15 @@ const SearchRow = ({
   )
 }
 
-/** 客户端工具调用行：小程序工具 / DOM 工具 */
+/** 客户端工具调用行：小程序工具 / DOM 工具；带截图的工具结果展示缩略图，不渲染 base64 */
 const ToolStepRow = ({ step, isLast }: { step: ToolStep; isLast: boolean }) => {
   const t = useTranslate()
   const label = displayToolName(step.name)
   const wip = step.status === 'running'
   const failed = step.status === 'error'
+  const shots = step.resultImages ?? []
   return (
-    <div className={clsx(styles.row, !isLast && styles.withLine, styles.toolRow)}>
+    <div className={clsx(styles.row, !isLast && styles.withLine, styles.toolRow)} data-testid="tool-step-row" data-tool-name={step.name}>
       <span className={styles.rowIcon}>
         <IconBrowseOutline16 />
       </span>
@@ -254,6 +255,21 @@ const ToolStepRow = ({ step, isLast }: { step: ToolStep; isLast: boolean }) => {
             ? t('toolCallFailed')
             : t('toolCallDone')}
       </span>
+      {shots.length > 0 ? (
+        <span className={styles.toolShots} data-testid="tool-step-images">
+          {shots.slice(0, 3).map((image, index) => (
+            <img
+              key={index}
+              className={styles.toolShot}
+              src={`data:${image.mediaType};base64,${image.dataBase64}`}
+              alt={t('toolStepScreenshotAlt', { name: label })}
+              data-testid="tool-step-image"
+              loading="lazy"
+              decoding="async"
+            />
+          ))}
+        </span>
+      ) : null}
     </div>
   )
 }

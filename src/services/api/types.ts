@@ -133,10 +133,14 @@ export type ToolUseParam = {
   input: Record<string, unknown>
 }
 
+/** tool_result 的内容块（Anthropic 协议：文本 + 可选 image） */
+export type ToolResultContentBlock = TextBlockParam | ImageBlockParam
+
 export type ToolResultParam = {
   type: 'tool_result'
   tool_use_id: string
-  content: string
+  /** 纯文本，或多模态块数组（如 miniapp_screenshot 的文本 + PNG image） */
+  content: string | ToolResultContentBlock[]
   is_error?: boolean
 }
 

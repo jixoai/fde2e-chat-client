@@ -341,3 +341,29 @@
 .toolStatusFailed {
   color: var(--dsw-alias-state-error-primary);
 }
+
+/* 工具结果附图（miniapp_screenshot 的 PNG 缩略图；只显示缩略图，不显示 base64 文本） */
+.toolRow {
+  flex-wrap: wrap;
+  height: auto;
+  min-height: 30px;
+  row-gap: 4px;
+}
+
+.toolShots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+}
+
+.toolShot {
+  display: block;
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  background-color: var(--dsw-alias-markdown-placeholder);
+  object-fit: cover;
+}

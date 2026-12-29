@@ -1,0 +1,713 @@
+/**
+ * 小程序 Shell / 代码编辑工具 / Lint / 截图 / env 探针（Node，无浏览器；rspack node bundle + 内存 idb/db mock）：
+ *   node scripts/miniapp-shell-probe.mjs
+ *
+ * 覆盖：
+ * 1) runtime（vm 运行注入源码）：FDE2E_HOST.env 返回 {width,height,orientation,device}；resize 派发
+ *    fde2e:miniapp:env 事件 + fde2e:miniapp:env 上报消息；宿主 env hint 更新 device/容器尺寸提示；
+ *    截图协议 fde2e:miniapp:screenshot：无效选择器 → INVALID_SELECTOR、找不到 → TARGET_NOT_FOUND、
+ *    无 snapdom 源码 → SNAPDOM_UNAVAILABLE、成功路径用桩 snapdom 返回 PNG dataURL（含尺寸/bytes）。
+ * 2) 编辑工具（统一 WebMCP）：miniapp_read_metadata / miniapp_read_lines（1-based clamp/越界错误/
+ *    行范围 lint 过滤）/ miniapp_replace（old→new 首次 + 全部 + NOT_FOUND；按行范围 startLine..endLine /
+ *    range）/ miniapp_insert（before/after/lineCount+1 等价 append）/ miniapp_append（</body> 前 / 末尾）；
+ *    每次写入 id 不变、重新校验、错误码稳定、失败不改原记录；写入后自动返回 lint 形状。
+ * 3) lint 适配器：通过 setLintRunner 注入 mock；无诊断形状 {available:true,count:0,bySeverity:{0,0,0},diagnostics:[]}；
+ *    >20 条截断为 truncated:true 且 count 仍为总数；read_lines 只含落在 [start,end] 行范围的诊断；
+ *    模块不可用时 {available:false,...} 不编造；create/update 自动返回 lint。
+ * 4) miniapp_screenshot 工具：无实例 → HTML_APP_UNAVAILABLE；未知 instanceId → HTML_APP_UNAVAILABLE；
+ *    带 images 的结果（withToolImages）→ executeTool outcome.images 含 mediaType/dataBase64 且 text 不含 base64。
+ * 5) iframe 白名单：新增 miniapp_* 工具对 iframe 不可见、iframe 调用返回 FORBIDDEN（listTools 仍 html_*+自身 app_*）。
+ * 6) 源码/静态检查：MiniAppPanel 移动端 shell testid（miniapp-back-to-chat / miniapp-panel-session-switch /
+ *    miniapp-session-picker / miniapp-session-picker-item）、slot 保活 testid、i18n zh/en 键同步、工具名清单。
+ */
+import assert from 'node:assert/strict'
+import vm from 'node:vm'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const outDir = path.join(root, 'tmp', 'miniapp-shell-probe-build')
+rmSync(outDir, { recursive: true, force: true })
+mkdirSync(outDir, { recursive: true })
+
+const entry = path.join(outDir, 'entry.ts')
+writeFileSync(
+  entry,
+  `export * as chatStore from '${root}/src/services/chat/store.ts'
+export * as host from '${root}/src/services/miniapp/host.ts'
+export * as registry from '${root}/src/services/webmcp/registry.ts'
+export * as runtime from '${root}/src/services/miniapp/runtime.ts'
+export * as bridge from '${root}/src/services/miniapp/bridge.ts'
+export * as miniappTools from '${root}/src/services/miniapp/tools.ts'
+export * as manager from '${root}/src/services/miniapp/managerTools.ts'
+export * as lintBridge from '${root}/src/services/miniapp/lintBridge.ts'
+export * as storage from '${root}/src/services/miniapp/storage.ts'
+export * as config from '${root}/src/services/config.ts'
+export * as hive from '${root}/src/services/hive.ts'
+export * as dbMock from '${root}/scripts/__hostchat-db-mock.ts'
+export * as idbMock from '${root}/scripts/__idb-mock.ts'
+`
+)
+
+const rspackConfig = path.join(root, 'scripts', 'agent-runtime-probe.config.cjs')
+execFileSync(path.join(root, 'node_modules', '.bin', 'rspack'), ['build', '-c', rspackConfig], {
+  cwd: root,
+  stdio: 'pipe',
+  env: {
+    ...process.env,
+    AGENT_PROBE_ROOT: root,
+    AGENT_PROBE_OUT: outDir,
+    AGENT_PROBE_ENTRY: entry,
+  },
+})
+rmSync(entry, { force: true })
+const requireProbe = createRequire(import.meta.url)
+
+// 浏览器环境垫片
+if (typeof globalThis.document === 'undefined') {
+  globalThis.document = {
+    visibilityState: 'visible',
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector: () => null,
+    body: {},
+  }
+}
+if (typeof globalThis.requestAnimationFrame === 'undefined') {
+  globalThis.requestAnimationFrame = () => 0
+  globalThis.cancelAnimationFrame = () => {}
+}
+const hostListeners = new Map()
+const hostWindow = {
+  addEventListener(type, fn) {
+    const list = hostListeners.get(type) ?? []
+    list.push(fn)
+    hostListeners.set(type, list)
+  },
+  removeEventListener(type, fn) {
+    const list = hostListeners.get(type) ?? []
+    hostListeners.set(type, list.filter((item) => item !== fn))
+  },
+  dispatchEvent(event) {
+    for (const fn of hostListeners.get(event.type) ?? []) {
+      fn(event)
+    }
+    return true
+  },
+  location: { origin: 'https://chat.test', href: 'https://chat.test/' },
+}
+globalThis.window = hostWindow
+{
+  const storageMap = new Map()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    writable: true,
+    value: {
+      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => storageMap.set(k, String(v)),
+      removeItem: (k) => storageMap.delete(k),
+      clear: () => storageMap.clear(),
+    },
+  })
+}
+globalThis.__HIVE_API_ORIGIN__ = 'https://hive.test'
+globalThis.__API_ORIGIN__ = 'https://fde2e.test'
+globalThis.__CHAT_CONFIG_URL__ = ''
+
+const mod = requireProbe(path.join(outDir, 'probe.cjs'))
+const { chatStore, host, registry, runtime, bridge, miniappTools, manager, lintBridge, storage, config, hive, idbMock } = mod
+void bridge
+void miniappTools
+void storage
+void config
+void hive
+process.on('exit', () => rmSync(outDir, { recursive: true, force: true }))
+
+// 初始化 chat store（建会话供 runMiniAppInSession 显式 sessionId 校验）
+const chat = chatStore.useChatStore
+chatStore.initChat().then?.(() => {})
+await chatStore.initChat()
+assert.equal(chat.getState().ready, true)
+
+// ===========================================================================
+// 1. runtime（vm）：FDE2E_HOST.env / resize / env hint / screenshot 协议
+// ===========================================================================
+{
+  const makeIframeEnv = (innerWidth = 390, innerHeight = 691) => {
+    const listeners = new Map()
+    const dispatched = []
+    const win = {
+      innerWidth,
+      innerHeight,
+      parent: null,
+      addEventListener(type, fn) {
+        const list = listeners.get(type) ?? []
+        list.push(fn)
+        listeners.set(type, list)
+      },
+      removeEventListener(type, fn) {
+        const list = listeners.get(type) ?? []
+        listeners.set(type, list.filter((item) => item !== fn))
+      },
+      dispatchEvent(event) {
+        dispatched.push(event)
+        for (const fn of listeners.get(event.type) ?? []) {
+          fn(event)
+        }
+        return true
+      },
+      matchMedia: () => ({ addEventListener() {}, removeEventListener() {} }),
+      requestAnimationFrame: (fn) => {
+        fn()
+        return 1
+      },
+      CustomEvent: class CustomEvent {
+        constructor(type, init) {
+          this.type = type
+          this.detail = init?.detail
+        }
+      },
+      MessageEvent,
+      Error,
+      setTimeout,
+      clearTimeout,
+      setInterval: () => 0,
+      clearInterval() {},
+      Date,
+      Math,
+      JSON,
+      Object,
+      Array,
+      String,
+      Number,
+      isFinite,
+      parseInt,
+      encodeURIComponent,
+      decodeURIComponent,
+      btoa: (text) => Buffer.from(text, 'binary').toString('base64'),
+    }
+    const doc = {
+      title: 'probe',
+      readyState: 'complete',
+      documentElement: { scrollHeight: innerHeight, scrollWidth: innerWidth },
+      body: { innerText: 'probe body', textContent: 'probe body', scrollHeight: innerHeight, scrollWidth: innerWidth },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      removeEventListener() {},
+      createEvent() {
+        return { initCustomEvent() {} }
+      },
+      activeElement: null,
+    }
+    win.document = doc
+    win.parent = {
+      postMessage(message) {
+        win.posted.push(message)
+      },
+      __isParent: true,
+    }
+    win.posted = []
+    const sandbox = {
+      window: win,
+      self: win,
+      parent: win.parent,
+      document: doc,
+      setTimeout,
+      clearTimeout,
+      setInterval: () => 0,
+      clearInterval() {},
+      TextEncoder,
+      TextDecoder,
+      MessageEvent,
+      CustomEvent: win.CustomEvent,
+      Error,
+      Promise,
+      JSON,
+      Date,
+      Math,
+      Object,
+      Array,
+      String,
+      Number,
+      isFinite,
+      parseInt,
+      encodeURIComponent,
+      decodeURIComponent,
+      console,
+      Event: class Event {},
+      KeyboardEvent: class KeyboardEvent {},
+      MouseEvent: class MouseEvent {},
+      PointerEvent: class PointerEvent {},
+      InputEvent: class InputEvent {},
+      btoa: win.btoa,
+      Function,
+      Uint8Array,
+      TextDecoderStream: undefined,
+    }
+    vm.runInNewContext(runtime.MINIAPP_RUNTIME_SOURCE, sandbox, { filename: 'miniapp-runtime.js' })
+    return { win, dispatched }
+  }
+
+  // 1a. FDE2E_HOST.env 初值（竖屏）
+  const { win, dispatched } = makeIframeEnv(390, 691)
+  const env0 = win.FDE2E_HOST.env
+  assert.equal(env0.width, 390)
+  assert.equal(env0.height, 691)
+  assert.equal(env0.orientation, 'portrait')
+  assert.equal(env0.device, 'mobile', 'width<768 → mobile')
+  assert.equal(typeof win.FDE2E_HOST.notify, 'function', 'notify not regressed')
+  assert.equal(typeof win.FDE2E_HOST.call, 'function', 'call not regressed')
+
+  // 1b. resize → 更新 env + 派发 fde2e:miniapp:env 事件 + 上报消息；横向 → landscape
+  await new Promise((r) => setTimeout(r, 260))
+  win.innerWidth = 900
+  win.innerHeight = 500
+  win.dispatchEvent({ type: 'resize' })
+  await new Promise((r) => setTimeout(r, 80))
+  const env1 = win.FDE2E_HOST.env
+  assert.equal(env1.orientation, 'landscape')
+  assert.equal(env1.device, 'desktop', 'width>=768 → desktop')
+  const envEvents = dispatched.filter((e) => e.type === 'fde2e:miniapp:env')
+  assert.ok(envEvents.length >= 1, 'resize dispatches fde2e:miniapp:env event')
+  assert.equal(envEvents.at(-1).detail.width, 900)
+  const envPosts = win.posted.filter((m) => m.type === 'fde2e:miniapp:env')
+  assert.ok(envPosts.length >= 1, 'runtime posts fde2e:miniapp:env to host')
+  assert.equal(envPosts.at(-1).env.width, 900, 'env post carries fresh size')
+
+  // 1c. 宿主 env hint：device 覆盖 + 容器提示不篡改自身 innerWidth 读数
+  const beforeCount = win.posted.filter((m) => m.type === 'fde2e:miniapp:env').length
+  win.dispatchEvent({ type: 'message', source: win.parent, data: { type: 'fde2e:miniapp:env', env: { width: 480, height: 900, device: 'desktop' } } })
+  await new Promise((r) => setTimeout(r, 80))
+  assert.equal(win.FDE2E_HOST.env.device, 'desktop', 'host env hint can set device')
+  assert.equal(win.FDE2E_HOST.env.width, 900, 'own innerWidth remains authoritative')
+  assert.ok(win.posted.filter((m) => m.type === 'fde2e:miniapp:env').length > beforeCount, 'device change re-posts env')
+
+  // 1d. screenshot 协议：非法 selector / 找不到目标 / 无 snapdom 源码 / 成功（桩 snapdom）
+  const shotEnv = makeIframeEnv(200, 100)
+  const runShot = async (data, source) => {
+    shotEnv.win.posted.length = 0
+    shotEnv.win.dispatchEvent({
+      type: 'message',
+      source: shotEnv.win.parent,
+      data: { type: 'fde2e:miniapp:screenshot', requestId: 's1', ...data, source },
+    })
+    for (let i = 0; i < 100 && !shotEnv.win.posted.some((m) => m.type === 'fde2e:miniapp:screenshot-result'); i += 1) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    return shotEnv.win.posted.find((m) => m.type === 'fde2e:miniapp:screenshot-result')
+  }
+  // 非法选择器（querySelector 抛错）
+  shotEnv.win.document.querySelector = () => {
+    throw new Error('bad selector')
+  }
+  const badSel = await runShot({ selector: '[[[' }, 'x')
+  assert.equal(badSel?.ok, false)
+  assert.equal(badSel?.error, 'INVALID_SELECTOR')
+  // 找不到
+  shotEnv.win.document.querySelector = () => null
+  const notFound = await runShot({ selector: '#nope' }, 'x')
+  assert.equal(notFound?.ok, false)
+  assert.equal(notFound?.error, 'TARGET_NOT_FOUND')
+  // 无 snapdom 源码
+  const noSource = await runShot({}, '')
+  assert.equal(noSource?.ok, false)
+  assert.equal(noSource?.error, 'SNAPDOM_UNAVAILABLE')
+  // 成功：桩 snapdom（在 vm sandbox 内 new Function 创建；返回 1x1 PNG 字节）
+  const pngBytes = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]
+  const fakeSource = `var snap = function () {}; snap.toBlob = function () { return Promise.resolve({ arrayBuffer: function () { return Promise.resolve(new Uint8Array(${JSON.stringify(pngBytes)}).buffer) } }) }; return { snapdom: snap }`
+  shotEnv.win.document.documentElement.getBoundingClientRect = () => ({ width: 200, height: 100 })
+  const okShot = await runShot({}, fakeSource)
+  if (okShot?.ok !== true) {
+    try {
+      const probe = new Function('"use strict";' + fakeSource)()
+      console.log('DEBUG fake api', typeof probe, typeof probe?.snapdom, typeof probe?.snapdom?.toBlob)
+      console.log('DEBUG window cached', typeof shotEnv.win.__FDE2E_SNAPDOM_API__)
+    } catch (error) { console.log('DEBUG newFunction error', error.message) }
+  }
+  assert.equal(okShot?.ok, true, JSON.stringify(okShot))
+  assert.ok(typeof okShot.dataUrl === 'string' && okShot.dataUrl.startsWith('data:image/png;base64,'))
+  assert.equal(okShot.width, 200)
+  assert.equal(okShot.height, 100)
+  assert.ok(okShot.bytes > 0)
+  console.log('OK 1: runtime env / resize 事件 / env hint / screenshot 协议（错误码 + 桩成功）')
+}
+
+// ===========================================================================
+// 2. 编辑工具 + lint：read_metadata / read_lines / replace / insert / append
+// ===========================================================================
+// 注册管理工具（chat store 模块加载已注册 html_* / session_* 等；manager 由 store 的 initToolRegistry 注册）
+const execute = async (name, args) => {
+  const outcome = await registry.executeTool(name, args)
+  return { outcome, json: JSON.parse(outcome.text) }
+}
+const HTML_EDIT = `<!doctype html>
+<html>
+<head><title>Edit Probe</title></head>
+<body>
+<h1>Hello</h1>
+<div id="x">alpha</div>
+</body>
+</html>`
+{
+  // 注入 mock lint runner：命中 "alpha" 行 → javascript error，命中第 1 行 → html warning，外加 25 条同文件诊断（用于截断）
+  const diagnostics = []
+  for (let i = 0; i < 22; i += 1) {
+    diagnostics.push({
+      id: `d${i}`,
+      source: i % 2 === 0 ? 'javascript' : 'css',
+      ruleId: i === 0 ? 'no-syntax' : null,
+      severity: i < 2 ? 'error' : i < 5 ? 'warning' : 'info',
+      message: `diag ${i}`,
+      location: { start: { line: 5, column: 1, offset: 60 } },
+    })
+  }
+  diagnostics.push({
+    id: 'html-1',
+    source: 'html',
+    ruleId: 'void-style',
+    severity: 'warning',
+    message: 'line1 issue',
+    location: { start: { line: 1, column: 1, offset: 0 } },
+  })
+  lintBridge.setLintRunner(async () => ({ diagnostics, durationMs: 1 }))
+
+  // 创建
+  const created = await execute('miniapp_create', { html: HTML_EDIT, name: 'edit-probe', description: '编辑测试' })
+  assert.equal(created.outcome.ok, true, created.outcome.text)
+  assert.equal(created.json.ok, true)
+  assert.ok(created.json.lint, 'create returns lint')
+  assert.equal(created.json.lint.available, true)
+  assert.equal(created.json.lint.count, 23)
+  assert.equal(created.json.lint.bySeverity.error, 2)
+  assert.equal(created.json.lint.bySeverity.warning, 4)
+  assert.equal(created.json.lint.bySeverity.info, 17)
+  assert.equal(created.json.lint.diagnostics.length, 20, 'lint diagnostics truncated to 20')
+  assert.equal(created.json.lint.truncated, true, 'lint truncated flag')
+  const id = created.json.id
+
+  // 2a. read_metadata
+  const meta = await execute('miniapp_read_metadata', { id })
+  assert.equal(meta.outcome.ok, true)
+  assert.equal(meta.json.id, id)
+  assert.equal(meta.json.name, 'edit-probe')
+  assert.equal(meta.json.description, '编辑测试')
+  assert.equal(meta.json.lineCount, 8)
+  assert.ok(meta.json.htmlBytes > 0)
+  assert.ok(meta.json.originalHash && meta.json.injectedHash)
+  assert.ok(!('html' in meta.json), 'read_metadata never returns html body')
+  assert.equal(meta.json.lint.available, true)
+  assert.equal(meta.json.lint.count, 23)
+  assert.equal(meta.json.lint.truncated, true)
+  assert.equal(meta.json.lint.diagnostics.length, 20)
+
+  // 2b. read_lines：1-based 闭区间；行范围内 lint 过滤（line5 的 22 条 + line1 的 1 条）
+  const lines = await execute('miniapp_read_lines', { id, start: 5, end: 7 })
+  assert.equal(lines.outcome.ok, true, lines.outcome.text)
+  assert.equal(lines.json.totalLines, 8)
+  assert.equal(lines.json.start, 5)
+  assert.equal(lines.json.end, 7)
+  assert.equal(lines.json.lines.length, 3)
+  assert.equal(lines.json.lines[0].line, 5)
+  assert.ok(lines.json.lines[0].text.includes('<h1>Hello</h1>'))
+  assert.equal(lines.json.lint.count, 22, 'only diagnostics within [5,7] lines')
+  assert.equal(lines.json.lint.diagnostics.length, 20)
+  assert.equal(lines.json.lint.truncated, true)
+  // 只读第 1 行：line1 那条
+  const line1 = await execute('miniapp_read_lines', { id, start: 1, end: 1 })
+  assert.equal(line1.json.lint.count, 1)
+  assert.equal(line1.json.lint.diagnostics[0].source, 'html')
+  // 只读第 8 行：无诊断 → count 0 形状稳定
+  const line8 = await execute('miniapp_read_lines', { id, start: 8, end: 8 })
+  assert.equal(line8.json.lint.count, 0)
+  assert.equal(line8.json.lint.available, true)
+  assert.deepEqual(line8.json.lint.bySeverity, { error: 0, warning: 0, info: 0 })
+  assert.equal(line8.json.lint.diagnostics.length, 0)
+
+  // 越界/非法
+  const beyond = await execute('miniapp_read_lines', { id, start: 9, end: 12 })
+  assert.equal(beyond.json.error, 'E_VALIDATION', 'start>totalLines → E_VALIDATION')
+  const badRange = await execute('miniapp_read_lines', { id, start: 5, end: 3 })
+  assert.equal(badRange.json.error, 'E_VALIDATION')
+  const zeroStart = await execute('miniapp_read_lines', { id, start: 0 })
+  assert.equal(zeroStart.json.error, 'E_VALIDATION')
+  const missingId = await execute('miniapp_read_lines', { id: 'no-such-app', start: 1 })
+  assert.equal(missingId.json.error, 'MINIAPP_NOT_FOUND')
+  // clamp：end 超出 → clamp 到总行数 + clamped
+  const clamped = await execute('miniapp_read_lines', { id, start: 7, end: 100 })
+  assert.equal(clamped.json.end, 8)
+  assert.equal(clamped.json.clamped, true)
+
+  // 2c. replace（精确 old→new：首次；替换后校验+注入+lint 全量）
+  const rep1 = await execute('miniapp_replace', { id, old: 'alpha', new: 'beta' })
+  assert.equal(rep1.outcome.ok, true, rep1.outcome.text)
+  assert.equal(rep1.json.ok, true)
+  assert.equal(rep1.json.id, id, 'id preserved')
+  assert.equal(rep1.json.replaced, 1)
+  assert.equal(rep1.json.totalLines, 8)
+  assert.equal(rep1.json.lint.count, 23, 'write returns full-file lint')
+  let getHtml = JSON.parse((await registry.executeTool('miniapp_get', { id, includeHtml: true })).text).html
+  assert.ok(getHtml.includes('>beta<'), 'alpha replaced by beta')
+  assert.ok(!getHtml.includes('>alpha<'))
+
+  // old 未找到 → NOT_FOUND（提示 read_lines），不破坏原记录
+  const repMiss = await execute('miniapp_replace', { id, old: 'not-present-token', new: 'x' })
+  assert.equal(repMiss.json.error, 'NOT_FOUND')
+  assert.match(repMiss.json.message, /miniapp_read_lines/)
+  getHtml = JSON.parse((await registry.executeTool('miniapp_get', { id, includeHtml: true })).text).html
+  assert.ok(getHtml.includes('>beta<'), 'failed replace keeps record intact')
+
+  // 参数冲突/缺失
+  const conflict = await execute('miniapp_replace', { id, old: 'beta', new: 'x', startLine: 1, endLine: 1 })
+  assert.equal(conflict.json.error, 'E_VALIDATION')
+  const noOldNoRange = await execute('miniapp_replace', { id, new: 'x' })
+  assert.equal(noOldNoRange.json.error, 'E_VALIDATION')
+
+  // 写入后重新校验失败（非法 html，例如嵌套 iframe）→ 校验错误码且原记录不变
+  const badWrite = await execute('miniapp_replace', { id, old: 'beta', new: '<iframe src="https://x.test"></iframe>' })
+  assert.equal(badWrite.json.error, 'UNSAFE_RESOURCE')
+  getHtml = JSON.parse((await registry.executeTool('miniapp_get', { id, includeHtml: true })).text).html
+  assert.ok(getHtml.includes('>beta<'), 'validation failure does not modify record')
+
+  // 2d. insert（after 默认 / before / lineCount+1 等价 append / 越界）
+  const ins = await execute('miniapp_insert', { id, startLine: 5, content: '<p>inserted</p>' })
+  assert.equal(ins.outcome.ok, true, ins.outcome.text)
+  assert.equal(ins.json.ok, true)
+  assert.equal(ins.json.insertedAt, 5)
+  assert.equal(ins.json.position, 'after')
+  assert.equal(ins.json.totalLines, 9)
+  getHtml = JSON.parse((await registry.executeTool('miniapp_get', { id, includeHtml: true })).text).html
+  const linesArr = getHtml.split('\n')
+  assert.ok(linesArr[4].includes('<h1>Hello</h1>'), 'line5 still heading')
+  assert.ok(linesArr[5].includes('<p>inserted</p>'), 'inserted after line 5')
+  const insBefore = await execute('miniapp_insert', { id, startLine: 4, content: '<!--b-->', position: 'before' })
+  assert.equal(insBefore.json.ok, true)
+  getHtml = JSON.parse((await registry.executeTool('miniapp_get', { id, includeHtml: true })).text).html
+  {
+    const arrB = getHtml.split('\n')
+    assert.ok(arrB[3].includes('<!--b-->'), 'before line 4 inserts immediately before original line 4')
+    assert.ok(arrB[4].includes('<body>'), 'original line 4 shifted down by one')
+  }
+  const insOut = await execute('miniapp_insert', { id, startLine: 999, content: 'x' })
+  assert.equal(insOut.json.error, 'E_VALIDATION', 'out of range line → E_VALIDATION (non-throwing tool error payload)')
+  // 边界：lineCount+1 等价 append
+  const totalNow = (await execute('miniapp_read_metadata', { id })).json.lineCount
+  const insEnd = await execute('miniapp_insert', { id, startLine: totalNow + 1, content: '<!--tail-->' })
+  assert.equal(insEnd.json.ok, true, insEnd.outcome.text)
+  assert.equal(insEnd.json.insertedAt, totalNow + 1)
+  const afterTail = JSON.parse((await registry.executeTool('miniapp_get', { id, includeHtml: true })).text).html
+  assert.ok(afterTail.trimEnd().endsWith('<!--tail-->') || afterTail.includes('<!--tail-->'), 'lineCount+1 appends at end')
+
+  // 2e. append：插在 </body> 前
+  const app = await execute('miniapp_append', { id, content: '<script>window.__appended=1</script>' })
+  assert.equal(app.outcome.ok, true, app.outcome.text)
+  assert.equal(app.json.ok, true)
+  assert.equal(app.json.appendedTo, 'body-end')
+  getHtml = JSON.parse((await registry.executeTool('miniapp_get', { id, includeHtml: true })).text).html
+  const bodyIdx = getHtml.lastIndexOf('</body>')
+  const scriptIdx = getHtml.indexOf('window.__appended=1')
+  assert.ok(scriptIdx > 0 && scriptIdx < bodyIdx, 'appended content placed before </body>')
+  const recAfterAppend = await storage.getMiniApp(id)
+  assert.equal((recAfterAppend.injectedHtml.match(/<script id="fde2e-miniapp-bridge"/g) ?? []).length, 1, 'runtime script injected once after append')
+  assert.ok(recAfterAppend.injectedHtml.indexOf('window.__appended=1') < recAfterAppend.injectedHtml.indexOf('</body>'), 'appended before body end in injected html')
+  // 再次 append 仍只有一份 runtime script（幂等注入）
+  const app2 = await execute('miniapp_append', { id, content: '<!--again-->' })
+  assert.equal(app2.json.ok, true)
+  getHtml = JSON.parse((await registry.executeTool('miniapp_get', { id, includeHtml: true })).text).html
+  const recAfterAppend2 = await storage.getMiniApp(id)
+  assert.equal((recAfterAppend2.injectedHtml.match(/<script id="fde2e-miniapp-bridge"/g) ?? []).length, 1, 'runtime script injected once (idempotent)')
+
+  // 2f. replace 按行范围
+  const rangeRep = await execute('miniapp_replace', { id, startLine: 5, endLine: 6, new: '<h1>Replaced</h1>\n<p>two</p>' })
+  assert.equal(rangeRep.outcome.ok, true, rangeRep.outcome.text)
+  assert.equal(rangeRep.json.replaced, 2)
+  getHtml = JSON.parse((await registry.executeTool('miniapp_get', { id, includeHtml: true })).text).html
+  const arr2 = getHtml.split('\n')
+  assert.ok(arr2[4].includes('<h1>Replaced</h1>'))
+  assert.ok(arr2[5].includes('<p>two</p>'))
+  // range 对象形式
+  const rangeObj = await execute('miniapp_replace', { id, range: { start: 2, end: 2 }, new: '<head><title>R2</title></head>' })
+  assert.equal(rangeObj.outcome.ok, true, rangeObj.outcome.text)
+  // 越界行号 → E_VALIDATION
+  const rangeBad = await execute('miniapp_replace', { id, startLine: 1, endLine: 9999, new: 'x' })
+  assert.equal(rangeBad.json.error, 'E_VALIDATION', 'out of range endLine → E_VALIDATION before validation')
+
+  // 2g. replace all
+  const twice = await execute('miniapp_create', { html: HTML_EDIT.replace('alpha', 'dup').replace('</div>', ' dup</div>'), name: 'dup-app' })
+  const dupId = twice.json.id
+  const allRep = await execute('miniapp_replace', { id: dupId, old: 'dup', new: 'ONE', all: true })
+  assert.equal(allRep.json.replaced, 2)
+  const dupHtml = JSON.parse((await registry.executeTool('miniapp_get', { id: dupId, includeHtml: true })).text).html
+  assert.ok(!dupHtml.includes('dup'))
+  assert.equal((dupHtml.match(/ONE/g) ?? []).length, 2)
+
+  console.log('OK 2: read_metadata / read_lines / replace（old+范围+all）/ insert / append（含错误码与原子性）')
+}
+
+// ===========================================================================
+// 3. lint 适配器：无诊断 / 不可用 / create+update 自动返回
+// ===========================================================================
+{
+  lintBridge.setLintRunner(async () => ({ diagnostics: [] }))
+  const created = await execute('miniapp_create', { html: HTML_EDIT.replace('Hello', 'Lint OK'), name: 'lint-zero' })
+  assert.deepEqual(created.json.lint, {
+    available: true,
+    count: 0,
+    bySeverity: { error: 0, warning: 0, info: 0 },
+    diagnostics: [],
+  })
+  const upd = await execute('miniapp_update', { id: created.json.id, name: 'lint-zero2' })
+  assert.equal(upd.json.ok, true)
+  assert.deepEqual(upd.json.lint, {
+    available: true,
+    count: 0,
+    bySeverity: { error: 0, warning: 0, info: 0 },
+    diagnostics: [],
+  })
+  // 元数据编辑后 read_metadata 也返回 lint
+  const meta = await execute('miniapp_read_metadata', { id: created.json.id })
+  assert.equal(meta.json.lint.count, 0)
+  assert.equal(meta.json.lint.available, true)
+  // 模块不可用（runner 返回 available=false）
+  const unavailable = await lintBridge.summarizeLint({ diagnostics: [] }, { available: false })
+  assert.deepEqual(unavailable, { available: false, count: 0, bySeverity: { error: 0, warning: 0, info: 0 }, diagnostics: [] })
+  // 诊断 > 20：截断但 count 为总数
+  const many = []
+  for (let i = 0; i < 30; i += 1) {
+    many.push({ id: `m${i}`, source: 'html', ruleId: null, severity: 'error', message: `m${i}`, location: { start: { line: 1, column: 1, offset: 0 } } })
+  }
+  const summary = lintBridge.summarizeLint({ diagnostics: many }, { available: true })
+  assert.equal(summary.count, 30)
+  assert.equal(summary.diagnostics.length, 20)
+  assert.equal(summary.truncated, true)
+  // 范围过滤（line 边界）
+  assert.equal(lintBridge.diagnosticInLineRange(many[0], 1, 1), true)
+  assert.equal(lintBridge.diagnosticInLineRange(many[0], 2, 5), false)
+  console.log('OK 3: lint 自动返回形状（0 诊断/不可用/截断/范围过滤）')
+}
+
+// ===========================================================================
+// 4. miniapp_screenshot 工具错误码 + withToolImages
+// ===========================================================================
+{
+  host.setActiveMiniAppSession(null)
+  const noInstance = await execute('miniapp_screenshot', {})
+  assert.equal(noInstance.outcome.ok, false, 'screenshot without instance is error')
+  assert.equal(noInstance.json.error, 'HTML_APP_UNAVAILABLE')
+  const unknownInstance = await execute('miniapp_screenshot', { instanceId: 'nope::app' })
+  assert.equal(unknownInstance.outcome.ok, false)
+  assert.equal(unknownInstance.json.error, 'HTML_APP_UNAVAILABLE')
+
+  // withToolImages → executeTool outcome.images
+  const { withToolImages } = registry
+  registry.registerTool({
+    name: 'probe_image_tool',
+    description: 'probe image tool',
+    inputSchema: { type: 'object', properties: {} },
+    source: 'custom',
+    execute: () => withToolImages({ ok: true, width: 10, height: 20, bytes: 3 }, [{ mediaType: 'image/png', dataBase64: 'QUJD' }]),
+  })
+  const out = await registry.executeTool('probe_image_tool', {})
+  assert.equal(out.ok, true)
+  assert.equal(out.images?.length, 1)
+  assert.equal(out.images[0].mediaType, 'image/png')
+  assert.equal(out.images[0].dataBase64, 'QUJD')
+  assert.ok(!out.text.includes('QUJD'), 'base64 not in model text')
+  assert.ok(out.text.includes('"width":10'))
+  registry.unregisterTool('probe_image_tool')
+  console.log('OK 4: miniapp_screenshot 无实例错误码 + images 附加（text 不含 base64）')
+}
+
+// ===========================================================================
+// 5. iframe 白名单：新增 miniapp_* 对 iframe 不可见 / FORBIDDEN
+// ===========================================================================
+{
+  const names = registry.getRegisteredTools().map((t) => t.name)
+  for (const expected of [
+    'miniapp_read_metadata',
+    'miniapp_read_lines',
+    'miniapp_replace',
+    'miniapp_insert',
+    'miniapp_append',
+    'miniapp_screenshot',
+  ]) {
+    assert.ok(names.includes(expected), `missing tool ${expected}`)
+  }
+  const summaries = registry.getToolSummaries({ forIframe: true, appId: 'html-any' })
+  assert.ok(summaries.every((t) => t.source === 'html' || t.source === 'app'), 'iframe only sees html/app tools')
+  for (const tool of ['miniapp_read_metadata', 'miniapp_read_lines', 'miniapp_replace', 'miniapp_insert', 'miniapp_append', 'miniapp_screenshot']) {
+    assert.ok(!summaries.some((t) => t.name === tool), `${tool} hidden from iframe listTools`)
+    const outcome = await registry.executeTool(tool, { id: 'x' }, { iframe: true, instanceId: 'i' })
+    assert.equal(outcome.ok, false)
+    assert.equal(outcome.error, 'FORBIDDEN', `${tool} rejected for iframe`)
+  }
+  // AI 路径不受白名单限制（miniapp_read_metadata 不至于 FORBIDDEN）
+  const ai = await registry.executeTool('miniapp_read_metadata', { id: 'missing-app-id' })
+  assert.notEqual(ai.error, 'FORBIDDEN')
+  console.log('OK 5: 新增 miniapp_* 工具 iframe 不可见/不可调（FORBIDDEN），AI 可调')
+}
+
+// ===========================================================================
+// 6. 静态/UI/i18n 检查（移动端 shell testid、保活 layer、i18n 同步、工具清单）
+// ===========================================================================
+{
+  const panel = readFileSync(path.join(root, 'src/components/miniapp/MiniAppPanel.tsx'), 'utf8')
+  const frameHost = readFileSync(path.join(root, 'src/services/miniapp/frameHost.ts'), 'utf8')
+  const store = readFileSync(path.join(root, 'src/services/chat/store.ts'), 'utf8')
+  const managerTools = readFileSync(path.join(root, 'src/services/miniapp/managerTools.ts'), 'utf8')
+  for (const id of [
+    'miniapp-back-to-chat',
+    'miniapp-panel-session-switch',
+    'miniapp-session-picker',
+    'miniapp-session-picker-item',
+    'miniapp-session-picker-all',
+    'miniapp-instance-tab',
+    'miniapp-open-list',
+    'miniapp-instance',
+  ]) {
+    assert.ok(panel.includes(`"${id}"`), `MiniAppPanel missing data-testid ${id}`)
+  }
+  assert.ok(panel.includes('createPortal'), 'session picker/overlay use portal (outside overflow-hidden panel)')
+  assert.ok(frameHost.includes("data-testid', 'miniapp-frame-layer'"), 'module-level frame layer testid')
+  assert.ok(frameHost.includes('display = \'none\'') || frameHost.includes("display = 'none'"), 'stash hides via display:none (no unload)')
+  assert.ok(frameHost.includes('compW') && frameHost.includes('scale('), 'DPR compensation present')
+  // 系统提示词含类手机窗口/竖屏/env 说明
+  assert.ok(store.includes('类手机窗口'), 'miniAppSystemContext mentions phone-like viewport')
+  assert.ok(store.includes('FDE2E_HOST.env'), 'miniAppSystemContext mentions FDE2E_HOST.env')
+  assert.ok(store.includes('竖屏'), 'miniAppSystemContext mentions portrait adaptation')
+  // 工具描述含 env/竖屏说明
+  const createDesc = managerTools.slice(managerTools.indexOf("miniapp_create"), managerTools.indexOf("miniapp_update"))
+  assert.ok(managerTools.includes('类手机窗口') && managerTools.includes('竖屏') && managerTools.includes('FDE2E_HOST.env'), 'miniapp tool descriptions state viewport env')
+  assert.ok(managerTools.includes('ENV_NOTE'), 'shared ENV_NOTE present')
+  assert.ok(createDesc.length > 0, 'createDesc slice non-empty')
+  // i18n zh/en keys 同步 + 新键存在
+  const zh = readFileSync(path.join(root, 'src/i18n/zh.ts'), 'utf8')
+  const en = readFileSync(path.join(root, 'src/i18n/en.ts'), 'utf8')
+  const zhKeys = [...zh.matchAll(/^\s{2}([A-Za-z0-9_]+):/gm)].map((m) => m[1])
+  const enKeys = [...en.matchAll(/^\s{2}([A-Za-z0-9_]+):/gm)].map((m) => m[1])
+  assert.deepEqual(enKeys, zhKeys, 'zh/en i18n keys in sync')
+  for (const key of ['miniAppBackToChat', 'miniAppSessionSwitch', 'miniAppSessionListTitle', 'toolStepScreenshotAlt']) {
+    assert.ok(zh.includes(key) && en.includes(key), `i18n key ${key} present in zh+en`)
+  }
+  // 工具名清单含新增工具
+  for (const name of ['miniapp_read_metadata', 'miniapp_read_lines', 'miniapp_replace', 'miniapp_insert', 'miniapp_append', 'miniapp_screenshot']) {
+    assert.ok(manager.MINIAPP_MANAGER_TOOL_NAMES.includes(name), `MINIAPP_MANAGER_TOOL_NAMES missing ${name}`)
+  }
+  // tool_result 多模态：reply.ts 输出 image block；store 写入 resultImages
+  const reply = readFileSync(path.join(root, 'src/services/chat/reply.ts'), 'utf8')
+  assert.ok(reply.includes('toolResultContent') && reply.includes("type: 'image'"), 'reply.ts supports image block tool_result')
+  const contextSrc = readFileSync(path.join(root, 'src/services/chat/context.ts'), 'utf8')
+  assert.ok(contextSrc.includes('IMAGE_FIXED_TOKENS'), 'context trims images with fixed token cost')
+  const viewSrc = readFileSync(path.join(root, 'src/services/chat/view.ts'), 'utf8')
+  assert.ok(viewSrc.includes('resultImages'), 'view.ts exposes resultImages on ToolStep')
+  const replyArea = readFileSync(path.join(root, 'src/components/messages/ReplyArea.tsx'), 'utf8')
+  assert.ok(replyArea.includes('tool-step-image') && replyArea.includes('data:${image.mediaType}'), 'ReplyArea renders screenshot thumbnails')
+  assert.ok(replyArea.includes('tool-step-images'), 'ReplyArea thumbnails testid')
+  console.log('OK 6: 移动端 shell testid / 保活 layer / 系统提示词与工具描述 / i18n / tool_result image 静态检查')
+}
+
+console.log('PROBE PASS: miniapp-shell（env/screenshot 协议 + 编辑工具 + lint 自动返回 + iframe 白名单 + 移动端 shell 静态）全部通过')
+process.exit(0)

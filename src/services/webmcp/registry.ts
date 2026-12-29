@@ -52,17 +52,65 @@ export type WebMcpToolSummary = {
   appId?: string
 }
 
+export type WebMcpToolImage = {
+  /** MIME（如 image/png） */
+  mediaType: string
+  /** base64 数据（不含 dataURL 前缀） */
+  dataBase64: string
+}
+
 export type WebMcpToolOutcome = {
   ok: boolean
   /** 交给模型/页面的 JSON 文本（已按上限截断） */
   text: string
   /** 工具原始结果（未截断时与 text 对应） */
   value?: unknown
+  /** 工具返回的图片（如 miniapp_screenshot 的 PNG，供 tool_result image block） */
+  images?: WebMcpToolImage[]
   /** 错误码（ok=false） */
   error?: string
   /** 可读错误信息（ok=false） */
   message?: string
   truncated?: boolean
+}
+
+/** 图片符号：工具 execute 可用 withToolImages 包裹文本结果，executeTool 抽取为 outcome.images */
+const TOOL_IMAGES = Symbol('fde2e.toolImages')
+
+/** 给工具结果附上 images（图片会作为 tool_result image block 发给模型，不混入文本 JSON） */
+export const withToolImages = <T extends Record<string, unknown>>(
+  value: T,
+  images: WebMcpToolImage[]
+): T => {
+  ;(value as Record<PropertyKey, unknown>)[TOOL_IMAGES] = images
+  return value
+}
+
+const extractToolImages = (raw: unknown): { value: unknown; images?: WebMcpToolImage[] } => {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw) && TOOL_IMAGES in raw) {
+    const record = raw as Record<PropertyKey, unknown>
+    const list = Array.isArray(record[TOOL_IMAGES]) ? (record[TOOL_IMAGES] as unknown[]) : []
+    const images: WebMcpToolImage[] = []
+    for (const item of list) {
+      if (!item || typeof item !== 'object') {
+        continue
+      }
+      const candidate = item as { mediaType?: unknown; dataBase64?: unknown }
+      if (
+        typeof candidate.mediaType === 'string' &&
+        typeof candidate.dataBase64 === 'string' &&
+        candidate.dataBase64.length > 0
+      ) {
+        images.push({ mediaType: candidate.mediaType, dataBase64: candidate.dataBase64 })
+      }
+    }
+    const clone: Record<string, unknown> = {}
+    for (const key of Object.keys(record)) {
+      clone[key] = record[key]
+    }
+    return { value: clone, ...(images.length > 0 ? { images } : {}) }
+  }
+  return { value: raw }
 }
 
 /** 工具执行可抛出的结构化错误：registry 序列化为 `{error, message, ...details}` */
@@ -498,15 +546,16 @@ export const executeTool = async (
   }
   try {
     const raw = await entry.tool.execute(input, ctx)
+    const extracted = extractToolImages(raw)
     const source = entry.tool.source ?? inferSource(entry.tool.name)
-    let value: unknown = raw
-    if (typeof raw === 'string') {
+    let value: unknown = extracted.value
+    if (typeof value === 'string') {
       // trade_* / someevents_* 等工具直接返回 JSON 字符串：解析后统一裁剪并重新序列化，
       // 避免把 JSON 文本再当成字符串二次编码。
       try {
-        value = JSON.parse(raw) as unknown
+        value = JSON.parse(value) as unknown
       } catch {
-        value = raw
+        // 非 JSON 文本保持原字符串
       }
     }
     if (source === 'html' || source === 'app' || entry.tool.markUntrusted === true) {
@@ -526,6 +575,7 @@ export const executeTool = async (
       text: clamped.text,
       value: parsed,
       ...(clamped.truncated ? { truncated: true } : {}),
+      ...(extracted.images ? { images: extracted.images } : {}),
     }
   } catch (error) {
     const code = errorCodeFromUnknown(error)
@@ -578,14 +628,24 @@ const createShim = (): ModelContextLike => ({
     if (!outcome.ok) {
       throw new Error(outcome.error ? `${outcome.error}: ${outcome.message ?? ''}` : 'TOOL_ERROR')
     }
+    let value: unknown
     if (outcome.value !== undefined) {
-      return outcome.value
+      value = outcome.value
+    } else {
+      try {
+        value = JSON.parse(outcome.text) as unknown
+      } catch {
+        value = outcome.text
+      }
     }
-    try {
-      return JSON.parse(outcome.text) as unknown
-    } catch {
-      return outcome.text
+    // 调试/页面调用返回结果：截屏等工具附带的图片（dataURL 形式，供调试面板预览；不进入 AI 文本结果）
+    if (outcome.images && outcome.images.length > 0 && value && typeof value === 'object' && !Array.isArray(value)) {
+      return {
+        ...(value as Record<string, unknown>),
+        images: outcome.images.map((image) => `data:${image.mediaType};base64,${image.dataBase64}`),
+      }
     }
+    return value
   },
 })
 

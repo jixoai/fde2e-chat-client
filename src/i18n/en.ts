@@ -313,4 +313,12 @@ export const en = {
   latestReminderLanguage: 'English',
   settingsLocaleZhCN: 'Simplified Chinese',
   settingsLocaleEnUS: 'English',
+  miniAppBackToChat: 'Back to chat',
+  miniAppSessionSwitch: 'Switch chat',
+  miniAppSessionListTitle: 'Choose a chat',
+  miniAppSessionListEmpty: 'No other chats yet',
+  miniAppNoRunning: 'No mini apps running in this chat',
+  miniAppStashHint: 'Closing keeps the mini app running in the background',
+  toolStepScreenshotAlt: '{name} screenshot',
+  miniAppShotSize: 'Screenshot {width}×{height}',
 } satisfies Record<keyof typeof zh, string>

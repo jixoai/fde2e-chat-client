@@ -6,7 +6,7 @@ import type {
   WebSearchResult,
   WebSearchToolResultBlock,
 } from '../api/types.js'
-import type { AssistantMessage, ThinkingPart } from './types.js'
+import type { AssistantMessage, ThinkingPart, ToolResultImage } from './types.js'
 
 /**
  * 由回复的内容块推导界面需要的结构：思考与工具步骤的时间线、带引用角标的正文、可引用的来源列表。
@@ -48,6 +48,8 @@ export type ToolStep = {
   id: string
   name: string
   status: 'running' | 'done' | 'error'
+  /** 工具结果附带的图片（如 miniapp_screenshot 的截图缩略图） */
+  resultImages?: ToolResultImage[]
 }
 
 /** 工具调用前输出的说明文字 */
@@ -239,6 +241,9 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
         id: block.id,
         name: block.name,
         status: block.status,
+        ...(block.resultImages && block.resultImages.length > 0
+          ? { resultImages: block.resultImages }
+          : {}),
       })
       return
     }

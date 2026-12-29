@@ -31,13 +31,60 @@ export const buildThinkingFields = (
 export const estimateTextTokens = (text: string): number =>
   text ? Math.ceil(text.length / CHARS_PER_TOKEN) : 0
 
+/** 单条消息内容的字符数（对象块近似用 JSON 长度；图片按固定 token 计，不按 base64 字符数） */
+const IMAGE_FIXED_TOKENS = 1600
+/** 图片 block 在 token 估算里的等效字符数（CHARS_PER_TOKEN * IMAGE_FIXED_TOKENS） */
+const IMAGE_EQUIV_CHARS = IMAGE_FIXED_TOKENS * CHARS_PER_TOKEN
+
+const blockChars = (block: unknown): number => {
+  if (block && typeof block === 'object') {
+    const record = block as { type?: unknown }
+    if (record.type === 'image') {
+      // 图片按固定小 token 计，避免 base64 撑爆预算
+      return IMAGE_EQUIV_CHARS
+    }
+    if (record.type === 'tool_result') {
+      const content = (record as { content?: unknown }).content
+      if (typeof content === 'string') {
+        return content.length + 32
+      }
+      if (Array.isArray(content)) {
+        let sum = 32
+        for (const part of content) {
+          if (part && typeof part === 'object' && (part as { type?: unknown }).type === 'image') {
+            sum += IMAGE_EQUIV_CHARS
+          } else if (part && typeof part === 'object' && (part as { type?: unknown }).type === 'text') {
+            sum += String((part as { text?: unknown }).text ?? '').length + 16
+          } else {
+            try {
+              sum += JSON.stringify(part).length
+            } catch {
+              // ignore
+            }
+          }
+        }
+        return sum
+      }
+    }
+  }
+  try {
+    return JSON.stringify(block).length
+  } catch {
+    return 0
+  }
+}
+
 /** 单条消息内容的字符数（对象块近似用 JSON 长度） */
 const messageChars = (message: MessageParam): number => {
   const { content } = message
   if (typeof content === 'string') {
     return content.length
   }
-  return JSON.stringify(content).length
+  let sum = 0
+  for (const block of content) {
+    sum += blockChars(block)
+  }
+  return sum
 }
 
 /** 估算 token 数：消息数组 + 可选固定开销文本（系统提示词、工具定义等） */
@@ -93,12 +140,56 @@ type TextSlot = {
   messageIndex: number
   /** -1 表示整条字符串消息；否则为 content 块下标 */
   blockIndex: number
+  /** 多模态 tool_result 内的子块下标（-1 表示块本身/字符串） */
+  partIndex: number
   length: number
 }
 
+const toolResultText = (content: unknown): string => {
+  if (typeof content === 'string') {
+    return content
+  }
+  if (Array.isArray(content)) {
+    let text = ''
+    for (const part of content) {
+      if (part && typeof part === 'object' && (part as { type?: unknown }).type === 'text') {
+        text += String((part as { text?: unknown }).text ?? '')
+      }
+    }
+    return text
+  }
+  return ''
+}
+
+const truncateToolResultContent = (
+  content: unknown,
+  nextLimit: number
+): { content: unknown; changed: boolean } => {
+  if (typeof content === 'string') {
+    const next = truncateText(content, nextLimit)
+    return { content: next, changed: next.length < content.length }
+  }
+  if (Array.isArray(content)) {
+    let changed = false
+    const next = content.map((part) => {
+      if (part && typeof part === 'object' && (part as { type?: unknown }).type === 'text') {
+        const text = String((part as { text?: unknown }).text ?? '')
+        const cut = truncateText(text, nextLimit)
+        if (cut.length < text.length) {
+          changed = true
+          return { ...(part as Record<string, unknown>), text: cut }
+        }
+      }
+      return part
+    })
+    return { content: next, changed }
+  }
+  return { content, changed: false }
+}
+
 /**
- * 单轮超过预算时的兜底：只截断最长文本项（含 tool_result 正文），
- * 保持消息结构与 tool_use/tool_result 配对不变，尽量保留最多必要内容。
+ * 单轮超过预算时的兜底：只截断最长文本项（含 tool_result 正文/多模态 text 子块），
+ * 保持消息结构与 tool_use/tool_result 配对不变（image 块按固定 token 计不截断），尽量保留最多必要内容。
  */
 const shrinkRoundText = (
   round: MessageParam[],
@@ -108,7 +199,15 @@ const shrinkRoundText = (
   const result: MessageParam[] = round.map((message) =>
     typeof message.content === 'string'
       ? { ...message }
-      : ({ ...message, content: message.content.map((block) => ({ ...block })) } as MessageParam)
+      : ({
+          ...message,
+          content: message.content.map((block) => {
+            if (block.type !== 'tool_result' || typeof block.content === 'string') {
+              return { ...block }
+            }
+            return { ...block, content: block.content.map((part) => ({ ...part })) }
+          }),
+        } as MessageParam)
   )
   const roundChars = () => result.reduce((sum, message) => sum + messageChars(message), 0)
   for (let guard = 0; guard < 1000; guard += 1) {
@@ -120,19 +219,22 @@ const shrinkRoundText = (
     result.forEach((message, messageIndex) => {
       if (typeof message.content === 'string') {
         if (message.content.length > (longest?.length ?? MIN_TRUNCATED_CHARS)) {
-          longest = { messageIndex, blockIndex: -1, length: message.content.length }
+          longest = { messageIndex, blockIndex: -1, partIndex: -1, length: message.content.length }
         }
         return
       }
       message.content.forEach((block, blockIndex) => {
-        const text =
-          block.type === 'text'
-            ? block.text
-            : block.type === 'tool_result'
-              ? block.content
-              : ''
-        if (text.length > (longest?.length ?? MIN_TRUNCATED_CHARS)) {
-          longest = { messageIndex, blockIndex, length: text.length }
+        if (block.type === 'text') {
+          if (block.text.length > (longest?.length ?? MIN_TRUNCATED_CHARS)) {
+            longest = { messageIndex, blockIndex, partIndex: -1, length: block.text.length }
+          }
+          return
+        }
+        if (block.type === 'tool_result') {
+          const text = toolResultText(block.content)
+          if (text.length > (longest?.length ?? MIN_TRUNCATED_CHARS)) {
+            longest = { messageIndex, blockIndex, partIndex: -1, length: text.length }
+          }
         }
       })
     })
@@ -164,15 +266,18 @@ const shrinkRoundText = (
     if (!block || (block.type !== 'text' && block.type !== 'tool_result')) {
       break
     }
-    const text = block.type === 'text' ? block.text : block.content
-    const next = truncateText(text, nextLimit)
-    if (next.length >= text.length) {
-      break
-    }
     if (block.type === 'text') {
+      const next = truncateText(block.text, nextLimit)
+      if (next.length >= block.text.length) {
+        break
+      }
       message.content[slot.blockIndex] = { ...block, text: next }
     } else {
-      message.content[slot.blockIndex] = { ...block, content: next }
+      const cut = truncateToolResultContent(block.content, nextLimit)
+      if (!cut.changed) {
+        break
+      }
+      message.content[slot.blockIndex] = { ...block, content: cut.content as typeof block.content }
     }
   }
   return result

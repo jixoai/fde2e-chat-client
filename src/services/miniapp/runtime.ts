@@ -14,8 +14,13 @@
  *   out { type: "fde2e:miniapp:webmcp", requestId, op, name?, args? }      页面 → 宿主（调用统一 WebMCP 注册表）
  *   in  { type: "fde2e:miniapp:webmcp-result", requestId, ok, result|error } 宿主 → 页面
  *   in  { type: "fde2e:miniapp:event", topic, data, seq, from? }           宿主 → 页面（someevents 事件投递）
+ *   out { type: "fde2e:miniapp:env", env }                                  页面 → 宿主（容器尺寸/方向/设备上报）
+ *   in  { type: "fde2e:miniapp:screenshot", requestId, selector?, source }  宿主 → 页面（SnapDOM 截屏）
+ *   out { type: "fde2e:miniapp:screenshot-result", requestId, ok, dataUrl?, width?, height?, bytes?, error? } 页面 → 宿主
  *
  * 页面可见 API：
+ *   window.FDE2E_HOST.env                                          → {width,height,orientation,device}（实时容器环境）
+ *       并在容器尺寸变化时派发 window 自定义事件 `fde2e:miniapp:env`（detail=env）。
  *   window.FDE2E_HOST.call("chat", { prompt, system?, maxTokens? }) → Promise<{text}>
  *        宿主把 prompt 作为一条用户消息追加到当前活跃会话（没有活跃会话时新建），走正常流式回复，
  *        等回复完成返回 assistant 文本（会话/消息只保存在客户端本地 IndexedDB，服务端不存储）。
@@ -34,7 +39,7 @@
  */
 
 /** 注入的 runtime 版本；改协议时递增（inject 用它做幂等替换）。 */
-export const MINIAPP_RUNTIME_VERSION = 3
+export const MINIAPP_RUNTIME_VERSION = 4
 
 export const MINIAPP_RUNTIME_SCRIPT_ID = 'fde2e-miniapp-bridge'
 export const MINIAPP_RUNTIME_MARKER_BEGIN = 'fde2e-miniapp-bridge begin'
@@ -52,6 +57,16 @@ export const MINIAPP_NOTICE_RESULT_MESSAGE = 'fde2e:miniapp:notice-result'
 export const MINIAPP_WEBMCP_MESSAGE = 'fde2e:miniapp:webmcp'
 export const MINIAPP_WEBMCP_RESULT_MESSAGE = 'fde2e:miniapp:webmcp-result'
 export const MINIAPP_EVENT_MESSAGE = 'fde2e:miniapp:event'
+export const MINIAPP_ENV_MESSAGE = 'fde2e:miniapp:env'
+export const MINIAPP_SCREENSHOT_MESSAGE = 'fde2e:miniapp:screenshot'
+export const MINIAPP_SCREENSHOT_RESULT_MESSAGE = 'fde2e:miniapp:screenshot-result'
+
+/** 截屏结果消息单独上限（PNG dataURL 可能达数 MB；常规桥消息仍是 64KB） */
+export const MAX_SCREENSHOT_MESSAGE_BYTES = 6 * 1024 * 1024
+/** 截屏（SnapDOM 渲染）超时 */
+export const SCREENSHOT_TIMEOUT_MS = 25_000
+/** 截屏 PNG 最小/最大边长（防异常尺寸） */
+export const MINIAPP_SCREENSHOT_MAX_SIDE = 4096
 
 /** iframe → 宿主 WebMCP 调用参数上限（JSON 字节） */
 export const MINIAPP_WEBMCP_ARGS_MAX_BYTES = 32 * 1024
@@ -114,6 +129,10 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
   var WEBMCP_MESSAGE = "fde2e:miniapp:webmcp";
   var WEBMCP_RESULT_MESSAGE = "fde2e:miniapp:webmcp-result";
   var EVENT_MESSAGE = "fde2e:miniapp:event";
+  var ENV_MESSAGE = "fde2e:miniapp:env";
+  var SCREENSHOT_MESSAGE = "fde2e:miniapp:screenshot";
+  var SCREENSHOT_RESULT_MESSAGE = "fde2e:miniapp:screenshot-result";
+  var SCREENSHOT_MAX_DATA_URL = 4600000;
   var WEBMCP_TIMEOUT_MS = 60000;
   var WEBMCP_MAX_ARGS_BYTES = 32768;
   var HOST_CAPABILITIES = ["chat"];
@@ -447,6 +466,201 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
     post(message);
     return { queued: true, requestId: requestId };
   }
+  var envHostDevice = "";
+  function computeEnv() {
+    var w = Math.max(0, Math.round(window.innerWidth || 0));
+    var h = Math.max(0, Math.round(window.innerHeight || 0));
+    var orientation = w > h && w > 0 && h > 0 ? "landscape" : "portrait";
+    var device = envHostDevice === "mobile" || envHostDevice === "desktop"
+      ? envHostDevice
+      : (w > 0 && w < 768 ? "mobile" : "desktop");
+    return { width: w, height: h, orientation: orientation, device: device };
+  }
+  function envSignature(env) {
+    return env.width + "x" + env.height + "|" + env.orientation + "|" + env.device;
+  }
+  if (!window.__FDE2E_MINIAPP_ENV_STATE__) {
+    window.__FDE2E_MINIAPP_ENV_STATE__ = { env: computeEnv(), sig: "", seq: 0, lastPost: 0 };
+  }
+  var envState = window.__FDE2E_MINIAPP_ENV_STATE__;
+  envState.env = computeEnv();
+  envState.sig = envSignature(envState.env);
+  function dispatchEnvEvent(env) {
+    try {
+      var event = new CustomEvent(ENV_MESSAGE, { detail: env });
+      window.dispatchEvent(event);
+    } catch (error) {
+      try {
+        var fallback = document.createEvent("CustomEvent");
+        fallback.initCustomEvent(ENV_MESSAGE, false, false, env);
+        window.dispatchEvent(fallback);
+      } catch (ignored) { /* no-op */ }
+    }
+  }
+  function updateEnv(force) {
+    var next = computeEnv();
+    var sig = envSignature(next);
+    if (!force && sig === envState.sig) return;
+    envState.env = next;
+    envState.sig = sig;
+    dispatchEnvEvent(next);
+    var now = Date.now();
+    var postEnv = function () {
+      var current = computeEnv();
+      envState.env = current;
+      envState.lastPost = Date.now();
+      envState.seq += 1;
+      post({ type: ENV_MESSAGE, env: current, seq: envState.seq });
+    };
+    if (force || now - envState.lastPost > 200) {
+      postEnv();
+    } else if (!envState.postTimer) {
+      // 节流窗口内的变化：窗口结束补发一次最新 env（避免丢失最终尺寸）
+      envState.postTimer = setTimeout(function () {
+        envState.postTimer = null;
+        postEnv();
+      }, 220 - (now - envState.lastPost));
+    }
+  }
+  function scheduleEnvUpdate() {
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(function () { updateEnv(false); });
+    } else {
+      setTimeout(function () { updateEnv(false); }, 30);
+    }
+  }
+  try {
+    if (!window.__FDE2E_MINIAPP_ENV_LISTENERS__) {
+      window.__FDE2E_MINIAPP_ENV_LISTENERS__ = true;
+      window.addEventListener("resize", scheduleEnvUpdate);
+      if (typeof window.matchMedia === "function") {
+        try {
+          var orientationQuery = window.matchMedia("(orientation: portrait)");
+          if (orientationQuery && typeof orientationQuery.addEventListener === "function") {
+            orientationQuery.addEventListener("change", scheduleEnvUpdate);
+          }
+        } catch (ignoredMq) { /* no-op */ }
+      }
+    }
+  } catch (ignoredResize) { /* no-op */ }
+  function handleHostEnvHint(data) {
+    var env = data && typeof data.env === "object" && data.env !== null ? data.env : null;
+    if (!env) return;
+    var changed = false;
+    if (env.device === "mobile" || env.device === "desktop") {
+      if (envHostDevice !== env.device) { envHostDevice = env.device; changed = true; }
+    }
+    if (env.width === "string" || typeof env.width === "number") {
+      var hostW = Number(env.width);
+      var hostH = Number(env.height);
+      // 宿主回报容器的逻辑尺寸：仅在容器尺寸与自身窗口不一致时（例如宿主对 iframe 做了缩放补偿）作为参考。
+      if (isFinite(hostW) && hostW > 0 && isFinite(hostH) && hostH > 0) {
+        envState.hostWidth = Math.round(hostW);
+        envState.hostHeight = Math.round(hostH);
+      }
+    }
+    // 宿主 env hint 到来时强制回发当前 env：宿主依赖它触发 DPR/容器补偿观测（即使本页签名未变）
+    updateEnv(true);
+    if (!changed) {
+      // 签名未变也要让页面侧事件接收者得知 hint 已处理（不重复派发事件）
+    }
+  }
+  function bytesToBase64(bytes) {
+    var chunk = 0x8000;
+    var binary = "";
+    for (var i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  }
+  function loadSnapdom(source) {
+    if (window.__FDE2E_SNAPDOM_API__ && typeof window.__FDE2E_SNAPDOM_API__.snapdom === "function") {
+      return window.__FDE2E_SNAPDOM_API__;
+    }
+    if (typeof source !== "string" || source.length < 40) {
+      throw new Error("SNAPDOM_UNAVAILABLE");
+    }
+    var factory = new Function('"use strict";' + source);
+    var api = factory();
+    if (!api || typeof api.snapdom !== "function") {
+      throw new Error("SNAPDOM_UNAVAILABLE");
+    }
+    window.__FDE2E_SNAPDOM_API__ = api;
+    return api;
+  }
+  function handleScreenshot(data) {
+    var requestId = typeof data.requestId === "string" ? data.requestId.slice(0, 64) : "";
+    if (requestId === "") return;
+    var finishError = function (code) {
+      post({ type: SCREENSHOT_RESULT_MESSAGE, requestId: requestId, ok: false, error: code });
+    };
+    var selector = typeof data.selector === "string" && data.selector !== "" ? data.selector : "";
+    var target = null;
+    if (selector !== "") {
+      try {
+        target = document.querySelector(selector);
+      } catch (error) {
+        finishError("INVALID_SELECTOR");
+        return;
+      }
+      if (!target) {
+        finishError("TARGET_NOT_FOUND");
+        return;
+      }
+    } else {
+      target = document.documentElement;
+    }
+    var api;
+    try {
+      api = loadSnapdom(data.source);
+    } catch (error) {
+      finishError("SNAPDOM_UNAVAILABLE");
+      return;
+    }
+    var rect = target && target.getBoundingClientRect ? target.getBoundingClientRect() : { width: 0, height: 0 };
+    var width = Math.max(1, Math.round(rect.width || window.innerWidth || 1));
+    var height = Math.max(1, Math.round(rect.height || window.innerHeight || 1));
+    var done = function (dataUrl, meta) {
+      if (typeof dataUrl !== "string" || dataUrl.indexOf("data:image/png") !== 0) {
+        finishError("SCREENSHOT_FAILED");
+        return;
+      }
+      if (dataUrl.length > SCREENSHOT_MAX_DATA_URL) {
+        finishError("SCREENSHOT_TOO_LARGE");
+        return;
+      }
+      var comma = dataUrl.indexOf(",");
+      var bytes = Math.max(0, Math.round(((dataUrl.length - comma - 1) * 3) / 4));
+      post({
+        type: SCREENSHOT_RESULT_MESSAGE,
+        requestId: requestId,
+        ok: true,
+        dataUrl: dataUrl,
+        width: Math.max(1, Math.round((meta && meta.w) || width)),
+        height: Math.max(1, Math.round((meta && meta.h) || height)),
+        bytes: bytes
+      });
+    };
+    var fail = function () { finishError("SCREENSHOT_FAILED"); };
+    try {
+      var options = { format: "png", type: "png", dpr: 1, scale: 1 };
+      // 截到整页/目标元素；上限由 clamp 保证不会过大。
+      api.snapdom.toBlob(target, options).then(function (blob) {
+        if (!blob || typeof blob.arrayBuffer !== "function") { fail(); return; }
+        blob.arrayBuffer().then(function (buffer) {
+          try {
+            var bytes = new Uint8Array(buffer);
+            var b64 = bytesToBase64(bytes);
+            done("data:image/png;base64," + b64, { w: width, h: height });
+          } catch (error) {
+            fail();
+          }
+        }, fail);
+      }, fail);
+    } catch (error) {
+      fail();
+    }
+  }
   if (window.__FDE2E_MINIAPP_BRIDGE__ && window.__FDE2E_MINIAPP_BRIDGE__.version === VERSION) {
     return;
   }
@@ -461,6 +675,12 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
     call: hostCall,
     pushChat: pushChat,
     notify: notify,
+    get env() {
+      var current = computeEnv();
+      envState.env = current;
+      envState.sig = envSignature(current);
+      return { width: current.width, height: current.height, orientation: current.orientation, device: current.device };
+    },
     capabilities: HOST_CAPABILITIES.slice()
   };
   try {
@@ -1061,7 +1281,9 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
     if (data.type === HOST_RESULT_MESSAGE) { handleHostResult(data); return; }
     if (data.type === NOTICE_RESULT_MESSAGE) { handleNoticeResult(data); return; }
     if (data.type === WEBMCP_RESULT_MESSAGE) { handleWebMcpResult(data); return; }
-    if (data.type === EVENT_MESSAGE) { handleEvent(data); }
+    if (data.type === EVENT_MESSAGE) { handleEvent(data); return; }
+    if (data.type === ENV_MESSAGE) { handleHostEnvHint(data); return; }
+    if (data.type === SCREENSHOT_MESSAGE) { handleScreenshot(data); }
   });
 
   var lastAnnounced = "";
@@ -1094,6 +1316,7 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
 
   function announceWhenReady() {
     var start = function () {
+      updateEnv(true);
       announce(READY_MESSAGE);
       setTimeout(function () { announceSemanticIfChanged(); }, 1200);
       setTimeout(function () { announceSemanticIfChanged(); }, 2600);

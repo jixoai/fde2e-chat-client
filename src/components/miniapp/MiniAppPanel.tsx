@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import clsx from 'clsx'
 import { useTranslate } from '../../i18n/index.js'
 import { useIsMobile } from '../../app/viewport.js'
 import { useChatStore } from '../../services/chat/store.js'
 import {
-  attachMiniAppFrame,
+  attachMiniAppSlot,
   deleteMiniAppById,
   focusMiniAppInstance,
+  getInstanceOverlayContainer,
   getInstanceRecord,
   importMiniAppFile,
   loadMiniApps,
@@ -21,6 +23,8 @@ import {
   useMiniApp,
   type MiniAppInstance,
 } from '../../services/miniapp/host.js'
+import { openMobileSider } from '../sider/mobileSiderState.js'
+import { selectSession } from '../../services/chat/store.js'
 import {
   importMiniAppFromText,
   updateMiniAppMetadata,
@@ -28,13 +32,16 @@ import {
 } from '../../services/miniapp/storage.js'
 import { MINI_APP_PRESETS, type MiniAppPreset } from '../../services/miniapp/presets.js'
 import {
+  IconChevronRightOutline14,
   IconCloseOutline16,
   IconEditOutline16,
   IconLoadingOutline16,
+  IconMenuOutline20,
   IconRefreshOutline16,
   IconUploadOutline14,
 } from '../base/icons.js'
 import styles from './MiniAppPanel.module.css'
+
 
 const EMPTY_INSTANCES: MiniAppInstance[] = []
 
@@ -45,18 +52,30 @@ const runErrorMessage = (
   t: (key: 'miniAppLimitReached') => string
 ): string => (code === 'MINIAPP_LIMIT_REACHED' ? t('miniAppLimitReached') : message || code)
 
-/** 右侧 HTML 小程序面板：按当前会话实例分 tab（每会话最多 4 个），列表/预设/导入入口 */
+/**
+ * 右侧 HTML 小程序面板：按当前会话实例分 tab（每会话最多 4 个），列表/预设/导入入口。
+ * - 桌面端：右侧栏面板，可关闭（面板收起只隐藏，不停止实例）；
+ * - 移动端：全屏 Shell（顶部栏「返回会话」+ 会话切换 + 运行实例 tab/列表入口），
+ *   「返回会话」只隐藏面板（setMiniAppPanelOpen(false)），实例 iframe 由模块级保活层继续持有；
+ * - 运行实例的 iframe 由 services/miniapp/frameHost.ts 永久持有（模块级固定层），
+ *   本组件只渲染槽位（<MiniAppInstanceSlot>）并把槽位登记给 frameHost；因此收起面板、
+ *   切会话、切列表、返回会话、切换 tab 都不会卸载/重建 iframe，也不重新加载页面。
+ */
 export const MiniAppPanel = () => {
   const t = useTranslate()
   const isMobile = useIsMobile()
   const panelOpen = useMiniApp((state) => state.panelOpen)
   const apps = useMiniApp((state) => state.apps)
   const activeSessionId = useChatStore((state) => state.activeId)
+  const sessions = useChatStore((state) => state.sessions)
   const instances = useMiniApp((state) =>
     activeSessionId ? state.instances[activeSessionId] : undefined
   ) ?? EMPTY_INSTANCES
   const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null)
   const [showList, setShowList] = useState(false)
+  const [sessionPickerAnchor, setSessionPickerAnchor] = useState<{ top: number; left: number; width: number } | null>(null)
+  const headerRef = useRef<HTMLDivElement>(null)
+  const showSessionPicker = sessionPickerAnchor !== null
 
   useEffect(() => {
     if (panelOpen) {
@@ -91,6 +110,7 @@ export const MiniAppPanel = () => {
   useEffect(() => {
     setShowList(false)
     setSelectedInstanceId(null)
+    setSessionPickerAnchor(null)
   }, [activeSessionId])
 
   // 新建实例时自动选中
@@ -106,8 +126,15 @@ export const MiniAppPanel = () => {
     knownIdsRef.current = current
   }, [instances])
 
+  // 面板关闭/移动端返回会话时收起会话选择浮层（仅 UI 状态）
+  useEffect(() => {
+    if (!panelOpen) {
+      setSessionPickerAnchor(null)
+    }
+  }, [panelOpen])
+
   const closePanel = () => {
-    // 仅收起面板，不停止实例（实例随会话保存；停止用 tab × 或工具 miniapp_stop）
+    // 仅收起面板，不停止实例（实例与 iframe 由保活层持有；停止用 tab × 或工具 miniapp_stop）
     setMiniAppPanelOpen(false)
   }
 
@@ -120,6 +147,34 @@ export const MiniAppPanel = () => {
     : null
   const showInstances = instances.length > 0 && !showList
 
+  const switchSession = (sessionId: string) => {
+    setSessionPickerAnchor(null)
+    selectSession(sessionId)
+  }
+
+  const toggleSessionPicker = () => {
+    if (showSessionPicker) {
+      setSessionPickerAnchor(null)
+      return
+    }
+    const rect = headerRef.current?.getBoundingClientRect()
+    if (!rect) {
+      return
+    }
+    setSessionPickerAnchor({
+      top: Math.round(rect.bottom + 4),
+      left: 8,
+      width: Math.max(200, Math.round(window.innerWidth - 16)),
+    })
+  }
+
+  // 会话切换列表：当前会话在前，其余按最近更新排序（最多 12 条）
+  const otherSessions = useMemo(() => {
+    const rest = sessions.filter((session) => session.id !== activeSessionId)
+    rest.sort((a, b) => b.updatedAt - a.updatedAt)
+    return rest.slice(0, 12)
+  }, [sessions, activeSessionId])
+
   return (
     <aside
       className={clsx(
@@ -131,10 +186,24 @@ export const MiniAppPanel = () => {
       aria-hidden={!panelOpen}
       data-testid="miniapp-panel"
       data-open={panelOpen ? '1' : '0'}
+      data-mobile={isMobile ? '1' : '0'}
       data-active-session={activeSessionId ?? ''}
     >
-      <div className={styles.header}>
-        <span className={styles.headerTitle}>{t('miniAppPanelTitle')}</span>
+      <div className={styles.header} data-testid="miniapp-panel-header" ref={headerRef}>
+        {isMobile ? (
+          <button
+            type="button"
+            className={styles.backToChat}
+            data-testid="miniapp-back-to-chat"
+            onClick={closePanel}
+          >
+            <IconChevronRightOutline14 />
+            <span>{t('miniAppBackToChat')}</span>
+          </button>
+        ) : null}
+        {isMobile && showInstances ? null : (
+          <span className={styles.headerTitle}>{t('miniAppPanelTitle')}</span>
+        )}
         {showInstances && instances.length > 0 ? (
           <span
             className={styles.headerMeta}
@@ -153,6 +222,18 @@ export const MiniAppPanel = () => {
           <span className={styles.headerMeta} />
         )}
         <div className={styles.headerActions}>
+          {isMobile ? (
+            <button
+              type="button"
+              className={styles.iconButton}
+              aria-label={t('miniAppSessionSwitch')}
+              title={t('miniAppSessionSwitch')}
+              data-testid="miniapp-panel-session-switch"
+              onClick={toggleSessionPicker}
+            >
+              <IconMenuOutline20 />
+            </button>
+          ) : null}
           {showInstances && selected ? (
             <button
               type="button"
@@ -189,17 +270,83 @@ export const MiniAppPanel = () => {
               {showList ? t('miniAppRunning') : t('miniAppOpenFromList')}
             </button>
           ) : null}
-          <button
-            type="button"
-            className={styles.iconButton}
-            aria-label={t('close')}
-            data-testid="miniapp-panel-close"
-            onClick={closePanel}
-          >
-            <IconCloseOutline16 />
-          </button>
+          {!isMobile ? (
+            <button
+              type="button"
+              className={styles.iconButton}
+              aria-label={t('close')}
+              data-testid="miniapp-panel-close"
+              onClick={closePanel}
+            >
+              <IconCloseOutline16 />
+            </button>
+          ) : null}
         </div>
       </div>
+
+      {sessionPickerAnchor && typeof document !== 'undefined'
+        ? createPortal(
+            <>
+              <div
+                className={styles.pickerScrim}
+                data-testid="miniapp-session-picker-scrim"
+                onClick={() => setSessionPickerAnchor(null)}
+              />
+              <div
+                className={styles.sessionPicker}
+                role="dialog"
+                aria-label={t('miniAppSessionListTitle')}
+                data-testid="miniapp-session-picker"
+                style={{
+                  top: sessionPickerAnchor.top,
+                  left: sessionPickerAnchor.left,
+                  width: sessionPickerAnchor.width,
+                }}
+              >
+                <div className={styles.sessionPickerTitle}>{t('miniAppSessionListTitle')}</div>
+                <button
+                  type="button"
+                  className={styles.sessionPickerAction}
+                  data-testid="miniapp-session-picker-all"
+                  onClick={() => {
+                    setSessionPickerAnchor(null)
+                    openMobileSider()
+                  }}
+                >
+                  {t('expandSiderbarButton')}
+                </button>
+                {otherSessions.length === 0 ? (
+                  <div className={styles.sessionPickerEmpty}>{t('miniAppSessionListEmpty')}</div>
+                ) : (
+                  <ul className={styles.sessionPickerList}>
+                    {otherSessions.map((session) => {
+                      const running = otherSessionsRunning(session.id)
+                      return (
+                        <li key={session.id}>
+                          <button
+                            type="button"
+                            className={styles.sessionPickerItem}
+                            data-testid="miniapp-session-picker-item"
+                            data-session-id={session.id}
+                            onClick={() => switchSession(session.id)}
+                          >
+                            <span className={styles.sessionPickerName}>
+                              {session.title || t('untitledChat')}
+                            </span>
+                            <span className={styles.sessionPickerMeta}>
+                              {running > 0 ? `${running} · ${t('miniAppRunning')}` : ''}
+                            </span>
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+              </div>
+            </>,
+            document.body
+          )
+        : null}
 
       {showInstances ? (
         <>
@@ -259,7 +406,7 @@ export const MiniAppPanel = () => {
           </div>
           <div className={styles.frames}>
             {instances.map((instance) => (
-              <MiniAppInstanceFrame
+              <MiniAppInstanceSlot
                 key={instance.instanceId}
                 instance={instance}
                 visible={instance.instanceId === effectiveSelectedId}
@@ -274,8 +421,18 @@ export const MiniAppPanel = () => {
   )
 }
 
-/** 单个运行实例的 iframe：常驻挂载（非选中隐藏），独立 contentWindow 路由 */
-const MiniAppInstanceFrame = ({
+/** 当前会话运行小数（用于 session picker 徽标；轻量读取 store 状态） */
+const otherSessionsRunning = (sessionId: string): number => {
+  const map = useMiniApp.getState().instances
+  return Object.prototype.hasOwnProperty.call(map, sessionId) ? map[sessionId].length : 0
+}
+
+/**
+ * 单个运行实例的槽位：本身不渲染 iframe（iframe 由 frameHost 模块级固定层永久持有，
+ * 隐藏时只 display:none 不卸载）；这里只登记槽位位置，并用 portal 把 loading/error 覆盖层
+ * 渲染到 frameHost 的 holder overlay 里（覆盖在 iframe 之上，随实例存在，不随面板卸载）。
+ */
+const MiniAppInstanceSlot = ({
   instance,
   visible,
 }: {
@@ -283,53 +440,55 @@ const MiniAppInstanceFrame = ({
   visible: boolean
 }) => {
   const t = useTranslate()
-  const iframeRef = useRef<HTMLIFrameElement>(null)
-  // 每渲染读取最新记录（元数据/源码编辑后 core 会同步实例 record）；订阅 apps 使列表/元数据变更触发重渲染
+  const slotRef = useRef<HTMLDivElement>(null)
+  // 每渲染读取最新记录（元数据/源码编辑后 host 会同步实例 record）；订阅 apps 使列表/元数据变更触发重渲染
   useMiniApp((state) => state.apps)
   const record = getInstanceRecord(instance.instanceId)
 
-  useEffect(() => {
-    attachMiniAppFrame(instance.instanceId, iframeRef.current)
+  useLayoutEffect(() => {
+    attachMiniAppSlot(instance.instanceId, slotRef.current)
     return () => {
-      attachMiniAppFrame(instance.instanceId, null)
+      attachMiniAppSlot(instance.instanceId, null)
     }
   }, [instance.instanceId])
 
-  if (!record) {
-    return (
-      <div className={clsx(styles.frameWrap, !visible && styles.frameHidden)}>
-        <div className={styles.empty}>{t('miniAppLoading')}</div>
-      </div>
-    )
-  }
+  // 实例记录同步（如外部 miniapp_update 已更新 injectedHtml）时 frameHost 在 run 创建时已建 iframe；
+  // 若因记录缺失尚未建（极少见），onLoad 兜底标记 ready。
+  useEffect(() => {
+    if (record) {
+      markMiniAppLoaded(instance.instanceId)
+    }
+  }, [record, instance.instanceId])
+
+  const overlayHost = getInstanceOverlayContainer(instance.instanceId)
+
   return (
     <div
+      ref={slotRef}
       className={clsx(styles.frameWrap, !visible && styles.frameHidden)}
       data-testid="miniapp-instance"
       data-instance-id={instance.instanceId}
+      data-visible={visible ? '1' : '0'}
     >
-      <iframe
-        ref={iframeRef}
-        className={styles.frame}
-        title={record.name}
-        sandbox="allow-scripts"
-        srcDoc={record.injectedHtml}
-        onLoad={() => markMiniAppLoaded(instance.instanceId)}
-        data-testid="miniapp-frame"
-        data-instance-id={instance.instanceId}
-        data-app-id={instance.appId}
-      />
-      {instance.status === 'loading' ? (
-        <div className={styles.loadingOverlay} role="status">
-          <IconLoadingOutline16 />
-          <span>{t('miniAppLoading')}</span>
-        </div>
-      ) : null}
-      {instance.status === 'error' ? (
-        <div className={styles.loadingOverlay} role="alert">
-          <span>{instance.error || t('miniAppRunFailed', { message: '' })}</span>
-        </div>
-      ) : null}
+      {!record ? <div className={styles.empty}>{t('miniAppLoading')}</div> : null}
+      {overlayHost
+        ? createPortal(
+            <>
+              {instance.status === 'loading' ? (
+                <div className={clsx(styles.loadingOverlay, styles.loadingOverlayLive)} role="status" data-testid="miniapp-loading-overlay">
+                  <IconLoadingOutline16 />
+                  <span>{t('miniAppLoading')}</span>
+                </div>
+              ) : null}
+              {instance.status === 'error' ? (
+                <div className={clsx(styles.loadingOverlay, styles.loadingOverlayLive)} role="alert">
+                  <span>{instance.error || t('miniAppRunFailed', { message: '' })}</span>
+                </div>
+              ) : null}
+            </>,
+            overlayHost
+          )
+        : null}
     </div>
   )
 }

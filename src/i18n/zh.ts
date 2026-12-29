@@ -303,4 +303,12 @@ export const zh = {
   latestReminderLanguage: '中文',
   settingsLocaleZhCN: '简体中文',
   settingsLocaleEnUS: 'English',
+  miniAppBackToChat: '返回会话',
+  miniAppSessionSwitch: '切换会话',
+  miniAppSessionListTitle: '选择会话',
+  miniAppSessionListEmpty: '还没有其它会话',
+  miniAppNoRunning: '当前会话没有运行中的小程序',
+  miniAppStashHint: '收起后小程序仍在后台运行（保活）',
+  toolStepScreenshotAlt: '{name} 截图',
+  miniAppShotSize: '截图 {width}×{height}',
 } as const
