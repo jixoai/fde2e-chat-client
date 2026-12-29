@@ -1,3 +1,4 @@
 minimumReleaseAgeExclude:
   - kubai-icons-react@0.38.0
   - kubai-icons@0.38.0
+  - '@zumer/snapdom@3.12.0'
