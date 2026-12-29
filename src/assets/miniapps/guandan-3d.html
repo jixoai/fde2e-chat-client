@@ -6253,40 +6253,33 @@ html[data-game="guandan"] .top-right {
   function hostAvailable() {
     try {
       const host = window.FDE2E_HOST;
-      return Boolean(host && typeof host === "object" && typeof host.call === "function");
+      return Boolean(host && typeof host === "object" && (typeof host.notify === "function" || typeof host.call === "function"));
     } catch {
       return false;
     }
   }
-  function withTimeout(promise, ms, code = "HOST_TIMEOUT") {
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        reject(new Error(`${code}: timed out`));
-      }, ms);
-      Promise.resolve(promise).then(
-        (value) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          resolve(value);
-        },
-        (error) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          reject(error);
-        }
-      );
-    });
+  function hostNotifyAvailable() {
+    try {
+      const host = window.FDE2E_HOST;
+      return Boolean(host && typeof host === "object" && typeof host.notify === "function");
+    } catch {
+      return false;
+    }
   }
-  async function hostChat({ prompt, system = "", maxTokens = 180 }) {
-    if (!hostAvailable()) throw new Error("HOST_UNAVAILABLE: host bridge missing");
-    const response = await window.FDE2E_HOST.call("chat", { prompt, system, maxTokens });
-    if (!response || typeof response.text !== "string") throw new Error("CHAT_FAILED: empty reply");
-    return response.text;
+  function byteLen(text) {
+    try { return new TextEncoder().encode(text).length; } catch { return text.length * 2; }
+  }
+  function clipBytes(text, maxBytes) {
+    if (byteLen(text) <= maxBytes) return text;
+    let out = "";
+    let used = 0;
+    for (const ch of text) {
+      const size = byteLen(ch);
+      if (used + size > maxBytes - 3) break;
+      out += ch;
+      used += size;
+    }
+    return out + "\u2026";
   }
   var HOST_ERROR_TEXT = {
     HOST_UNAVAILABLE: "宿主 AI 不可用",
@@ -6297,44 +6290,15 @@ html[data-game="guandan"] .top-right {
     INSUFFICIENT_POINTS: "积分不足",
     API_KEY_FAILED: "模型密钥无效",
     RATE_LIMITED: "请求过于频繁",
-    CHAT_FAILED: "AI 回复失败"
+    CHAT_FAILED: "AI 回复失败",
+    CHAT_BUSY: "当前会话正在处理其它请求",
+    HOST_STALE: "AI 通知已过时",
+    HTML_APP_STALE: "小程序已关闭或切换"
   };
   function humanizeHostError(error) {
     const message = error && typeof error.message === "string" ? error.message : String(error ?? "");
     const code = (message.match(/^([A-Z][A-Z_]+)/) || [])[1] || "";
     return HOST_ERROR_TEXT[code] || "AI 暂不可用";
-  }
-  function extractJsonObject(text) {
-    if (typeof text !== "string") return null;
-    const cleaned = text.replace(/```(?:json)?/gi, " ").trim();
-    const start = cleaned.indexOf("{");
-    if (start < 0) return null;
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
-    for (let i = start; i < cleaned.length; i += 1) {
-      const ch = cleaned[i];
-      if (inString) {
-        if (escaped) escaped = false;
-        else if (ch === "\\") escaped = true;
-        else if (ch === '"') inString = false;
-        continue;
-      }
-      if (ch === '"') inString = true;
-      else if (ch === "{") depth += 1;
-      else if (ch === "}") {
-        depth -= 1;
-        if (depth === 0) {
-          try {
-            const value = JSON.parse(cleaned.slice(start, i + 1));
-            return value && typeof value === "object" && !Array.isArray(value) ? value : null;
-          } catch {
-            return null;
-          }
-        }
-      }
-    }
-    return null;
   }
   var SUIT_GLYPH = { spades: "♠", hearts: "♥", clubs: "♣", diamonds: "♦" };
   function cardHtml(card, options = {}) {
@@ -6546,7 +6510,6 @@ html[data-game="guandan"] .top-right {
   ];
   var PLACES = ["头游", "二游", "三游", "末游"];
   var LEVELS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
-  var AI_SYSTEM = "你是掼蛋单机牌局的 AI 玩家。只输出一个 JSON 对象，不要解释、不要 Markdown、不要代码围栏。cardId/cards 必须使用提示中给出的手牌 id；只能从给定的合法动作中选择。";
   var params = new URLSearchParams(location.search);
   var debug = {
     aiDelay: params.has("aiDelay") ? clamp(Number(params.get("aiDelay")) || 0, 10, 5e3) : 420
@@ -6576,6 +6539,10 @@ html[data-game="guandan"] .top-right {
   var audio = null;
   var theme = null;
   var sheet = null;
+  /* 当前 AI 通知回合（seat + turnToken）：语义工具在 AI 回合只允许为这一座位落一次动作 */
+  var aiTurn = null;
+  /* 人类 UI 操作计数：AI 工具刚落地后，迟到工具调用在 UI 操作之外一律幂等拒绝 */
+  var uiActionDepth = 0;
   function initialSeed() {
     const raw = Number(params.get("seed"));
     if (Number.isSafeInteger(raw) && raw >= 0) return raw >>> 0;
@@ -6723,19 +6690,19 @@ html[data-game="guandan"] .top-right {
     return [
       {
         name: "play",
-        description: "出牌阶段轮到人类时按手牌 id 出牌：args.cards 为 getState().hand 中的牌 id 数组（如 d0-S7），须组成合法牌型且压过上一手（首出需为任意合法牌型）。"
+        description: "按手牌 id 出牌：args.cards 为手牌 id 数组（如 d0-S7），须组成合法牌型且压过上一手（首出需为任意合法牌型）。轮到人类时由人类出牌；轮到 AI（智能体）且本回合已发出通知时，为当前 AI 座位出牌（同一回合幂等，重复调用返回 busy）。可选 args.seat 指定座位。"
       },
       {
         name: "pass",
-        description: "出牌阶段轮到人类且已有上一手时选择不出；首家必须出牌，不能跳过首出。"
+        description: "选择不出：已有上一手时可用；首家必须出牌。轮到人类或 AI（本回合通知后）均按当前行牌座位执行；AI 回合同一动作幂等。"
       },
       {
         name: "tribute",
-        description: "进贡阶段轮到人类进贡时，交出 args.cardId 指定的一张手牌；必须是非逢人配中权重最高的牌。收贡方随后还贡。"
+        description: "进贡：args.cardId 为自己一张手牌 id；必须是非逢人配中权重最高的牌。轮到人类或 AI（本回合通知后）均按当前进贡座位执行；AI 回合同一动作幂等。"
       },
       {
         name: "return",
-        description: "还贡阶段轮到人类还贡时，交还 args.cardId 指定的一张手牌；优先为 10 以下的非逢人配牌（无此牌时为最低权重牌）。"
+        description: "还贡：args.cardId 为自己一张手牌 id；优先为 10 以下的非逢人配牌（无此牌时为最低权重牌）。轮到人类或 AI（本回合通知后）均按当前还贡座位执行；AI 回合同一动作幂等。"
       },
       {
         name: "next_deal",
@@ -6748,6 +6715,10 @@ html[data-game="guandan"] .top-right {
       {
         name: "suggest",
         description: "只读建议：按本地 AI 口径给出当前轮到人类的动作（进贡 / 还贡 / 一手牌 / 不出），不改变牌局状态，并在界面高亮建议牌。"
+      },
+      {
+        name: "analyze",
+        description: "只读演算：返回当前轮到者（或 args.seat 指定座位）的合法动作/最佳建议（组合+label）与各座位手牌数量提示；不改变牌局状态、不高亮、不触发 AI。"
       }
     ];
   }
@@ -6821,8 +6792,9 @@ html[data-game="guandan"] .top-right {
       if (!game) return fail2("NOT_READY", "牌局尚未开始");
       if (name === "next_deal") return applyNextDeal(game);
       if (game.phase === "finished") return fail2("GAME_OVER", "比赛已结束，请重新开始");
+      if (name === "analyze") return applyAnalyze(args);
       if (name === "play") return applyPlay(args, game);
-      if (name === "pass") return applyPass(game);
+      if (name === "pass") return applyPass(game, args);
       if (name === "tribute") return applyTribute(args, game);
       if (name === "return") return applyReturn(args, game);
       return fail2("UNKNOWN_ACTION", "没有这个动作");
@@ -6830,9 +6802,27 @@ html[data-game="guandan"] .top-right {
       return fail2("ILLEGAL_MOVE", "操作失败，请重试");
     }
   }
+  function aiSeatAllowed(seat, game) {
+    const actor = nextAiActor(game);
+    if (actor === null || seat !== actor) return false;
+    return Boolean(aiTurn && aiTurn.seat === seat && aiTurn.token === state.turnToken && !aiTurn.applied);
+  }
+  function markAiTurnApplied() {
+    if (aiTurn) aiTurn.applied = true;
+  }
+  function rejectLateAiTool() {
+    if (aiTurn && aiTurn.applied && !uiActionDepth) return true;
+    return false;
+  }
   function applyPlay(args, game) {
     if (game.phase !== "playing") return fail2("INVALID_PHASE", "现在不是出牌阶段");
-    if (game.turn !== HUMAN) return fail2("NOT_YOUR_TURN", "还没轮到你出牌");
+    const seat = game.turn;
+    if (seat === HUMAN) {
+      if (rejectLateAiTool()) return fail2("MOVE_ALREADY_APPLIED", "本回合已出过牌，不能重复操作");
+    } else if (!aiSeatAllowed(seat, game)) {
+      return fail2("NOT_YOUR_TURN", "还没轮到你出牌");
+    }
+    if (args.seat !== void 0 && args.seat !== seat) return fail2("NOT_YOUR_TURN", "还没轮到这个座位出牌");
     const raw = args.cards;
     if (!Array.isArray(raw) || raw.length === 0 || raw.length > 27) {
       return fail2("INVALID_ARGS", "cards 必须是 1–27 张手牌 id 数组");
@@ -6842,71 +6832,99 @@ html[data-game="guandan"] .top-right {
     }
     const cards = cardsFromIds(raw);
     if (!cards) return fail2("INVALID_ARGS", "cards 含未知或重复的牌 id");
-    const sourceRects = raw.map((id) => rectOf(handCardElement(id)));
-    const result = playCards(game, HUMAN, cards);
+    const sourceRects = seat === HUMAN ? raw.map((id) => rectOf(handCardElement(id))) : null;
+    const result = playCards(game, seat, cards);
     if (!result.ok) return fail2("ILLEGAL_MOVE", errorText(result.error.code));
-    state.selected.clear();
+    if (seat === HUMAN) state.selected.clear();
+    if (seat !== HUMAN) markAiTurnApplied();
     const combo = result.state.lastPlay ? result.state.lastPlay.combo : null;
     commit(result.state, {
-      play: { seat: HUMAN, ids: raw, comboKind: combo ? combo.kind : "", cards, rects: sourceRects }
+      play: { seat, ids: raw, comboKind: combo ? combo.kind : "", cards, rects: sourceRects }
     });
     return {
       ok: true,
       action: "play",
+      seat,
       cards: raw,
-      summary: `你出牌 ${cards.length} 张${combo ? ` · ${comboShortLabel(combo)}` : ""}`,
+      summary: seat === HUMAN ? `你出牌 ${cards.length} 张${combo ? ` · ${comboShortLabel(combo)}` : ""}` : `${seatName(seat)} 出牌 ${cards.length} 张${combo ? ` · ${comboShortLabel(combo)}` : ""}`,
       phase: result.state.phase,
       turn: actingSeat(result.state)
     };
   }
-  function applyPass(game) {
+  function applyPass(game, args = {}) {
     if (game.phase !== "playing") return fail2("INVALID_PHASE", "现在不是出牌阶段");
-    if (game.turn !== HUMAN) return fail2("NOT_YOUR_TURN", "还没轮到你出牌");
+    const seat = game.turn;
+    if (seat === HUMAN) {
+      if (rejectLateAiTool()) return fail2("MOVE_ALREADY_APPLIED", "本回合已出过牌，不能重复操作");
+    } else if (!aiSeatAllowed(seat, game)) {
+      return fail2("NOT_YOUR_TURN", "还没轮到你出牌");
+    }
+    if (args && args.seat !== void 0 && args.seat !== seat) return fail2("NOT_YOUR_TURN", "还没轮到这个座位出牌");
     if (game.lastPlay === null) return fail2("ILLEGAL_MOVE", "首家必须出牌");
-    const result = passTurn(game, HUMAN);
+    const result = passTurn(game, seat);
     if (!result.ok) return fail2("ILLEGAL_MOVE", errorText(result.error.code));
-    state.selected.clear();
-    commit(result.state, { pass: { seat: HUMAN } });
+    if (seat === HUMAN) state.selected.clear();
+    if (seat !== HUMAN) markAiTurnApplied();
+    commit(result.state, { pass: { seat } });
     return {
       ok: true,
       action: "pass",
-      summary: "你选择不出",
+      seat,
+      summary: seat === HUMAN ? "你选择不出" : `${seatName(seat)} 不出`,
       phase: result.state.phase,
       turn: actingSeat(result.state)
     };
   }
   function applyTribute(args, game) {
     if (game.phase !== "tribute") return fail2("INVALID_PHASE", "现在不是进贡阶段");
-    if (!humanHasTribute(game)) return fail2("NOT_YOUR_TURN", "现在不轮到你进贡");
+    let seat = humanHasTribute(game) ? HUMAN : (nextAiActor(game) ?? HUMAN);
+    if (seat === HUMAN) {
+      if (rejectLateAiTool()) return fail2("MOVE_ALREADY_APPLIED", "本回合已操作过，不能重复操作");
+      if (!humanHasTribute(game)) return fail2("NOT_YOUR_TURN", "现在不轮到你进贡");
+    } else if (!aiSeatAllowed(seat, game)) {
+      return fail2("NOT_YOUR_TURN", "现在不轮到你进贡");
+    }
+    if (args.seat !== void 0 && args.seat !== seat) return fail2("NOT_YOUR_TURN", "还没轮到这个座位进贡");
     if (typeof args.cardId !== "string" || args.cardId === "") {
       return fail2("INVALID_ARGS", "cardId 必须是手牌 id");
     }
-    const result = payTribute(game, HUMAN, args.cardId);
+    const result = payTribute(game, seat, args.cardId);
     if (!result.ok) return fail2("ILLEGAL_MOVE", errorText(result.error.code));
-    commit(result.state, { tribute: { seat: HUMAN, cardId: args.cardId } });
+    if (seat !== HUMAN) markAiTurnApplied();
+    commit(result.state, { tribute: { seat, cardId: args.cardId } });
     return {
       ok: true,
       action: "tribute",
+      seat,
       cardId: args.cardId,
-      summary: "你完成了进贡",
+      summary: seat === HUMAN ? "你完成了进贡" : `${seatName(seat)} 完成进贡`,
       phase: result.state.phase,
       turn: actingSeat(result.state)
     };
   }
   function applyReturn(args, game) {
     if (game.phase !== "returning") return fail2("INVALID_PHASE", "现在不是还贡阶段");
-    if (!humanHasReturn(game)) return fail2("NOT_YOUR_TURN", "现在不轮到你还贡");
+    let seat = humanHasReturn(game) ? HUMAN : (nextAiActor(game) ?? HUMAN);
+    if (seat === HUMAN) {
+      if (rejectLateAiTool()) return fail2("MOVE_ALREADY_APPLIED", "本回合已操作过，不能重复操作");
+      if (!humanHasReturn(game)) return fail2("NOT_YOUR_TURN", "现在不轮到你进贡");
+    } else if (!aiSeatAllowed(seat, game)) {
+      return fail2("NOT_YOUR_TURN", "现在不轮到你还贡");
+    }
+    if (args.seat !== void 0 && args.seat !== seat) return fail2("NOT_YOUR_TURN", "还没轮到这个座位还贡");
     if (typeof args.cardId !== "string" || args.cardId === "") {
       return fail2("INVALID_ARGS", "cardId 必须是手牌 id");
     }
-    const result = returnTribute(game, HUMAN, args.cardId);
+    const result = returnTribute(game, seat, args.cardId);
     if (!result.ok) return fail2("ILLEGAL_MOVE", errorText(result.error.code));
-    commit(result.state, { return: { seat: HUMAN, cardId: args.cardId } });
+    if (seat !== HUMAN) markAiTurnApplied();
+    commit(result.state, { return: { seat, cardId: args.cardId } });
     return {
       ok: true,
       action: "return",
+      seat,
       cardId: args.cardId,
-      summary: "你完成了还贡",
+      summary: seat === HUMAN ? "你完成了还贡" : `${seatName(seat)} 完成还贡`,
       phase: result.state.phase,
       turn: actingSeat(result.state)
     };
@@ -6946,6 +6964,86 @@ html[data-game="guandan"] .top-right {
       deal: 1,
       phase: state.game.phase,
       turn: actingSeat(state.game)
+    };
+  }
+  function applyAnalyze(args = {}) {
+    const game = state.game;
+    if (!game) return fail2("NOT_READY", "牌局尚未开始");
+    if (game.phase === "finished") return fail2("GAME_OVER", "本局已结束");
+    let seat = actingSeat(game);
+    if (args && args.seat !== void 0) {
+      if (!Number.isInteger(args.seat) || args.seat < 0 || args.seat > 3) return fail2("INVALID_ARGS", "seat 必须是 0/1/2/3");
+      seat = args.seat;
+    }
+    if (seat === null) return fail2("NOT_READY", "牌局尚未开始");
+    const hand = sortCards(game.hands[seat], game.levelRank);
+    const handCounts = [game.hands[0].length, game.hands[1].length, game.hands[2].length, game.hands[3].length];
+    let legalActions = [];
+    let suggestion = null;
+    let summary = "当前没有可执行动作";
+    if (game.phase === "tribute" && game.tribute.some((record) => record.from === seat && record.cardId === null)) {
+      const candidates = highestTributeCandidates(game.hands[seat], game.levelRank);
+      legalActions = candidates.map((card) => ({ action: "tribute", cardId: card.id, label: `进贡 ${card.label}` }));
+      if (candidates.length > 0) {
+        suggestion = { action: "tribute", cardId: candidates[0].id, label: `进贡 ${candidates[0].label}` };
+        summary = `建议进贡 ${candidates[0].label}`;
+      }
+    } else if (game.phase === "returning" && game.tribute.some((record) => record.to === seat && record.returnedId === null)) {
+      const candidates = returnTributeCandidates(game.hands[seat], game.levelRank);
+      legalActions = candidates.map((card) => ({ action: "return", cardId: card.id, label: `还贡 ${card.label}` }));
+      if (candidates.length > 0) {
+        suggestion = { action: "return", cardId: candidates[0].id, label: `还贡 ${candidates[0].label}` };
+        summary = `建议还贡 ${candidates[0].label}`;
+      }
+    } else if (game.phase === "playing" && game.turn === seat) {
+      const previous = game.lastPlay ? game.lastPlay.combo : null;
+      const combos = enumerateCombos(game.hands[seat], game.levelRank)
+        .filter((combo) => previous === null || beats(combo, previous))
+        .sort((left, right) => left.bombTier - right.bombTier || left.mainPower - right.mainPower || left.length - right.length)
+        .slice(0, 12);
+      legalActions = combos.map((combo) => ({ action: "play", cards: combo.cards.map((card) => card.id), label: comboLabel(combo) }));
+      if (previous !== null) legalActions.push({ action: "pass", label: "不出" });
+      const combo = hintCombo(game, seat);
+      if (combo === null) {
+        if (previous !== null) {
+          suggestion = { action: "pass", label: "不出" };
+          summary = "建议不出";
+        }
+      } else {
+        suggestion = { action: "play", cards: combo.cards.map((card) => card.id), label: comboLabel(combo) };
+        summary = `建议出 ${comboLabel(combo)}`;
+      }
+    } else {
+      return fail2("NOT_YOUR_TURN", "当前不是该座位的行动阶段");
+    }
+    const legalActionsText = legalActions.map((item) => {
+      if (item.action === "play") return "出 " + item.label + " cards=" + JSON.stringify(item.cards);
+      if (item.action === "pass") return "不出";
+      if (item.action === "tribute") return "进贡 " + item.cardId + "（" + item.label + "）";
+      if (item.action === "return") return "还贡 " + item.cardId + "（" + item.label + "）";
+      return item.label;
+    });
+    const suggestionText = suggestion ? (suggestion.action === "play" ? ("出 " + suggestion.label + " cards=" + JSON.stringify(suggestion.cards)) : (suggestion.action === "pass" ? "不出" : (suggestion.cardId ? ((suggestion.action === "tribute" ? "进贡 " : "还贡 ") + suggestion.cardId + "（" + suggestion.label + "）") : suggestion.label))) : "无";
+    return {
+      ok: true,
+      readOnly: true,
+      action: "analyze",
+      seat,
+      seatName: seatName(seat),
+      phase: game.phase,
+      levelRank: game.levelRank,
+      levelLabel: rankLabel(game.levelRank),
+      handCounts,
+      handCountsText: "座位0 " + handCounts[0] + " 张；座位1 " + handCounts[1] + " 张；座位2 " + handCounts[2] + " 张；座位3 " + handCounts[3] + " 张",
+      yourSeat: HUMAN,
+      humanTurn: seat === HUMAN,
+      handSize: hand.length,
+      handLabels: hand.map((card) => card.label),
+      legalActions,
+      legalActionsText,
+      suggestion,
+      suggestionText,
+      summary
     };
   }
   function applySuggest() {
@@ -7013,6 +7111,7 @@ html[data-game="guandan"] .top-right {
   }
   function startNewMatch({ seed = null, announce = false } = {}) {
     state.turnToken += 1;
+    aiTurn = null;
     clearAiTimer();
     clearBubbles();
     state.selected.clear();
@@ -7040,6 +7139,7 @@ html[data-game="guandan"] .top-right {
   function commit(next, meta = {}) {
     const previous = state.game;
     state.turnToken += 1;
+    if (aiTurn && !aiTurn.applied) aiTurn = null;
     clearAiTimer();
     state.game = next;
     state.aiBusy = null;
@@ -7188,7 +7288,7 @@ html[data-game="guandan"] .top-right {
     const actor = nextAiActor(game);
     if (actor === null) return;
     const engine = state.engines[actor] || "local";
-    const delay = engine === "ai" && hostAvailable() ? 90 : clamp(debug.aiDelay, 10, 5e3);
+    const delay = engine === "ai" && hostNotifyAvailable() ? 90 : clamp(debug.aiDelay, 10, 5e3);
     const token = state.turnToken;
     state.aiTimer = setTimeout(() => {
       state.aiTimer = null;
@@ -7208,13 +7308,29 @@ html[data-game="guandan"] .top-right {
     state.aiBusy = actor;
     renderStatus();
     const engine = state.engines[actor] || "local";
-    if (engine === "ai" && hostAvailable()) {
+    if (engine === "ai" && hostNotifyAvailable()) {
+      aiTurn = { seat: actor, token, applied: false };
       try {
-        const action = await requestChatAction(snapshot, actor);
-        if (token !== state.turnToken) return;
-        executeAiAction(actor, action, snapshot);
+        await requestNotifyAction(snapshot, actor);
+        if (token !== state.turnToken) {
+          if (aiTurn && aiTurn.token === token) aiTurn = null;
+          return;
+        }
+        if (aiTurn && aiTurn.token === token) aiTurn = null;
+        state.aiBusy = null;
+        state.pendingAiError = {
+          seat: actor,
+          reason: "AI 未通过工具出牌，请重试或改用本地 AI"
+        };
+        renderEngineError();
+        renderStatus();
+        audio.play("error");
       } catch (error) {
-        if (token !== state.turnToken) return;
+        if (token !== state.turnToken) {
+          if (aiTurn && aiTurn.token === token) aiTurn = null;
+          return;
+        }
+        if (aiTurn && aiTurn.token === token) aiTurn = null;
         state.aiBusy = null;
         state.pendingAiError = {
           seat: actor,
@@ -7228,11 +7344,6 @@ html[data-game="guandan"] .top-right {
       runLocalAi(actor, snapshot);
     }
   }
-  function aiFailure(message) {
-    const error = new Error("CHAT_FAILED: invalid reply");
-    error.friendly = message;
-    return error;
-  }
   function legalPlaysForSeat(game, seat) {
     const combos = enumerateCombos(game.hands[seat], game.levelRank).filter((combo) => game.lastPlay === null || beats(combo, game.lastPlay.combo)).sort(
       (left, right) => left.bombTier - right.bombTier || left.mainPower - right.mainPower || left.length - right.length
@@ -7242,7 +7353,7 @@ html[data-game="guandan"] .top-right {
       label: comboLabel(combo)
     }));
   }
-  async function requestChatAction(game, actor) {
+  function buildAiNoticeCommand(game, actor) {
     const observation = publicObservation(game, actor);
     const payload = {
       game: "掼蛋",
@@ -7256,79 +7367,61 @@ html[data-game="guandan"] .top-right {
       handLabels: observation.handLabels,
       handCounts: observation.handCounts,
       lastPlay: observation.lastPlay,
-      tribute: observation.tribute,
-      replyFormat: ""
+      tribute: observation.tribute
     };
+    let actionHint = "";
     if (game.phase === "tribute") {
       const candidates = highestTributeCandidates(game.hands[actor], game.levelRank);
       payload.candidates = candidates.map((card) => ({ cardId: card.id, label: card.label }));
-      payload.replyFormat = '{"action":"tribute","cardId":"手牌id"}';
+      actionHint = "phase=tribute：请调用 tribute 语义工具（工具列表里的 app_*_tribute，参数 {\"cardId\":\"手牌id\"}，candidates 中任选）";
     } else if (game.phase === "returning") {
       const candidates = returnTributeCandidates(game.hands[actor], game.levelRank);
       payload.candidates = candidates.map((card) => ({ cardId: card.id, label: card.label }));
-      payload.replyFormat = '{"action":"return","cardId":"手牌id"}';
+      actionHint = "phase=returning：请调用 return 语义工具（工具列表里的 app_*_return，参数 {\"cardId\":\"手牌id\"}，candidates 中任选）";
     } else {
       payload.legalPlays = legalPlaysForSeat(game, actor);
       payload.canPass = game.lastPlay !== null;
-      payload.replyFormat = '{"action":"play","cards":["手牌id"]} 或 {"action":"pass"}';
+      actionHint = "phase=playing：请调用 play 语义工具（工具列表里的 app_*_play，参数 {\"cards\":[\"手牌id\"]}，牌型须合法且压过上一手）或 pass 语义工具（工具列表里的 app_*_pass，无参数；canPass=false 时首家不可 pass）";
     }
-    const text = await withTimeout(
-      hostChat({ system: AI_SYSTEM, prompt: JSON.stringify(payload, null, 1), maxTokens: 260 }),
-      2e4,
-      "HOST_TIMEOUT"
-    );
-    const reply = extractJsonObject(text);
-    if (!reply) throw aiFailure("AI 返回格式无法解析");
-    if (game.phase === "tribute") {
-      if (reply.action !== "tribute" || typeof reply.cardId !== "string" || reply.cardId === "") {
-        throw aiFailure("AI 返回的进贡格式不正确");
-      }
-      return { action: "tribute", cardId: reply.cardId };
-    }
-    if (game.phase === "returning") {
-      if (reply.action !== "return" || typeof reply.cardId !== "string" || reply.cardId === "") {
-        throw aiFailure("AI 返回的还贡格式不正确");
-      }
-      return { action: "return", cardId: reply.cardId };
-    }
-    if (reply.action === "pass") return { action: "pass" };
-    if (reply.action === "play" && Array.isArray(reply.cards) && reply.cards.length > 0 && reply.cards.length <= 27) {
-      if (reply.cards.every((item) => typeof item === "string" && item.length > 0)) {
-        return { action: "play", cards: reply.cards };
-      }
-    }
-    throw aiFailure("AI 返回的动作格式不正确");
-  }
-  function executeAiAction(actor, action, snapshot) {
-    if (snapshot !== state.game) return;
-    let result;
-    let meta = {};
-    if (action.action === "tribute") {
-      if (snapshot.phase !== "tribute") throw aiFailure("AI 动作与当前阶段不匹配");
-      result = payTribute(snapshot, actor, action.cardId);
-      meta = { tribute: { seat: actor, cardId: action.cardId } };
-    } else if (action.action === "return") {
-      if (snapshot.phase !== "returning") throw aiFailure("AI 动作与当前阶段不匹配");
-      result = returnTribute(snapshot, actor, action.cardId);
-      meta = { return: { seat: actor, cardId: action.cardId } };
-    } else if (action.action === "play") {
-      if (snapshot.phase !== "playing" || snapshot.turn !== actor) throw aiFailure("AI 动作与当前阶段不匹配");
-      const cards = cardsFromIds(action.cards);
-      if (!cards) throw aiFailure("AI 给出的牌不在手中");
-      result = playCards(snapshot, actor, cards);
-      const combo = result.ok && result.state.lastPlay ? result.state.lastPlay.combo : null;
-      meta = {
-        play: { seat: actor, ids: action.cards, comboKind: combo ? combo.kind : "", cards, rects: null }
+    const head = [
+      "请调用本小程序的语义工具出牌（工具列表里的 app_*_play/app_*_pass/app_*_tribute/app_*_return），不要只输出文本 JSON。",
+      "你是掼蛋单机牌局的 AI 玩家，当前座位 seat=" + actor + "（" + seatName(actor) + "），" + actionHint + "。",
+      "当前局面 JSON（含你的手牌 id、合法动作与各家手数 handCounts）："
+    ].join("\n");
+    let body = JSON.stringify(payload);
+    const limit = 1900 - byteLen(head) - 2;
+    if (byteLen(body) > limit) {
+      const trimmed = {
+        game: payload.game,
+        seat: payload.seat,
+        seatName: payload.seatName,
+        team: payload.team,
+        phase: payload.phase,
+        levelRank: payload.levelRank,
+        levelLabel: payload.levelLabel,
+        hand: (payload.hand || []).slice(0, 20),
+        handLabels: (payload.handLabels || []).slice(0, 20),
+        handCounts: payload.handCounts,
+        lastPlay: payload.lastPlay,
+        tribute: (payload.tribute || []).slice(0, 4),
+        candidates: (payload.candidates || []).slice(0, 6),
+        legalPlays: (payload.legalPlays || []).slice(0, 8),
+        canPass: payload.canPass
       };
-    } else if (action.action === "pass") {
-      if (snapshot.phase !== "playing" || snapshot.turn !== actor) throw aiFailure("AI 动作与当前阶段不匹配");
-      result = passTurn(snapshot, actor);
-      meta = { pass: { seat: actor } };
-    } else {
-      throw aiFailure("AI 返回了不支持的动作");
+      body = JSON.stringify(trimmed);
+      if (byteLen(body) > limit) body = clipBytes(body, Math.max(64, limit));
     }
-    if (!result.ok) throw aiFailure("AI 给出的动作不符合规则");
-    commit(result.state, meta);
+    return head + "\n" + body;
+  }
+  async function requestNotifyAction(game, actor) {
+    const command = buildAiNoticeCommand(game, actor);
+    await window.FDE2E_HOST.notify({
+      app: "guandan-3d",
+      title: "掼蛋 · 3D",
+      text: seatName(actor) + "（AI）思考中",
+      kind: "move",
+      command
+    });
   }
   function runLocalAi(actor, snapshot) {
     if (snapshot !== state.game) return;
@@ -7675,7 +7768,7 @@ html[data-game="guandan"] .top-right {
     if (game.phase === "tribute") {
       if (humanHasTribute(game)) {
         const pick = state.tributePick ? cardById(state.tributePick) : null;
-        els.dock.innerHTML = `<button class="btn" type="button" data-act="hint">提示</button><button class="btn btn-gold btn-lg" type="button" data-act="confirm-tribute" ${pick ? "" : "disabled"}>确认进贡${pick ? ` · ${escapeHtml(pick.label)}` : ""}</button>`;
+        els.dock.innerHTML = `<button class="btn btn-hint" type="button" data-act="hint" data-testid="guandan-hint-button">💡 提示</button><button class="btn btn-gold btn-lg" type="button" data-act="confirm-tribute" ${pick ? "" : "disabled"}>确认进贡${pick ? ` · ${escapeHtml(pick.label)}` : ""}</button>`;
       } else {
         els.dock.innerHTML = "";
       }
@@ -7684,7 +7777,7 @@ html[data-game="guandan"] .top-right {
     if (game.phase === "returning") {
       if (humanHasReturn(game)) {
         const pick = state.returnPick ? cardById(state.returnPick) : null;
-        els.dock.innerHTML = `<button class="btn" type="button" data-act="hint">提示</button><button class="btn btn-gold btn-lg" type="button" data-act="confirm-return" ${pick ? "" : "disabled"}>确认还贡${pick ? ` · ${escapeHtml(pick.label)}` : ""}</button>`;
+        els.dock.innerHTML = `<button class="btn btn-hint" type="button" data-act="hint" data-testid="guandan-hint-button">💡 提示</button><button class="btn btn-gold btn-lg" type="button" data-act="confirm-return" ${pick ? "" : "disabled"}>确认还贡${pick ? ` · ${escapeHtml(pick.label)}` : ""}</button>`;
       } else {
         els.dock.innerHTML = "";
       }
@@ -7693,7 +7786,7 @@ html[data-game="guandan"] .top-right {
     const humanTurn = game.turn === HUMAN;
     const canPass = humanTurn && game.lastPlay !== null;
     const canPlay = humanTurn && state.selected.size > 0;
-    els.dock.innerHTML = `<button class="btn" type="button" data-act="pass" ${canPass ? "" : "disabled"}>不出</button><button class="btn" type="button" data-act="hint" ${humanTurn ? "" : "disabled"}>提示</button><button class="btn btn-gold btn-lg" type="button" data-act="play" ${canPlay ? "" : "disabled"}>出牌</button>`;
+    els.dock.innerHTML = `<button class="btn" type="button" data-act="pass" ${canPass ? "" : "disabled"}>不出</button><button class="btn btn-hint" type="button" data-act="hint" data-testid="guandan-hint-button" ${humanTurn ? "" : "disabled"}>💡 提示</button><button class="btn btn-gold btn-lg" type="button" data-act="play" ${canPlay ? "" : "disabled"}>出牌</button>`;
   }
   function renderConsole() {
     if (!els) return;
@@ -7777,7 +7870,7 @@ html[data-game="guandan"] .top-right {
   }
   function syncEngineControls() {
     if (!els) return;
-    const available = hostAvailable();
+    const available = hostNotifyAvailable();
     for (const seat of [1, 2, 3]) {
       const select = els[`engineSelect${seat}`];
       if (!select) continue;
@@ -7816,7 +7909,13 @@ html[data-game="guandan"] .top-right {
     state.bubbles.clear();
   }
   function uiApply(name, args) {
-    const result = apply(name, args);
+    uiActionDepth += 1;
+    let result;
+    try {
+      result = apply(name, args);
+    } finally {
+      uiActionDepth -= 1;
+    }
     if (!result.ok) {
       toast(errorText(result.error, result.message), "error", 2200);
       audio.play("error");
@@ -7880,7 +7979,7 @@ html[data-game="guandan"] .top-right {
   }
   function setEngine(seat, mode) {
     if (mode !== "local" && mode !== "ai") return;
-    if (mode === "ai" && !hostAvailable()) {
+    if (mode === "ai" && !hostNotifyAvailable()) {
       toast("AI 服务暂不可用，继续使用本地 AI", "info", 2200);
       syncEngineControls();
       return;
@@ -8017,8 +8116,19 @@ html[data-game="guandan"] .top-right {
       if (!button || button.disabled) return;
       const action = button.dataset.act;
       if (action === "hint") {
-        const result = uiApply("suggest", {});
-        if (result) toast(result.summary || "已给出建议", "success", 1500);
+        const analysis = apply("analyze", {});
+        if (analysis && analysis.ok && analysis.suggestion) {
+          if (analysis.suggestion.action === "play" && Array.isArray(analysis.suggestion.cards)) {
+            const result = uiApply("suggest", {});
+            toast((result && result.summary) || analysis.summary || "已给出建议", "success", 1500);
+          } else {
+            const result = uiApply("suggest", {});
+            toast((result && result.summary) || analysis.summary || "已给出建议", "success", 1500);
+          }
+        } else {
+          const result = uiApply("suggest", {});
+          if (result) toast(result.summary || "已给出建议", "success", 1500);
+        }
       } else if (action === "pass") {
         uiApply("pass", {});
       } else if (action === "play") {
@@ -8144,7 +8254,7 @@ html[data-game="guandan"] .top-right {
   }
   function boot() {
     cacheElements();
-    if (!hostAvailable()) {
+    if (!hostNotifyAvailable()) {
       state.engines = { 1: "local", 2: "local", 3: "local" };
     }
     theme = createTheme();

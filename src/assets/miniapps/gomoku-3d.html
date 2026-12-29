@@ -1099,6 +1099,58 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
   .dock .btn.gold { flex: 1.35 1 0; }
   .toast { bottom: calc(90px + env(safe-area-inset-bottom) + var(--host-clear, 0px)); }
 }
+/* -------------------- 💡 hint highlight + tip bar -------------------- */
+.spot.hint-best .ghost {
+  opacity: .92;
+  background: radial-gradient(circle at 34% 28%, #FFE9A8 0%, #F5C451 46%, #C98B1E 100%);
+  box-shadow: 0 0 0 2px rgba(245, 196, 81, .65), 0 0 14px rgba(245, 196, 81, .55);
+}
+.spot.hint-danger .hint-ring {
+  position: absolute;
+  inset: 2%;
+  border-radius: 50%;
+  border: 2px solid #E4674E;
+  box-shadow: 0 0 10px rgba(228, 103, 78, .5);
+  pointer-events: none;
+  transform: translateZ(4px);
+}
+.actions-grid .btn-hint { grid-column: 1 / -1; }
+.gomoku-hint-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(560px, calc(100% - 24px));
+  padding: 8px 10px 8px 14px;
+  border-radius: 16px;
+  background: var(--glass-bg);
+  border: 1px solid var(--gold-line);
+  box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-highlight);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.45;
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+}
+.gomoku-hint-bar[hidden] { display: none !important; }
+.gomoku-hint-bar .hint-copy { min-width: 0; flex: 1 1 auto; }
+.gomoku-hint-bar .hint-copy b { color: var(--ink-strong); }
+.gomoku-hint-bar .hint-close {
+  flex: 0 0 auto;
+  width: 30px; height: 30px;
+  border-radius: 10px;
+  border: 1px solid var(--glass-border);
+  background: var(--btn-soft);
+  color: var(--ink);
+  cursor: pointer;
+}
+@media (max-width: 700px) {
+  .gomoku-hint-bar { bottom: calc(84px + env(safe-area-inset-bottom)); }
+}
 @media (max-width: 700px) {
   .topbar { padding: 8px 10px; gap: 8px; border-radius: 0 0 16px 16px; }
   .seal { width: 36px; height: 36px; border-radius: 11px; font-size: 20px; }
@@ -1221,6 +1273,10 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
       <div class="stage-chips">
         <span class="stage-chip" id="last-move-chip"><span class="stone-dot black"></span>黑方先行 · 点击交叉点落子</span>
       </div>
+      <div class="gomoku-hint-bar" id="gomoku-hint-bar" data-testid="gomoku-hint-panel" role="region" aria-label="提示：推荐落点" hidden>
+        <span class="hint-copy" id="gomoku-hint-copy"></span>
+        <button class="hint-close" type="button" data-action="hint" aria-label="关闭提示">✕</button>
+      </div>
       <button class="mobile-summary" id="mobile-summary" type="button" data-action="open-sheet" aria-haspopup="dialog" aria-controls="sheet">
         <span id="mobile-summary-text">本地 AI · 进阶 · 第 1 手</span>
         <span class="summary-chevron" aria-hidden="true">更多设置 ›</span>
@@ -1299,6 +1355,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
           <button class="btn soft" type="button" data-action="undo" id="undo-btn">悔棋</button>
           <button class="btn ghost" type="button" data-action="resign">认输</button>
           <button class="btn ghost" type="button" data-action="draw">和棋</button>
+          <button class="btn ghost btn-hint" type="button" data-action="hint" id="gomoku-hint-button" data-testid="gomoku-hint-button" aria-pressed="false" title="提示：演算当前棋盘并高亮推荐落点">💡 提示</button>
         </div>
       </section>
 
@@ -1413,6 +1470,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
   var soundOn = true;
   var audioCtx = null;
   var aiToken = 0;
+  var hostAiTurn = null;
   var aiTimer = null;
   var hostCheckTimer = null;
   var hostAvailableCache = false;
@@ -1439,6 +1497,9 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     settlementReadyAt: 0,
     cursorRow: 7,
     cursorCol: 7,
+    hintBest: [],
+    hintBlock: [],
+    hintOpen: false,
     turnStartedAt: now(),
     turnWarned: false
   };
@@ -1562,6 +1623,15 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     };
     state.history.push(move);
     state.lastMove = move;
+    if (state.hintOpen) {
+      state.hintOpen = false;
+      state.hintBest = [];
+      state.hintBlock = [];
+      var hintBarEl = document.getElementById("gomoku-hint-bar");
+      if (hintBarEl) hintBarEl.hidden = true;
+      var hintBtnEl = document.getElementById("gomoku-hint-button");
+      if (hintBtnEl) { hintBtnEl.setAttribute("aria-pressed", "false"); hintBtnEl.textContent = "💡 提示"; }
+    }
     var winning = lineAt(state.cells, index);
     if (winning !== null) {
       state.status = "won";
@@ -1683,6 +1753,9 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     state.turnWarned = false;
     state.cursorRow = 7;
     state.cursorCol = 7;
+    state.hintBest = [];
+    state.hintBlock = [];
+    state.hintOpen = false;
     resignArmed = false;
     syncResignLabels();
     render();
@@ -1836,6 +1909,177 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     return best !== null ? best.index : scored[0].index;
   }
 
+  /* -------------------- analyze: read-only local analysis -------------------- */
+  function parseAnalyzeCells(raw) {
+    if (raw === undefined || raw === null) return null;
+    var arr = raw;
+    if (typeof raw === "string") {
+      var flat = raw.replace(/\s+/g, "");
+      if (flat.length !== CELLS) return undefined;
+      arr = [];
+      for (var i = 0; i < CELLS; i += 1) {
+        var ch = flat.charAt(i);
+        if (ch === "b" || ch === "B") arr.push("b");
+        else if (ch === "w" || ch === "W") arr.push("w");
+        else if (ch === "." || ch === "-" || ch === "_") arr.push(null);
+        else return undefined;
+      }
+    }
+    if (!Array.isArray(arr) || arr.length !== CELLS) return undefined;
+    var out = [];
+    for (var k = 0; k < CELLS; k += 1) {
+      var v = arr[k];
+      if (v === null || v === undefined || v === "" || v === ".") out.push(null);
+      else if (v === "b" || v === "B" || v === "black" || v === 1) out.push("b");
+      else if (v === "w" || v === "W" || v === "white" || v === 2) out.push("w");
+      else return undefined;
+    }
+    return out;
+  }
+
+  function countLineOpen(cells, row, col, dr, dc, color) {
+    var count = 1, openEnds = 0;
+    for (var s = -1; s <= 1; s += 2) {
+      var r = row + dr * s, c = col + dc * s, len = 0;
+      while (stoneAt(cells, r, c) === color) { len += 1; r += dr * s; c += dc * s; }
+      count += len;
+      if (stoneAt(cells, r, c) === null) openEnds += 1;
+    }
+    return { count: count, openEnds: openEnds };
+  }
+
+  function threatLabel(count, openEnds) {
+    if (count >= 5) return "五连";
+    if (count === 4 && openEnds >= 2) return "活四";
+    if (count === 4 && openEnds === 1) return "冲四";
+    if (count === 3 && openEnds >= 2) return "活三";
+    if (count === 3 && openEnds === 1) return "眠三";
+    if (count === 2 && openEnds >= 2) return "活二";
+    if (count === 2 && openEnds === 1) return "眠二";
+    return "";
+  }
+
+  /* 纯函数：对给定 cells/轮到方做本地分析（零副作用） */
+  function analyzeCells(cells, side) {
+    var color = side === "w" ? "w" : "b";
+    var opponent = color === "b" ? "w" : "b";
+    var myWins = immediateWins(cells, color);
+    var oppWins = immediateWins(cells, opponent);
+    var nextWins = [];
+    for (var i = 0; i < myWins.length; i += 1) {
+      var wr = Math.floor(myWins[i] / SIZE), wc = myWins[i] % SIZE;
+      nextWins.push({ row: wr, col: wc, index: myWins[i], label: labelOf(wr, wc), color: color });
+    }
+    var blocks = [];
+    for (var j = 0; j < oppWins.length; j += 1) {
+      var br = Math.floor(oppWins[j] / SIZE), bc = oppWins[j] % SIZE;
+      blocks.push({ row: br, col: bc, index: oppWins[j], label: labelOf(br, bc), color: opponent });
+    }
+    var candidates = [];
+    for (var idx = 0; idx < CELLS; idx += 1) {
+      if (cells[idx] === null && hasNeighbor(cells, idx)) candidates.push(idx);
+    }
+    if (candidates.length === 0) {
+      for (var e = 0; e < CELLS; e += 1) if (cells[e] === null) candidates.push(e);
+    }
+    var scored = [];
+    for (var c = 0; c < candidates.length; c += 1) {
+      var index = candidates[c];
+      var row = Math.floor(index / SIZE), col = index % SIZE;
+      var attack = pointScore(cells, index, color);
+      var defense = pointScore(cells, index, opponent);
+      var center = 7 - Math.abs(row - 7) - Math.abs(col - 7);
+      var myWinning = myWins.indexOf(index) >= 0;
+      var blocking = oppWins.indexOf(index) >= 0;
+      /* 本地评分：自己成五 > 防对手成五 > 活四/冲四 > 活三 > 活二 */
+      var score = attack * 1.05 + defense * 0.98 + center * 6;
+      if (myWinning) score += 20000000;
+      if (blocking) score += 10000000;
+      var reasons = [];
+      if (myWinning) reasons.push("自己成五（必胜点）");
+      if (blocking) reasons.push("挡住对方成五（必防点）");
+      if (!myWinning && !blocking) {
+        var bestShape = "";
+        for (var d = 0; d < DIRECTIONS.length; d += 1) {
+          var line = countLineOpen(cells, row, col, DIRECTIONS[d][0], DIRECTIONS[d][1], color);
+          var label = threatLabel(line.count, line.openEnds);
+          if (label === "活四" || label === "冲四") bestShape = bestShape === "" || bestShape === "活三" || bestShape === "眠三" ? "冲四" : bestShape;
+          else if (label === "活三" && bestShape === "") bestShape = "活三";
+          if (bestShape === "活四" || bestShape === "冲四") break;
+        }
+        if (bestShape === "活四") reasons.push("形成活四");
+        else if (bestShape === "冲四") reasons.push("形成冲四");
+        else if (bestShape === "活三") reasons.push("形成活三");
+        var oppDef = "";
+        for (var d2 = 0; d2 < DIRECTIONS.length; d2 += 1) {
+          var line2 = countLineOpen(cells, row, col, DIRECTIONS[d2][0], DIRECTIONS[d2][1], opponent);
+          var label2 = threatLabel(line2.count, line2.openEnds);
+          if (label2 === "活四" || label2 === "冲四") { oppDef = "冲四"; break; }
+          if (label2 === "活三" && oppDef === "") oppDef = "活三";
+        }
+        if (oppDef === "活四" || oppDef === "冲四") reasons.push("挡住对方冲四");
+        else if (oppDef === "活三") reasons.push("挡住对方活三");
+      }
+      scored.push({ index: index, row: row, col: col, label: labelOf(row, col), score: Math.round(score), reasons: reasons });
+    }
+    scored.sort(function (left, right) { return right.score - left.score || left.index - right.index; });
+    var top = scored.slice(0, 8);
+    /* threats: 双方活三/冲四概况（统计棋盘上双方形成 3+/4+ 线条的棋子位置） */
+    var threats = { black: [], white: [] };
+    for (var t = 0; t < CELLS; t += 1) {
+      var tc = cells[t];
+      if (tc === null) continue;
+      var tr = Math.floor(t / SIZE), tcol = t % SIZE;
+      var strongest = "";
+      for (var dt = 0; dt < DIRECTIONS.length; dt += 1) {
+        var lt = countLineOpen(cells, tr, tcol, DIRECTIONS[dt][0], DIRECTIONS[dt][1], tc);
+        var tl = threatLabel(lt.count, lt.openEnds);
+        if (tl === "活四" || tl === "冲四") { strongest = tl; break; }
+        if (tl === "活三") strongest = tl;
+      }
+      if (strongest !== "") (tc === "b" ? threats.black : threats.white).push({ row: tr, col: tcol, label: labelOf(tr, tcol), threat: strongest });
+    }
+    /* 文本镜像：runtime 的 safeJson(resolved, 3) 会把嵌套对象数组字段截成 null，工具返回（模型可见）依赖字符串数组 */
+    var fmtPoint = function (p) { return p.label + "(row " + p.row + ", col " + p.col + ")"; };
+    var topText = top.map(function (p) { return fmtPoint(p) + " 分" + p.score + (p.reasons && p.reasons.length ? " " + p.reasons.join("、") : ""); });
+    return {
+      side: color,
+      sideName: color === "b" ? "黑方" : "白方",
+      emptyCount: CELLS - cells.filter(function (value) { return value !== null; }).length,
+      winNow: nextWins,
+      mustBlock: blocks,
+      threats: threats,
+      bestPoints: top,
+      recommended: top.slice(0, 3),
+      winNowText: nextWins.map(fmtPoint),
+      mustBlockText: blocks.map(fmtPoint),
+      bestPointsText: topText,
+      recommendedText: topText.slice(0, 3),
+      threatsText: (threats.black.length ? ["黑：" + threats.black.map(function (p) { return p.label + p.threat; }).join("、")] : []).concat(
+        threats.white.length ? ["白：" + threats.white.map(function (p) { return p.label + p.threat; }).join("、")] : []
+      ),
+      summary: (color === "b" ? "黑方" : "白方") + "：可成五点" + (nextWins.length ? nextWins.map(fmtPoint).join("、") : "无") + "；必防点" + (blocks.length ? blocks.map(fmtPoint).join("、") : "无") + "；推荐" + (topText.length ? topText[0] : "无")
+    };
+  }
+
+  function applyAnalyze(params) {
+    var raw = params && params.cells !== undefined ? params.cells : (params && params.moves !== undefined ? params.moves : undefined);
+    var cells = parseAnalyzeCells(raw);
+    if (cells === undefined) return { ok: false, error: "INVALID_ARGS", message: "cells 必须是 15×15 数组（'b'/'w'/null）或 225 字符字符串" };
+    var side = params && (params.side === "w" || params.side === "b") ? params.side : null;
+    if (cells === null) {
+      cells = state.cells.slice();
+      if (side === null) side = state.turn;
+    } else if (side === null) {
+      /* 外部棋盘未指定轮次：按黑白子数推断 */
+      var b = 0, w = 0;
+      for (var i = 0; i < CELLS; i += 1) { if (cells[i] === "b") b += 1; else if (cells[i] === "w") w += 1; }
+      side = b > w ? "w" : "b";
+    }
+    var analysis = analyzeCells(cells, side);
+    return { ok: true, readOnly: true, action: "analyze", analysis: analysis };
+  }
+
   function scheduleAi() {
     cancelAi();
     if (state.status !== "playing" || state.mode === "human" || state.turn !== "w") return;
@@ -1867,6 +2111,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     aiToken += 1;
     if (aiTimer !== null) { window.clearTimeout(aiTimer); aiTimer = null; }
     state.aiThinking = false;
+    hostAiTurn = null;
   }
 
   function humanAiMessage(error) {
@@ -1882,72 +2127,73 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
       case "API_KEY_FAILED": return "AI 服务密钥不可用，请重试或改用本地 AI。";
       case "RATE_LIMITED": return "AI 请求过于频繁，请稍后重试或改用本地 AI。";
       case "CHAT_FAILED": return "AI 没有给出合法落点，请重试或改用本地 AI。";
+      case "CHAT_BUSY": return "当前会话正在处理其它请求，请稍后重试或改用本地 AI。";
+      case "HTML_APP_STALE": return "小程序已关闭或切换，请重新打开后再试。";
       default: return "AI 暂时无法落子，请重试或改用本地 AI。";
     }
   }
 
-  function buildAiPrompt() {
+  function hostNotifyAvailable() {
+    try {
+      var host = window.FDE2E_HOST;
+      return !!(host && typeof host.notify === "function");
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function buildBoardRowsText(cells) {
     var lines = [];
-    lines.push("你在下五子棋。15×15 棋盘，黑方（B）先行，横/竖/斜连续 5 子或更多即胜。");
-    lines.push("坐标约定：row=0 是最上一行，row=14 是最下一行；col=0 是最左列，col=14 是最右列。你执白（W），现在轮到你落子。");
-    lines.push("棋盘（B=黑，W=白，.=空）：");
     for (var row = 0; row < SIZE; row += 1) {
       var chars = "";
       for (var col = 0; col < SIZE; col += 1) {
-        var cell = state.cells[row * SIZE + col];
+        var cell = cells[row * SIZE + col];
         chars += cell === "b" ? "B" : cell === "w" ? "W" : ".";
       }
       lines.push("row " + pad(row) + ": " + chars);
     }
-    if (state.lastMove) lines.push("对手最后一手：row=" + state.lastMove.row + ", col=" + state.lastMove.col + "（" + state.lastMove.label + "）。");
-    lines.push("请选择一个空的合法交叉点，只输出 JSON：{\"row\":7,\"col\":7}，不要输出解释或其他文字。");
     return lines.join("\n");
   }
 
-  function parseAiMove(text) {
-    if (typeof text !== "string") return null;
-    var trimmed = text.trim();
-    var candidates = [];
-    if (trimmed.charAt(0) === "{" && trimmed.charAt(trimmed.length - 1) === "}") candidates.push(trimmed);
-    var first = trimmed.indexOf("{");
-    var last = trimmed.lastIndexOf("}");
-    if (first >= 0 && last > first) candidates.push(trimmed.slice(first, last + 1));
-    for (var i = 0; i < candidates.length; i += 1) {
-      try {
-        var parsed = JSON.parse(candidates[i]);
-        if (parsed && typeof parsed === "object") {
-          var rowValue = parsed.row;
-          var colValue = parsed.col;
-          if (rowValue !== undefined && colValue !== undefined) {
-            var row = Number(rowValue);
-            var col = Number(colValue);
-            if (Number.isInteger(row) && Number.isInteger(col)) return { row: row, col: col };
-          }
-        }
-      } catch (error) { /* try regex */ }
-    }
-    var patterns = [
-      /"row"\s*:\s*"?(\d{1,2})"?\s*,\s*"col"\s*:\s*"?(\d{1,2})"?/i,
-      /"col"\s*:\s*"?(\d{1,2})"?\s*,\s*"row"\s*:\s*"?(\d{1,2})"?/i,
-      /row\s*[=:]\s*(\d{1,2})\D{1,20}col\s*[=:]\s*(\d{1,2})/i
+  function buildAiNoticeCommand() {
+    var base = [
+      "请调用本小程序的 place 语义工具（工具列表里的 app_*_place，参数 {\"row\":0-14,\"col\":0-14}，必须是空点）落子；可先调用 app_*_analyze 工具（不传参默认当前棋盘，或传 {\"cells\":[...]}）演算威胁与推荐点。不要只输出文本 JSON。",
+      "你在下五子棋。15×15 棋盘，黑方（B）先行，横/竖/斜连续 5 子或更多即胜。你执白（W），现在轮到你落子。",
+      "坐标约定：row=0 是最上一行，row=14 是最下一行；col=0 是最左列，col=14 是最右列。",
+      "棋盘（B=黑，W=白，.=空）：",
+      buildBoardRowsText(state.cells)
     ];
-    for (var p = 0; p < patterns.length; p += 1) {
-      var match = trimmed.match(patterns[p]);
-      if (match) {
-        var a = Number(match[1]);
-        var b = Number(match[2]);
-        if (p === 1) return { row: b, col: a };
-        return { row: a, col: b };
-      }
+    if (state.lastMove) base.push("对手最后一手：row=" + state.lastMove.row + ", col=" + state.lastMove.col + "（" + state.lastMove.label + "）。");
+    var empty = [];
+    for (var i = 0; i < CELLS; i += 1) if (state.cells[i] === null) empty.push(i);
+    var candidates = empty.filter(function (index) { return hasNeighbor(state.cells, index); });
+    if (candidates.length === 0) candidates = empty;
+    function byteLenStr(str) { try { return new TextEncoder().encode(str).length; } catch (error) { return str.length * 2; } }
+    var text = base.join("\n");
+    var listStart = "\n可选空点（row,col）：";
+    var remain = 1900 - byteLenStr(text) - byteLenStr(listStart);
+    var list = "";
+    for (var c = 0; c < candidates.length; c += 1) {
+      var idx = candidates[c];
+      var item = (list ? " " : "") + Math.floor(idx / SIZE) + "," + (idx % SIZE);
+      if (byteLenStr(item) > remain) break;
+      list += item;
+      remain -= byteLenStr(item);
     }
-    return null;
+    if (candidates.length > 0) text += listStart + (list || "（以下略，请调用 analyze 获取）");
+    return text;
+  }
+
+  function sameCells(a, b) {
+    if (a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+    return true;
   }
 
   function requestHostAi() {
     cancelAi();
     if (state.status !== "playing" || state.mode !== "ai" || state.turn !== "w") return;
-    var call = getHostCall();
-    if (call === null) {
+    if (!hostNotifyAvailable()) {
       state.aiThinking = false;
       state.aiError = "宿主 AI 通道不可用，请重试或改用本地 AI。";
       render();
@@ -1957,47 +2203,49 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     state.aiError = null;
     render();
     var token = aiToken;
-    var timedOut = false;
-    var timer = window.setTimeout(function () {
-      timedOut = true;
-    }, 26000);
-    var timeoutPromise = new Promise(function (resolve, reject) {
-      var wait = window.setTimeout(function () {
-        reject(new Error("HOST_TIMEOUT: 页面等待 AI 超时"));
-      }, 26000);
-      if (token !== aiToken) window.clearTimeout(wait);
-    });
+    var beforeCells = state.cells.slice();
+    var beforeMoves = state.history.length;
+    hostAiTurn = { token: token, side: "w", applied: false };
     var request;
     try {
-      request = call("chat", {
-        prompt: buildAiPrompt(),
-        system: "你是五子棋白方棋手。只输出一个合法空位的 JSON 对象，字段 row/col 为 0–14 的整数，不要解释。",
-        maxTokens: 96
+      request = window.FDE2E_HOST.notify({
+        app: "gomoku-3d",
+        title: "五子棋 · 3D",
+        text: "白方智能体（AI）思考中",
+        kind: "move",
+        command: buildAiNoticeCommand()
       });
     } catch (error) {
       request = Promise.reject(error);
     }
-    Promise.race([request, timeoutPromise]).then(function (reply) {
-      window.clearTimeout(timer);
+    Promise.resolve(request).then(function () {
       if (token !== aiToken) return;
-      if (timedOut) throw new Error("HOST_TIMEOUT: 页面等待 AI 超时");
-      var text = reply && typeof reply.text === "string" ? reply.text : "";
-      var move = parseAiMove(text);
-      if (move === null || move.row < 0 || move.row >= SIZE || move.col < 0 || move.col >= SIZE || state.cells[move.row * SIZE + move.col] !== null) {
-        state.aiThinking = false;
-        state.aiError = "AI 返回的落点不合法，请重试或改用本地 AI。";
+      hostAiTurn = null;
+      state.aiThinking = false;
+      /* 若模型已通过 place 语义工具落子（棋盘/步数变化或已终局），AI 回合完成，不再自我落子 */
+      if (state.status !== "playing" || state.history.length !== beforeMoves || state.turn !== "w" || !sameCells(state.cells, beforeCells)) {
         render();
         return;
       }
-      state.aiThinking = false;
-      placeOnBoard(move.row, move.col, "ai");
+      state.aiError = "AI 未通过工具落子，请重试或改用本地 AI。";
+      render();
     }).catch(function (error) {
-      window.clearTimeout(timer);
       if (token !== aiToken) return;
+      hostAiTurn = null;
       state.aiThinking = false;
+      if (state.status !== "playing" || state.history.length !== beforeMoves || state.turn !== "w" || !sameCells(state.cells, beforeCells)) {
+        render();
+        return;
+      }
       state.aiError = humanAiMessage(error);
       render();
     });
+  }
+
+  function sameCells(a, b) {
+    if (a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+    return true;
   }
 
   function retryAi() {
@@ -2135,6 +2383,12 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
       spot.classList.toggle("empty", color === null);
       spot.classList.toggle("last", !!(state.lastMove && state.lastMove.index === index));
       spot.classList.toggle("win", !!(state.winningLine && state.winningLine.indexOf(index) >= 0));
+      spot.classList.toggle("hint-best", state.hintOpen && state.hintBest.indexOf(index) >= 0);
+      spot.classList.toggle("hint-danger", state.hintOpen && state.hintBlock.indexOf(index) >= 0);
+      var ring = spot.querySelector(".hint-ring");
+      if (state.hintOpen && state.hintBlock.indexOf(index) >= 0) {
+        if (!ring) { ring = document.createElement("span"); ring.className = "hint-ring"; ring.setAttribute("aria-hidden", "true"); spot.appendChild(ring); }
+      } else if (ring) { ring.remove(); }
       var label = labelOf(row, col) + (color === null ? " 空位" : color === "b" ? " 黑子" : " 白子");
       if (spot.getAttribute("aria-label") !== label) spot.setAttribute("aria-label", label);
     }
@@ -2571,6 +2825,45 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     shakeTimer = window.setTimeout(function () { scene.classList.remove("shake"); shakeTimer = null; }, 280);
   }
 
+  function toggleHint() {
+    if (state.hintOpen) {
+      state.hintOpen = false;
+      state.hintBest = [];
+      state.hintBlock = [];
+      state.aiHintMsg = "";
+      var barEl = $("#gomoku-hint-bar");
+      if (barEl) barEl.hidden = true;
+      var btnEl = $("#gomoku-hint-button");
+      if (btnEl) { btnEl.setAttribute("aria-pressed", "false"); btnEl.textContent = "💡 提示"; }
+      syncBoard(-1);
+      return;
+    }
+    var result = applyAnalyze({});
+    if (!result || result.ok !== true || !result.analysis) {
+      showToast("当前无法给出提示，请重试");
+      return;
+    }
+    var analysis = result.analysis;
+    state.hintOpen = true;
+    state.hintBest = (analysis.recommended || []).map(function (point) { return point.index; });
+    state.hintBlock = (analysis.mustBlock || []).map(function (point) { return point.index; });
+    var copy = [];
+    if (analysis.winNow && analysis.winNow.length > 0) copy.push("<b>成五点：</b>" + analysis.winNow.slice(0, 3).map(function (p) { return p.label; }).join("、"));
+    else if (analysis.mustBlock && analysis.mustBlock.length > 0) copy.push("<b>必防点：</b>" + analysis.mustBlock.slice(0, 3).map(function (p) { return p.label; }).join("、"));
+    if (analysis.recommended && analysis.recommended.length > 0) {
+      copy.push("<b>推荐落点：</b>" + analysis.recommended.slice(0, 3).map(function (p, idx) { return (idx === 0 ? "★ " : "") + p.label + " (" + p.row + "," + p.col + ")" + (p.reasons && p.reasons.length ? " · " + p.reasons.join("、") : ""); }).join("；"));
+    } else {
+      copy.push("没有可推荐的落点");
+    }
+    var barEl2 = $("#gomoku-hint-bar");
+    var copyEl = $("#gomoku-hint-copy");
+    if (copyEl) copyEl.innerHTML = "💡 " + copy.join(" ");
+    if (barEl2) { barEl2.hidden = false; barEl2.setAttribute("data-hint-open", "true"); }
+    var btnEl2 = $("#gomoku-hint-button");
+    if (btnEl2) { btnEl2.setAttribute("aria-pressed", "true"); btnEl2.textContent = "💡 收起提示"; }
+    syncBoard(-1);
+  }
+
   function handleCell(row, col) {
     if (state.status !== "playing") {
       showToast("本局已结束，点「新局」再来一局");
@@ -2638,6 +2931,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
       if (action === "close-sheet") { event.preventDefault(); closeSheet(); return; }
       if (action === "open-sheet") { event.preventDefault(); openSheet(); return; }
       if (action === "dismiss-settlement") { event.preventDefault(); state.settlementDismissed = true; renderSettlement(); return; }
+      if (action === "hint") { event.preventDefault(); toggleHint(); return; }
     }
     var modeEl = target.closest("[data-mode]");
     if (modeEl) { event.preventDefault(); if (!modeEl.disabled) setMode(modeEl.getAttribute("data-mode")); return; }
@@ -2810,7 +3104,8 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
         { name: "resign", description: "认输：人机模式下你执黑认输；双人模式下当前行棋方认输。" },
         { name: "draw", description: "和棋：双方同意，本局立即判和。" },
         { name: "set_mode", description: "设置白方对手：args.mode 为 human（人类）/ local（本地 AI）/ ai（人工智能 · AI，需宿主支持）。" },
-        { name: "set_tier", description: "设置本地 AI 棋力：args.tier 为 easy（入门）/ normal（进阶）/ hard（大师）。" }
+        { name: "set_tier", description: "设置本地 AI 棋力：args.tier 为 easy（入门）/ normal（进阶）/ hard（大师）。" },
+        { name: "analyze", description: "只读演算：默认当前棋盘（或 args.cells 指定 15×15 数组/225 字符字符串，args.side 指定 b/w），返回双方威胁、自己成五/必防点（winNow/mustBlock）与推荐落点 topN；不改变棋盘，不触发 AI。" }
       ];
     },
     getState: function () { return currentSnapshot(); },
@@ -2825,8 +3120,24 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
         }
         if (state.status !== "playing") return { ok: false, error: "GAME_OVER" };
         if (state.cells[row * SIZE + col] !== null) return { ok: false, error: "ILLEGAL_MOVE" };
-        if (state.mode !== "human" && state.turn === "w") return { ok: false, error: "NOT_YOUR_TURN" };
+        if (state.mode === "human") {
+          return placeOnBoard(row, col, "user");
+        }
+        /* 非双人模式：AI 回合（白方）只允许当前通知回合的语义工具落一子；落子后本回合其他/迟到调用一律拒绝 */
+        if (state.turn === "w" || hostAiTurn) {
+          if (state.mode !== "ai" || state.turn !== "w" || !state.aiThinking || !hostAiTurn || hostAiTurn.token !== aiToken || hostAiTurn.side !== "w") {
+            return { ok: false, error: hostAiTurn && hostAiTurn.applied ? "MOVE_ALREADY_APPLIED" : "NOT_YOUR_TURN" };
+          }
+          if (hostAiTurn.applied) return { ok: false, error: "MOVE_ALREADY_APPLIED" };
+          var placed = placeOnBoard(row, col, "ai");
+          if (placed && placed.ok) hostAiTurn.applied = true;
+          return placed;
+        }
+        /* 黑方回合（mode=local/ai 时黑方是玩家），允许语义工具按原有行为落子 */
         return placeOnBoard(row, col, "user");
+      }
+      if (action === "analyze") {
+        return applyAnalyze(params);
       }
       if (action === "undo") return undoMove();
       if (action === "reset" || action === "new_game") return resetGame(true);

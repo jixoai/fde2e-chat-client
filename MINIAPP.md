@@ -75,6 +75,52 @@ const { sessionId, toolsCalled } = await window.FDE2E_HOST.notify(
 );
 ```
 
+### Notice cards: `FDE2E_HOST.notify` (AI game turns)
+
+Built-in game presets no longer drive AI moves by parsing text JSON from
+`FDE2E_HOST.call("chat")`. Instead the page sends a structured notice:
+
+```js
+// Host validates and writes a user-visible notice card into the instance's session,
+// projects `[FROM app:<appName>] <text>` (+ `[指令] <command>` when command is set) to
+// the model, runs one model tool-loop turn, then resolves.
+const res = await window.FDE2E_HOST.notify({
+  app: "xiangqi-3d",             // preset id (host normalizes to the calling instance)
+  title: "玄枰 · 3D 中国象棋",     // card title
+  text: "轮到黑方智能体（AI）思考", // user-visible text (required, ≤ 2 KB)
+  kind: "move",                  // info | move | result | hint | error
+  command: "请调用本小程序的 move 语义工具（…app_*_move…）走棋；…", // model-only, ≤ 2 KB, never rendered on the card
+}, { run: true });               // run=false writes the card without a model turn
+// resolves { ok: true, sessionId, toolsCalled } or rejects with a stable code prefix:
+// HOST_UNAVAILABLE / HOST_TIMEOUT / CHAT_BUSY / CHAT_FAILED / HOST_STALE / API_KEY_FAILED / ...
+```
+
+The model responds by calling the instance's semantic tools (`app_<token>_move`,
+`app_<token>_place`, `app_<token>_bid|play|pass|tribute|return`, and the read-only
+`app_<token>_analyze`). Each preset's AI turn applies **at most one** legal tool action
+(repeat/late calls are rejected as `busy` / `MOVE_ALREADY_APPLIED`); if the model only
+replies with text, the turn stays pending and the user can retry. The legacy
+`call("chat")` / `pushChat` APIs remain available for non-game pages.
+
+## Built-in game presets
+
+All game presets stay single-file (≤ 4 MB, no external URLs) and pass
+`validateSingleFileHtml` + `injectHtmlApp`.
+
+| Preset | Semantic actions (count) | AI turn | `analyze` + 💡 hint |
+| --- | --- | --- | --- |
+| `xiangqi-3d` (玄枰 · 3D 中国象棋) | `new_game`, `move`, `set_engine`, `load_fen`, `undo`, `resign`, `draw`, `flip`, `analyze` (9) | `notify({kind:'move', command: FEN + board + legal moves + tool instructions})`; model calls `move` | worker-side `analyze {fen?}` → `legalMoves`, `captures`, `hanging`, `threats`, `inCheck`, `status`, `bestMoves` (top 5 local scoring, 1-ply lookahead). Button `data-testid="xiangqi-hint-button"` + panel `xiangqi-hint-panel` |
+| `gomoku-3d` (五子棋 · 3D) | `place`, `undo`, `reset`, `new_game`, `resign`, `draw`, `set_mode`, `set_tier`, `analyze` (9) | `notify({kind:'move', command: 15×15 board + coordinates + empty points + tool instructions})`; model calls `place` | local `analyze {cells?, side?}` → `winNow`, `mustBlock`, `threats`, `bestPoints`/`recommended` top 8/3. Button `data-testid="gomoku-hint-button"` + tip bar `gomoku-hint-panel` + board highlight |
+| `doudizhu-3d` (斗地主 · 3D) | `bid`, `play`, `pass`, `suggest`, `restart`, `analyze` (6) | `notify({kind:'move', command: seat + phase + hand ids + legalActions + tool instructions})`; model calls `bid`/`play`/`pass` (seat-aware) | read-only `analyze {seat?}` → `legalActions`, `suggestion`, `handCounts`, `humanTurn`. Hint button keeps `suggest` highlight, `data-testid="doudizhu-hint-button"` |
+| `guandan-3d` (掼蛋 · 3D) | `play`, `pass`, `tribute`, `return`, `next_deal`, `restart`, `suggest`, `analyze` (8) | `notify({kind:'move', command: seat + phase + hand ids + candidates/legalPlays + tool instructions})`; model calls `play`/`pass`/`tribute`/`return` (seat-aware) | read-only `analyze {seat?}` → `legalActions`, `suggestion`, `handCounts`. Hint button keeps `suggest`, `data-testid="guandan-hint-button"` |
+| `dice-3d` (摇骰子 · 3D) | `roll`, `set_count`, `reset`, `new_game` (4) | none (no host AI) | none |
+| `math-3d` (加法练习 · 3D) | `solve`, `clear`, `reset`, `set_mode`, `next` (5) | none (no host AI) | none |
+
+`analyze` is always read-only: it returns structured data (and does not mutate board/cards
+or trigger the AI). The 💡 buttons call `FDE2E_GAME.apply('analyze')`, display readable
+recommendations/danger hints, toggle off on a second click, and leave `getState()`
+unchanged.
+
 Call `window.fde2eAnnounceSemantic()` after state changes to let the host
 refresh its cached action/state snapshot (the host also polls periodically).
 
@@ -191,6 +237,8 @@ removed (`someevents_unsub` returns `FORBIDDEN` for `session-inbox`).
 | `fde2e:miniapp:result` | iframe → host | `{ requestId, ok, result?, error? }` |
 | `fde2e:miniapp:ready` | iframe → host | runtime/app ready (host waits before first tool) |
 | `fde2e:miniapp:semantic` | iframe → host | action/state changed |
+| `fde2e:miniapp:notice` | iframe → host | `{ requestId, notice: { app?, title?, text, command?, kind? }, options?: { run? } }` (host validates & renders card; model sees `[FROM app:<appName>] <text>` + `[指令] <command>`) |
+| `fde2e:miniapp:notice-result` | host → iframe | `{ requestId, ok, result?: { sessionId, toolsCalled }, error? }` (`FDE2E_HOST.notify` resolves/rejects) |
 | `fde2e:miniapp:host-call` | iframe → host | `{ requestId, name: "chat", args: { prompt, system?, maxTokens? } }` (runs in the active chat session) |
 | `fde2e:miniapp:host-result` | host → iframe | `{ requestId, ok, result?: { text }, error? }` |
 | `fde2e:miniapp:push-chat` | iframe → host | `{ text, options?: { system? } }` |
@@ -199,7 +247,7 @@ removed (`someevents_unsub` returns `FORBIDDEN` for `session-inbox`).
 
 Limits: tool args ≤ 32 KB, tool result ≤ 8 KB, tool timeout 6 s
 (`html_wait` 12 s), bridge message ≤ 64 KB, `pushChat` text ≤ 4 KB,
-host-call prompt ≤ 16 KB, system ≤ 4 KB, maxTokens 1..1024, host-call timeout 60 s,
+host-call prompt ≤ 16 KB, system ≤ 4 KB, maxTokens 1..1024, host-call timeout 60 s, notice text/command ≤ 2 KB,
 at most 2 concurrent host-call requests per app; up to 4 running mini-apps per session
 (64 KB result cap for `FDE2E_WEBMCP.call`). Notice payload limits: `text` non-empty
 ≤ 2048 bytes, `title` ≤ 120 bytes, `command` ≤ 2048 bytes, `app` ≤ 64 bytes, `kind`
