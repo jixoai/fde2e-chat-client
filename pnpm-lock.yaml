@@ -29,6 +29,9 @@ importers:
       '@types/react-dom':
         specifier: ~18.3.0
         version: 18.3.0
+      '@zumer/snapdom':
+        specifier: 3.12.0
+        version: 3.12.0
       clsx:
         specifier: 2.1.1
         version: 2.1.1
@@ -759,6 +762,9 @@ packages:
     engines: {node: '>=16.20.0'}
     cpu: [x64]
     os: [win32]
+
+  '@zumer/snapdom@3.12.0':
+    resolution: {integrity: sha512-8thwBG026Qa83wzpPEiJJTAaTWpKyXerH7OtvrdKC/w+uY7JhTsVcf4gqxys9+v1710/+xYMmDZY+Jig2s3BBg==}
 
   acorn@8.19.0:
     resolution: {integrity: sha512-oJlA3XiRm7Cyk6qFD2Jn8ak9B7jSy0qy00ADO3+8dpT0LSjFihQYv4C02LFCSYJV3Q37xYwwRy5m+IpIiUzqWw==}
@@ -1860,6 +1866,8 @@ snapshots:
 
   '@typescript/typescript-win32-x64@7.0.2':
     optional: true
+
+  '@zumer/snapdom@3.12.0': {}
 
   acorn@8.19.0: {}
 
