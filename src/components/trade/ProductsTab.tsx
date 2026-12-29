@@ -125,7 +125,7 @@ const ProductCard = ({ product, meId }: { product: TradeProductDTO; meId: string
     setSubscribeMsg(null)
     const result = await subscribeTopic({
       topic,
-      from: activeId || 'miniapp:trade-market',
+      from: activeId || 'miniapp:trade-desk',
       subid: `orders-${product.id.slice(0, 8)}`,
     })
     setSubscribing(false)
@@ -555,7 +555,7 @@ const ProductSubscribeButton = ({ product }: { product: TradeProductDTO }) => {
         setBusy(true)
         await subscribeTopic({
           topic,
-          from: activeId || 'miniapp:trade-market',
+          from: activeId || 'miniapp:trade-desk',
           subid: `orders-${product.id.slice(0, 8)}`,
         })
         setBusy(false)

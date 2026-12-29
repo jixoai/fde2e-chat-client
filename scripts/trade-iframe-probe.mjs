@@ -262,7 +262,7 @@ await assert.rejects(
 // 6. 事件投递：fde2e:miniapp:event 到达页面
 let onEventDetail = null
 iframeWindow.FDE2E_APP = { onEvent: (detail) => { onEventDetail = detail } }
-const delivered = host.deliverMiniAppEvent({ from: 'miniapp:trade-market', topic: 'product:p1:orders', data: { type: 'order.paid', orderId: 'o1' }, seq: 7 })
+const delivered = host.deliverMiniAppEvent({ from: 'miniapp:trade-desk', topic: 'product:p1:orders', data: { type: 'order.paid', orderId: 'o1' }, seq: 7 })
 assert.equal(delivered, true)
 await new Promise((r) => setTimeout(r, 10))
 const msgEvent = dispatchedEvents.find((e) => e.type === 'fde2e:miniapp:event')
@@ -272,14 +272,14 @@ assert.deepEqual(JSON.parse(JSON.stringify(msgEvent.data)), {
   topic: 'product:p1:orders',
   data: { type: 'order.paid', orderId: 'o1' },
   seq: 7,
-  from: 'miniapp:trade-market',
+  from: 'miniapp:trade-desk',
 })
 assert.deepEqual(JSON.parse(JSON.stringify(onEventDetail)), {
   type: 'fde2e:miniapp:event',
   topic: 'product:p1:orders',
   data: { type: 'order.paid', orderId: 'o1' },
   seq: 7,
-  from: 'miniapp:trade-market',
+  from: 'miniapp:trade-desk',
 })
 
 // 7. 未打开小程序时宿主拒绝调用（状态关闭但 frame 仍在，模拟关闭瞬间的残留调用）

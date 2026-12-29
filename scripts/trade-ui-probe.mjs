@@ -1,13 +1,12 @@
 /**
- * 交易市场小程序预设探针（Node，无浏览器）：
+ * 交易 UI 探针（Node，无浏览器）：
  *   node scripts/trade-ui-probe.mjs
  * 验证：
- * - src/assets/miniapps/trade-market.html 通过 inject.ts 的 validateSingleFileHtml（无 iframe/base/javascript:/file: 等禁止项）；
- * - presets.ts 可编译导入，MINI_APP_PRESETS 含 trade-market 且 html 已通过 injectHtmlApp；
+ * - presets.ts 可编译导入且不再含已下线的 trade-market 预设；presets 中任意预设 html 通过 injectHtmlApp；
  * - UI 选择器探针：关键 data-testid / 文案 / 组件文件存在且 TradeDialogs 无旧残留。
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,25 +15,6 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const outDir = path.join(root, 'tmp', 'trade-ui-probe-build')
 rmSync(outDir, { recursive: true, force: true })
 mkdirSync(outDir, { recursive: true })
-
-const htmlPath = path.join(root, 'src/assets/miniapps/trade-market.html')
-const html = readFileSync(htmlPath, 'utf8')
-
-// 1. 静态禁止项 grep（不依赖构建）
-assert.ok(!/<iframe\b/i.test(html), 'trade-market.html 不得包含 iframe')
-assert.ok(!/<base\b/i.test(html), 'trade-market.html 不得包含 base')
-assert.ok(!/javascript:/i.test(html), 'trade-market.html 不得包含 javascript:')
-assert.ok(!/file:/i.test(html), 'trade-market.html 不得包含 file:')
-assert.ok(!/new\s+(Shared)?Worker\s*\(/i.test(html), 'trade-market.html 不得包含 Worker URL')
-assert.ok(html.includes('<title>交易市场</title>'), 'trade-market.html 标题应为「交易市场」')
-for (const token of ['FDE2E_WEBMCP', 'tm-buy-', 'tm-subscribe-', 'tm-delivery-result-', 'fde2e:miniapp:event', 'trade_initiate_payment', 'trade_order_decrypt', 'trade_order_deliver', 'trade_order_read_delivery', 'trade_create_product', 'trade_subscribe', 'trade_unsubscribe']) {
-  assert.ok(html.includes(token), `trade-market.html 缺少关键标记 ${token}`)
-}
-// 页面不输出私钥/交易密码/密文原文
-assert.ok(!/交易密码\s*[:：=]/.test(html), '页面不应输出交易密码值')
-assert.ok(!/buyerInputCipher\s*\)\s*\.textContent|deliveryCipher\s*\)\s*\.textContent/.test(html), '页面不应渲染密文原文')
-// 只用 textContent 渲染动态数据（无 innerHTML 拼接）
-assert.ok(!/innerHTML\s*=/.test(html), 'trade-market.html 不得使用 innerHTML 拼接动态数据')
 
 // 编译一个小入口：presets + inject（presets 的 *.html import 需通过 asset/source，Node 下用自定义 loader 解析）
 const entry = path.join(root, 'scripts', '__trade-ui-probe-entry.ts')
@@ -100,17 +80,16 @@ const requireProbe = createRequire(import.meta.url)
 const mod = requireProbe(path.join(outDir, 'probe.cjs'))
 const { presets, inject } = mod
 
-const preset = presets.MINI_APP_PRESETS.find((item) => item.id === 'trade-market')
-assert.ok(preset, 'MINI_APP_PRESETS 应包含 trade-market')
-assert.equal(preset.name, '交易市场')
-assert.equal(preset.html, html)
-assert.ok(preset.description.includes('上架'), 'preset 描述应覆盖上架/订单处理')
-
-// 2. 真实调用 inject.ts 校验 + 注入
-inject.validateSingleFileHtml(html)
-const injected = await inject.injectHtmlApp(html)
-assert.ok(injected.changed === true || injected.changed === false)
-assert.ok(injected.injectedHtml.includes('fde2e-miniapp-bridge'), '注入后应含 runtime script')
+// trade-market 交易市场预设已按 Owner 要求下线（2026-12-29）；其余预设仍须通过校验/注入
+assert.ok(!presets.MINI_APP_PRESETS.some((item) => item.id === 'trade-market'), 'trade-market 预设应已下线')
+assert.ok(presets.MINI_APP_PRESETS.length >= 6, '其余预设应保留')
+for (const item of presets.MINI_APP_PRESETS) {
+  inject.validateSingleFileHtml(item.html)
+  const injected = await inject.injectHtmlApp(item.html)
+  assert.ok(injected.injectedHtml.includes('fde2e-miniapp-bridge'), `注入后应含 runtime script: ${item.id}`)
+}
+// 旧交易市场 html 资源不应再存在
+assert.ok(!existsSync(path.join(root, 'src/assets/miniapps/trade-market.html')), 'trade-market.html 应已删除')
 
 // 3. UI 源码选择器与残留探针
 const tradeDir = path.join(root, 'src/components/trade')
@@ -167,4 +146,4 @@ const userMsg = readFileSync(path.join(root, 'src/components/messages/UserMessag
 assert.ok(userMsg.includes('message.name'), 'UserMessage 应渲染 message.name 徽标')
 
 rmSync(outDir, { recursive: true, force: true })
-console.log('PROBE PASS: trade-market.html 校验/注入 + presets + UI 选择器/文案/挂载探针全部通过；testids =', requiredTestIds.length)
+console.log('PROBE PASS: presets 校验/注入 + UI 选择器/文案/挂载探针全部通过；testids =', requiredTestIds.length)

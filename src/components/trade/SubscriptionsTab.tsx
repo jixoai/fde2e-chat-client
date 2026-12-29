@@ -26,7 +26,7 @@ export const SubscriptionsTab = () => {
   const lastSeq = useSomeEvents((state) => state.lastSeq)
   const activeId = useChatStore((state) => state.activeId)
 
-  const defaultFrom = useMemo(() => activeId || 'miniapp:trade-market', [activeId])
+  const defaultFrom = useMemo(() => activeId || 'miniapp:trade-desk', [activeId])
   const [topic, setTopic] = useState('')
   const [from, setFrom] = useState(defaultFrom)
   const [subid, setSubid] = useState('')
@@ -83,7 +83,7 @@ export const SubscriptionsTab = () => {
         <div>
           <h3 className={styles.sectionTitle}>事件订阅</h3>
           <p className={styles.sectionHint}>
-            订阅商品订单 / 订单 / 账号主题后可收到实时事件（SSE）。from 为当前会话或 miniapp:trade-market。
+            订阅商品订单 / 订单 / 账号主题后可收到实时事件（SSE）。from 为当前会话或 miniapp:trade-desk。
           </p>
         </div>
         <div className={styles.rowWrap}>
@@ -121,12 +121,12 @@ export const SubscriptionsTab = () => {
         <p className={styles.notice}>快捷主题：{TOPIC_HINTS.join('、')}</p>
         <div className={styles.row}>
           <label className={styles.field + ' ' + styles.rowGrow}>
-            <span className={styles.fieldLabel}>来源 from（会话 id 或 miniapp:trade-market）</span>
+            <span className={styles.fieldLabel}>来源 from（会话 id 或 miniapp:trade-desk）</span>
             <input
               className={styles.input}
               data-testid="trade-subscribe-from"
               aria-label="订阅来源 from"
-              placeholder="chatSession.id 或 miniapp:trade-market"
+              placeholder="chatSession.id 或 miniapp:trade-desk"
               value={effectiveFrom}
               onChange={(event) => {
                 setFromTouched(true)
