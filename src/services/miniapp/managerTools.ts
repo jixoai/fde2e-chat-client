@@ -19,6 +19,7 @@ import {
   stopInstancesByAppId,
   stopMiniAppInSession,
   stopMiniAppInstance,
+  syncInstanceRecord,
   useMiniApp,
   type MiniAppInstance,
 } from './host.js'
@@ -162,6 +163,8 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
       if (!result.ok) {
         return { error: result.code, message: result.message }
       }
+      // 同哈希重导入可能更新既有记录（保留 name/description 等）→ 同步运行实例
+      syncInstanceRecord(result.record.id, result.record)
       await loadMiniApps()
       return { ok: true, id: result.record.id, name: result.record.name }
     },
@@ -219,6 +222,8 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
         }
         record = meta.record
       }
+      // P2-2：元数据/源码编辑后同步所有运行该 appId 的实例（record/injectedHtml/title/actions）
+      syncInstanceRecord(record.id, record)
       await loadMiniApps()
       return { ok: true, id: record.id, name: record.name, updatedAt: record.updatedAt }
     },

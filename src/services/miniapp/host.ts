@@ -217,6 +217,51 @@ export const getInstance = (instanceId: string): MiniAppInstance | undefined => 
 export const getInstanceRecord = (instanceId: string): MiniAppRecord | undefined =>
   instanceInternals.get(instanceId)?.record
 
+/**
+ * P2-2：元数据/源码编辑后同步运行中实例：所有 appId 相同的运行实例更新内部 record
+ * （含 injectedHtml，UI 据此重渲染 srcDoc）与实例 title/actions（触发 zustand 重渲染）。
+ * 无匹配实例时忽略。返回同步的实例数量。
+ */
+export const syncInstanceRecord = (appId: string, record: MiniAppRecord): number => {
+  if (!appId || !record) {
+    return 0
+  }
+  const targets = getRunningInstances().filter((item) => item.appId === appId)
+  if (targets.length === 0) {
+    return 0
+  }
+  for (const instance of targets) {
+    const internal = instanceInternals.get(instance.instanceId)
+    if (internal) {
+      internal.record = record
+    }
+  }
+  useMiniApp.setState((state) => {
+    let changed = false
+    const next: Record<string, MiniAppInstance[]> = {}
+    for (const [sessionId, list] of Object.entries(state.instances)) {
+      next[sessionId] = list.map((item) => {
+        if (item.appId !== appId) {
+          return item
+        }
+        changed = true
+        return {
+          ...item,
+          title: record.title ?? item.title,
+          actions: record.actions ?? item.actions,
+        }
+      })
+    }
+    return changed ? { instances: next } : state
+  })
+  // 若被同步的实例正是当前镜像实例，刷新旧单实例兼容字段（activeId/record/title/actions）
+  const mirror = currentMirrorInstance()
+  if (mirror && mirror.appId === appId) {
+    syncLegacyFromInstance(mirror)
+  }
+  return targets.length
+}
+
 /** 由 chat store 同步当前活跃会话（切换会话时旧 UI 兼容字段与默认工具目标随之切换） */
 export const setActiveMiniAppSession = (sessionId: string | null): void => {
   if (activeSessionId === sessionId) {
@@ -771,33 +816,51 @@ export type RequestMiniAppToolOptions = {
   sessionId?: string
 }
 
-/** 解析工具调用应发往的实例：显式 instanceId → appId → 会话最近实例 → 活跃会话最近实例 */
+/**
+ * 解析工具调用应发往的实例（P1-1）：
+ * - 显式 instanceId 优先；
+ * - opts.appId：在限定会话内优先聚焦实例（lastFocusedInstanceId 属于该会话且 appId 匹配），
+ *   否则该会话内最后创建的匹配实例；无会话限定时优先聚焦的匹配实例，否则最后一个；
+ * - 缺省（html_* 等）：opts.sessionId 为活跃会话/未指定时走 currentMirrorInstance()（优先属于
+ *   活跃会话的 lastFocusedInstanceId，否则会话末尾实例）；显式指定非活跃会话时优先该会话内聚焦实例，
+ *   否则该会话末尾实例；无活跃会话返回 null（P2-9）。
+ */
 const resolveTargetInstanceId = (opts: RequestMiniAppToolOptions): string | null => {
   if (opts.instanceId) {
     return instanceInternals.has(opts.instanceId) ? opts.instanceId : null
   }
-  const sessionId = opts.sessionId ?? activeSessionId
+  const explicitSession = typeof opts.sessionId === 'string' && opts.sessionId ? opts.sessionId : null
+  const sessionId = explicitSession ?? activeSessionId
   if (opts.appId) {
     const pool = getRunningInstances()
     const candidates = pool.filter((item) => item.appId === opts.appId)
     if (sessionId) {
-      const inSession = candidates.find((item) => item.sessionId === sessionId)
-      if (inSession) {return inSession.instanceId}
+      const inSession = candidates.filter((item) => item.sessionId === sessionId)
+      const focusedInSession = inSession.find((item) => item.instanceId === lastFocusedInstanceId)
+      if (focusedInSession) {return focusedInSession.instanceId}
+      if (inSession.length > 0) {return inSession[inSession.length - 1]?.instanceId ?? null}
+      // 限定会话内无匹配实例：不回退到其它会话，返回 null（避免跨会话串扰）
+      return null
     }
     const focused = candidates.find((item) => item.instanceId === lastFocusedInstanceId)
     if (focused) {return focused.instanceId}
     return candidates[candidates.length - 1]?.instanceId ?? null
   }
-  if (sessionId) {
-    const list = getSessionInstances(sessionId)
-    if (list.length > 0) {
-      return list[list.length - 1]?.instanceId ?? null
-    }
+  if (!sessionId) {
+    return null
   }
-  if (lastFocusedInstanceId && instanceInternals.has(lastFocusedInstanceId)) {
-    return lastFocusedInstanceId
+  if (sessionId === activeSessionId) {
+    const mirror = currentMirrorInstance()
+    return mirror?.instanceId ?? null
   }
-  return null
+  // 显式指定了非活跃会话：优先该会话内的聚焦实例，否则会话末尾实例
+  const list = getSessionInstances(sessionId)
+  if (list.length === 0) {
+    return null
+  }
+  const focusedInSession = list.find((item) => item.instanceId === lastFocusedInstanceId)
+  if (focusedInSession) {return focusedInSession.instanceId}
+  return list[list.length - 1]?.instanceId ?? null
 }
 
 /** 宿主调用 iframe 内工具（html_* 或 app:<action>），按实例路由 */
@@ -1529,7 +1592,15 @@ const onWindowMessage = (event: MessageEvent) => {
       })
     }
     if (activeSessionId === instance.sessionId) {
-      lastFocusedInstanceId = resolvedInstanceId
+      // P1-2：ready/semantic 仅当尚无有效聚焦（为空/不属于活跃会话/已停）时才设置，
+      // 用户手动选中的 tab 焦点不被后台实例的上报覆盖。
+      const list = getSessionInstances(activeSessionId)
+      const hasValidFocus =
+        lastFocusedInstanceId !== null &&
+        list.some((item) => item.instanceId === lastFocusedInstanceId)
+      if (!hasValidFocus) {
+        lastFocusedInstanceId = resolvedInstanceId
+      }
     }
     patchInstanceState(resolvedInstanceId, {
       status: 'ready',

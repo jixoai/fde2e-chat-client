@@ -922,6 +922,134 @@ background.closeBackgroundSession(S1)
   console.log('OK 14: replaceHistory 清理实例与后台')
 }
 
+// ---------------------------------------------------------------------------
+// 15. P1-1 + P1-2：html_* 默认目标 = 当前聚焦实例；announcement 不覆盖有效聚焦
+// ---------------------------------------------------------------------------
+{
+  chatStore.newChat()
+  const sRes = await chatStore.runHostChat('聚焦测试会话 F')
+  assert.equal(sRes.ok, true)
+  const F = sRes.sessionId
+  chatStore.selectSession(F)
+  // host 的 activeSessionId 由 chat store 订阅同步
+  const mk = (id) => ({ id, name: id, html: '', injectedHtml: '', originalHash: id, injectedHash: id, runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 })
+  const rA = await host.runMiniAppInSession('focus-a', F, { record: mk('focus-a') })
+  const rB = await host.runMiniAppInSession('focus-b', F, { record: mk('focus-b') })
+  assert.equal(rA.ok, true)
+  assert.equal(rB.ok, true)
+  const frameA = { posted: [], postMessage(msg) { frameA.posted.push(msg) } }
+  const frameB = { posted: [], postMessage(msg) { frameB.posted.push(msg) } }
+  host.attachMiniAppFrame(rA.instanceId, { contentWindow: frameA })
+  host.attachMiniAppFrame(rB.instanceId, { contentWindow: frameB })
+  host.markMiniAppLoaded(rA.instanceId)
+  host.markMiniAppLoaded(rB.instanceId)
+
+  // 聚焦 A → html_snapshot 应发到 A（而非最后创建的 B）
+  host.focusMiniAppInstance(rA.instanceId)
+  assert.equal(host.getOpenMiniApp()?.instanceId, rA.instanceId)
+  const snapP = registry.executeTool('html_snapshot', {})
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(frameA.posted.length, 1, 'html_snapshot routed to focused instance A')
+  assert.equal(frameB.posted.length, 0, 'html_snapshot not sent to last-created B')
+  const snapReq = frameA.posted[0]
+  assert.equal(snapReq.type, 'fde2e:miniapp:tool')
+  assert.equal(snapReq.name, 'html_snapshot')
+  hostWindow.dispatchEvent({ type: 'message', source: frameA, data: { type: 'fde2e:miniapp:result', requestId: snapReq.requestId, ok: true, result: { title: 'A' } } })
+  const snapOut = await snapP
+  assert.equal(snapOut.ok, true)
+
+  // P1-2：聚焦 A 后 B 发 ready/semantic 公告 → 焦点仍为 A，html_* 仍发到 A
+  const announceFromB = async (kind, state) => {
+    frameB.posted.length = 0
+    hostWindow.dispatchEvent({
+      type: 'message',
+      source: frameB,
+      data: { type: kind === 'ready' ? 'fde2e:miniapp:ready' : 'fde2e:miniapp:semantic', version: 2, title: 'B-title', actions: [], state },
+    })
+    await new Promise((r) => setTimeout(r, 20))
+  }
+  await announceFromB('ready', { b: 1 })
+  assert.equal(host.getOpenMiniApp()?.instanceId, rA.instanceId, 'ready from B does not override focus A')
+  await announceFromB('semantic', { b: 2 })
+  assert.equal(host.getOpenMiniApp()?.instanceId, rA.instanceId, 'semantic from B does not override focus A')
+  frameA.posted.length = 0
+  frameB.posted.length = 0
+  const snapP2 = registry.executeTool('html_snapshot', {})
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(frameA.posted.length, 1, 'html_snapshot still goes to focused A after B announcements')
+  assert.equal(frameB.posted.length, 0)
+  hostWindow.dispatchEvent({ type: 'message', source: frameA, data: { type: 'fde2e:miniapp:result', requestId: frameA.posted[0].requestId, ok: true, result: { title: 'A2' } } })
+  await snapP2
+  // 聚焦 B 后 html_* 切到 B
+  host.focusMiniAppInstance(rB.instanceId)
+  frameA.posted.length = 0
+  frameB.posted.length = 0
+  const snapP3 = registry.executeTool('html_scroll', { to: 'top' })
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(frameB.posted.length, 1, 'html_scroll routed to focused B after focus switch')
+  assert.equal(frameA.posted.length, 0)
+  hostWindow.dispatchEvent({ type: 'message', source: frameB, data: { type: 'fde2e:miniapp:result', requestId: frameB.posted[0].requestId, ok: true, result: { y: 0 } } })
+  await snapP3
+  // 所有实例停后聚焦清空
+  host.stopAllMiniAppsInSession(F)
+  assert.equal(host.getOpenMiniApp(), null)
+  console.log('OK 15: html_* 默认目标=聚焦实例；announcement 不覆盖聚焦')
+}
+
+// ---------------------------------------------------------------------------
+// 16. P2-2：元数据/源码编辑同步运行实例（syncInstanceRecord）
+// ---------------------------------------------------------------------------
+{
+  chatStore.newChat()
+  const sRes = await chatStore.runHostChat('同步记录会话 G')
+  assert.equal(sRes.ok, true)
+  const G = sRes.sessionId
+  chatStore.selectSession(G)
+  const created = JSON.parse((await registry.executeTool('miniapp_create', { html: HTML_A.replace('Agent Probe', 'Sync 原始'), name: 'sync-app' })).text)
+  assert.equal(created.ok, true, JSON.stringify(created))
+  const syncId = created.id
+  const runRes = await host.runMiniAppInSession(syncId, G)
+  assert.equal(runRes.ok, true, JSON.stringify(runRes))
+  const instId = runRes.instanceId
+  const before = host.getInstanceRecord(instId)
+  assert.equal(before?.name, 'sync-app')
+  assert.ok(before?.injectedHtml.includes('fde2e-miniapp-bridge'))
+  // 改 name/description + 改 html
+  const upd = JSON.parse((await registry.executeTool('miniapp_update', { id: syncId, name: 'sync-renamed', description: '新描述', html: HTML_B.replace('Agent Probe Updated', 'Sync 更新') })).text)
+  assert.equal(upd.ok, true, JSON.stringify(upd))
+  assert.equal(upd.name, 'sync-renamed')
+  const after = host.getInstanceRecord(instId)
+  assert.equal(after?.name, 'sync-renamed', 'running instance record name synced')
+  assert.equal(after?.description, '新描述', 'running instance record description synced')
+  assert.ok(after?.html.includes('Sync 更新'), 'running instance record html synced')
+  assert.ok(after?.injectedHtml.includes('fde2e-miniapp-bridge'), 'injectedHtml re-injected')
+  const listRunning = JSON.parse((await registry.executeTool('miniapp_list_running', { sessionId: G })).text)
+  const item = listRunning.items.find((x) => x.instanceId === instId)
+  assert.ok(item, 'instance listed')
+  assert.equal(item.name, 'sync-renamed', 'miniapp_list_running shows new name')
+  // 无运行实例时 sync 返回 0
+  host.stopMiniAppInstance(instId)
+  const zero = host.syncInstanceRecord(syncId, after)
+  assert.equal(zero, 0, 'syncInstanceRecord returns 0 when no instances')
+  console.log('OK 16: miniapp_update 同步运行实例记录（name/desc/html/injectedHtml）')
+}
+
+// ---------------------------------------------------------------------------
+// 17. P2-3：unSub 按 from=session:inbox 也拒；工具路径同拒
+// ---------------------------------------------------------------------------
+{
+  const unsubByFromTool = await registry.executeTool('someevents_unsub', { subid: 'other-sub', from: 'session:inbox' })
+  assert.equal(unsubByFromTool.ok, false)
+  assert.equal(unsubByFromTool.error, 'FORBIDDEN')
+  const unsubByFromApi = await someevents.someevents.unSub({ subid: 'other-sub', from: 'session:inbox' }).then(
+    () => ({ ok: true }),
+    (error) => ({ ok: false, code: error.code })
+  )
+  assert.equal(unsubByFromApi.ok, false)
+  assert.equal(unsubByFromApi.code, 'FORBIDDEN')
+  console.log('OK 17: unSub 按 from=session:inbox 同样拒绝')
+}
+
 globalThis.fetch = baseFetch
 console.log('PROBE PASS: agent-runtime（后台会话/多小程序/管理工具/跨会话消息与全局订阅）全部通过')
 // 清理：停止事件流/重连定时器（避免 SSE 指数退避定时器和 hold 流让进程不退出）

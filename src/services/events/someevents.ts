@@ -306,8 +306,8 @@ const unSub = async (input: { subid: string; from?: string }): Promise<{ ok: boo
   if (!/^[A-Za-z0-9._:-]+$/.test(subid) || subid.length > 64) {
     throw new WebMcpToolError('E_VALIDATION', 'subid 不合法')
   }
-  if (subid === SESSION_INBOX_SUBID) {
-    // 全局跨会话订阅不可取消（AI/用户/失败重试共用）
+  if (subid === SESSION_INBOX_SUBID || input.from === SESSION_INBOX_FROM) {
+    // 全局跨会话订阅不可取消（AI/用户/失败重试共用）：按 subid 或 from=session:inbox 都拒绝
     throw new WebMcpToolError('FORBIDDEN', 'session:inbox 全局订阅不可取消')
   }
   try {

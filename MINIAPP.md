@@ -109,10 +109,13 @@ to 8 KB; `source: 'custom'` so they are not marked untrusted):
   (stops running instances first), `miniapp_run {id, sessionId?}` (defaults to the active
   session; when there is no active session a new session — titled with the app name — is
   created and becomes active), `miniapp_stop {appId?, instanceId?, sessionId?}`,
-  `miniapp_list_running {sessionId?}`. Stable codes: `MINIAPP_NOT_FOUND`,
-  `MINIAPP_LIMIT_REACHED`, `SESSION_NOT_FOUND` (explicit `sessionId` must exist),
-  `E_VALIDATION`, `E_INPUT_TOO_LARGE`. Deleting a chat session stops all mini-apps
-  running in it and clears its background-running marker.
+  `miniapp_list_running {sessionId?}`. Stable codes: `E_VALIDATION` (missing/invalid args,
+  empty html), HTML validation codes from the injector (`EMPTY_FILE`, `NOT_HTML`,
+  `FILE_TOO_LARGE`, `EXTERNAL_RESOURCE`, `UNSAFE_RESOURCE`), `MINIAPP_NOT_FOUND`,
+  `MINIAPP_LIMIT_REACHED`, `SESSION_NOT_FOUND` (explicit `sessionId` must exist).
+  Deleting a chat session stops all mini-apps running in it and clears its
+  background-running marker. Editing metadata/source (`miniapp_update` or the panel)
+  refreshes all running instances of that app (`syncInstanceRecord`).
 - Background sessions: `session_list {backgroundOnly?}`, `session_send_message {sessionId, text, fromSessionId?}`,
   `session_stop {sessionId}`, `session_set_background {sessionId, background}`. Codes:
   `SESSION_BUSY`, `SESSION_NOT_FOUND`. `fromSessionId` defaults to the session running the
