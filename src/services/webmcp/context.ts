@@ -30,3 +30,27 @@ export const withToolOrigin = async <T>(
     }
   }
 }
+
+/**
+ * 工具执行会话上下文：AI 工具循环执行工具时记录「当前正在执行工具循环的会话 id」。
+ * `session_send_message` 缺省 fromSessionId 取该值（而非用户当前活跃会话），
+ * 使后台会话回合里发出的消息来源正确。
+ */
+const sessionStack: (string | null)[] = []
+
+export const getToolSession = (): string | null =>
+  sessionStack.length > 0 ? (sessionStack[sessionStack.length - 1] ?? null) : null
+
+export const withToolSession = async <T>(
+  sessionId: string | null | undefined,
+  fn: () => Promise<T> | T
+): Promise<T> => {
+  const value = typeof sessionId === 'string' && sessionId ? sessionId : null
+  sessionStack.push(value)
+  try {
+    return await fn()
+  } finally {
+    // 从末尾移除本次压栈（按引用位置：本次一定是最后一个）
+    sessionStack.pop()
+  }
+}

@@ -197,13 +197,12 @@ export const getRunningInstances = (sessionId?: string): MiniAppInstance[] => {
 /** 当前活跃会话 id（由 chat store 同步；未设置时为 null） */
 export const getActiveMiniAppSessionId = (): string | null => activeSessionId
 
-/** 当前活跃会话中的运行实例（未设置活跃会话时返回当前镜像实例） */
+/** 当前活跃会话中的运行实例（无活跃会话时返回空数组，不泄漏旧会话实例） */
 export const getActiveMiniAppInstances = (): MiniAppInstance[] => {
-  if (activeSessionId) {
-    return getSessionInstances(activeSessionId)
+  if (!activeSessionId) {
+    return []
   }
-  const mirror = currentMirrorInstance()
-  return mirror ? [mirror] : []
+  return getSessionInstances(activeSessionId)
 }
 
 export const getInstance = (instanceId: string): MiniAppInstance | undefined => {
@@ -224,6 +223,16 @@ export const setActiveMiniAppSession = (sessionId: string | null): void => {
     return
   }
   activeSessionId = sessionId
+  if (sessionId === null) {
+    // 无活跃会话：清除聚焦并清空旧单实例镜像（不回退到其它会话的实例）
+    lastFocusedInstanceId = null
+    syncLegacyFromInstance(null)
+    return
+  }
+  const list = getSessionInstances(sessionId)
+  if (lastFocusedInstanceId && !list.some((item) => item.instanceId === lastFocusedInstanceId)) {
+    lastFocusedInstanceId = list[list.length - 1]?.instanceId ?? null
+  }
   syncLegacyToActive()
 }
 
@@ -283,20 +292,46 @@ const syncLegacyFromInstance = (instance: MiniAppInstance | null): void => {
   })
 }
 
-/** 选当前镜像实例：优先活跃会话最近实例，否则最近操作实例 */
+/**
+ * 选当前镜像实例：仅在存在活跃会话时，从其运行实例中选最近聚焦的（lastFocusedInstanceId
+ * 属于该会话）否则会话最后一个；无活跃会话时返回 null（不回退到其它会话的旧实例，P2-9）。
+ */
 const currentMirrorInstance = (): MiniAppInstance | null => {
-  if (activeSessionId) {
-    const list = getSessionInstances(activeSessionId)
-    if (list.length > 0) {
-      return list[list.length - 1] ?? null
-    }
-    // 活跃会话没有实例时不回退到其它会话的实例
+  if (!activeSessionId) {
+    return null
+  }
+  const list = getSessionInstances(activeSessionId)
+  if (list.length === 0) {
     return null
   }
   if (lastFocusedInstanceId) {
-    return getInstance(lastFocusedInstanceId) ?? null
+    const focused = list.find((item) => item.instanceId === lastFocusedInstanceId)
+    if (focused) {
+      return focused
+    }
   }
-  return null
+  return list[list.length - 1] ?? null
+}
+
+/**
+ * UI 聚焦某个运行实例（tab 切换时调用）：记录 lastFocusedInstanceId 并刷新旧单实例兼容镜像；
+ * 传入空值/不属于活跃会话的实例则清除聚焦。返回是否聚焦成功。
+ */
+export const focusMiniAppInstance = (instanceId: string | null | undefined): boolean => {
+  if (!instanceId) {
+    lastFocusedInstanceId = null
+    syncLegacyToActive()
+    return false
+  }
+  const instance = getInstance(instanceId)
+  if (!instance) {
+    return false
+  }
+  lastFocusedInstanceId = instanceId
+  if (!activeSessionId || instance.sessionId === activeSessionId) {
+    syncLegacyFromInstance(instance)
+  }
+  return true
 }
 
 const syncLegacyToActive = (): void => {
@@ -304,39 +339,67 @@ const syncLegacyToActive = (): void => {
 }
 
 const pickFallbackFocused = (): string | null => {
-  const mirror = currentMirrorInstance()
-  if (mirror) {
-    return mirror.instanceId
+  if (!activeSessionId) {
+    return null
   }
-  const all = getRunningInstances()
-  return all.length > 0 ? (all[all.length - 1]?.instanceId ?? null) : null
+  const list = getSessionInstances(activeSessionId)
+  return list[list.length - 1]?.instanceId ?? null
 }
 
 export type RunMiniAppResult =
   | { ok: true; instanceId: string; sessionId: string }
   | { ok: false; code: string; message: string }
 
-/** 解析目标会话：显式 sessionId → 活跃会话 → 新建会话承载（Owner 原则：无会话自动建） */
+type ResolveSessionResult =
+  | { ok: true; sessionId: string }
+  | { ok: false; code: string; message: string }
+
+/**
+ * 解析目标会话：显式 sessionId（须在 chat store 中存在且未在删除中，否则 SESSION_NOT_FOUND）
+ * → 活跃会话 → 新建会话承载（Owner 原则：无会话自动建）。
+ */
 const resolveRunSessionId = async (
   sessionId: string | null | undefined,
   titleHint: string
-): Promise<string | null> => {
+): Promise<ResolveSessionResult> => {
   const explicit = typeof sessionId === 'string' ? sessionId.trim() : ''
   if (explicit) {
-    return explicit
+    try {
+      const chatStore = await import('../chat/store.js')
+      const state = chatStore.useChatStore.getState()
+      const exists = state.sessions.some((session) => session.id === explicit)
+      const deleting =
+        typeof chatStore.isSessionDeleting === 'function' && chatStore.isSessionDeleting(explicit)
+      if (!exists || deleting) {
+        return { ok: false, code: 'SESSION_NOT_FOUND', message: '会话不存在' }
+      }
+      return { ok: true, sessionId: explicit }
+    } catch {
+      return { ok: false, code: 'SESSION_UNAVAILABLE', message: '无法访问会话' }
+    }
   }
   if (activeSessionId) {
-    return activeSessionId
+    // 活跃会话可能已被删除（chat store 会清 activeId，但防御性检查）
+    try {
+      const chatStore = await import('../chat/store.js')
+      const state = chatStore.useChatStore.getState()
+      if (state.sessions.some((session) => session.id === activeSessionId)) {
+        return { ok: true, sessionId: activeSessionId }
+      }
+    } catch {
+      // 无法校验时退回自动建会话流程
+    }
   }
   try {
     const chatStore = await import('../chat/store.js')
     const resolved = await chatStore.ensureActiveSession(titleHint)
-    if (resolved) {
-      activeSessionId = resolved
+    if (!resolved) {
+      return { ok: false, code: 'SESSION_UNAVAILABLE', message: '无法创建会话' }
     }
-    return resolved
+    activeSessionId = resolved
+    return { ok: true, sessionId: resolved }
   } catch {
-    return null
+    return { ok: false, code: 'SESSION_UNAVAILABLE', message: '无法创建会话' }
   }
 }
 
@@ -361,16 +424,18 @@ export const runMiniAppInSession = async (
     })
     return { ok: false, code: 'MINIAPP_NOT_FOUND', message: '小程序不存在或已被删除' }
   }
-  const resolvedSessionId = await resolveRunSessionId(sessionId, record.name)
-  if (!resolvedSessionId) {
-    return { ok: false, code: 'SESSION_UNAVAILABLE', message: '无法创建会话' }
+  const resolvedSession = await resolveRunSessionId(sessionId, record.name)
+  if (!resolvedSession.ok) {
+    return resolvedSession
   }
-  const targetSessionId: string = resolvedSessionId
+  const targetSessionId: string = resolvedSession.sessionId
+  // 同会话幂等重开也要恢复后台运行（清除手动关闭 dismissed）
+  noteSessionMiniApp(targetSessionId)
   const list = getSessionInstances(targetSessionId)
   const existing = list.find((item) => item.appId === appId)
   if (existing) {
-    lastFocusedInstanceId = existing.instanceId
-    if (activeSessionId === null || activeSessionId === targetSessionId) {
+    if (activeSessionId === targetSessionId) {
+      lastFocusedInstanceId = existing.instanceId
       syncLegacyFromInstance(existing)
     }
     return { ok: true, instanceId: existing.instanceId, sessionId: targetSessionId }
@@ -398,11 +463,10 @@ export const runMiniAppInSession = async (
     const current = Object.prototype.hasOwnProperty.call(state, targetSessionId) ? state[targetSessionId] : []
     return { ...state, [targetSessionId]: [...current, instance] }
   })
-  lastFocusedInstanceId = instanceId
-  if (activeSessionId === null || activeSessionId === targetSessionId) {
+  if (activeSessionId === targetSessionId) {
+    lastFocusedInstanceId = instanceId
     syncLegacyFromInstance(instance)
   }
-  noteSessionMiniApp(targetSessionId)
   debugLog({
     category: 'lifecycle',
     direction: 'info',
@@ -428,6 +492,19 @@ export const stopMiniAppInstance = (instanceId: string): boolean => {
     staleFrames.set(internal.frame, instanceId)
   }
   instanceInternals.delete(instanceId)
+  const controllers = hostChatControllers.get(instanceId)
+  if (controllers) {
+    for (const controller of controllers) {
+      hostChatStoppedControllers.add(controller)
+      try {
+        controller.abort()
+      } catch {
+        // ignore
+      }
+    }
+    hostChatControllers.delete(instanceId)
+    hostChatInFlightByInstance.delete(instanceId)
+  }
   for (const [requestId, pending] of [...pendingTools]) {
     if (pending.instanceId === instanceId) {
       pendingTools.delete(requestId)
@@ -580,7 +657,14 @@ type PendingTool = {
 
 const pendingTools = new Map<string, PendingTool>()
 let toolSeq = 0
-let hostChatInFlight = 0
+/** 每个实例的 in-flight host-call 数量与 AbortController（stop 实例时中止其 in-flight host-call） */
+const hostChatInFlightByInstance = new Map<string, number>()
+const hostChatControllers = new Map<string, Set<AbortController>>()
+/** 因实例停止而中止的 host-call controller（用于区分 HTML_APP_STALE 与 HOST_TIMEOUT） */
+const hostChatStoppedControllers = new WeakSet<AbortController>()
+
+const instanceHostChatCount = (instanceId: string): number =>
+  hostChatInFlightByInstance.get(instanceId) ?? 0
 
 const postToInstance = (instanceId: string, message: unknown) => {
   const frame = instanceInternals.get(instanceId)?.frame
@@ -856,9 +940,21 @@ const hostChatError = (code: string, detail?: string) =>
 
 const handleHostCall = async (instanceId: string, requestId: string, args: Record<string, unknown>) => {
   const startedAt = Date.now()
+  // 捕获实例 iframe：实例被 stop 后 internal 被移除，仍需把中止结果（HTML_APP_STALE）发回页面
+  const frameAtStart = instanceInternals.get(instanceId)?.frame ?? null
+  const postHostResult = (message: unknown) => {
+    if (frameAtStart) {
+      try {
+        frameAtStart.postMessage(message, '*')
+        return
+      } catch {
+        // frame 已卸载，退回当前实例 frame
+      }
+    }
+    postToInstance(instanceId, message)
+  }
   const respond = (ok: boolean, payload: { text?: string; error?: string }) => {
-    postToInstance(
-      instanceId,
+    postHostResult(
       ok
         ? { type: MINIAPP_HOST_RESULT_MESSAGE, requestId, ok: true, result: { text: payload.text ?? '' } }
         : { type: MINIAPP_HOST_RESULT_MESSAGE, requestId, ok: false, error: payload.error ?? 'CHAT_FAILED' }
@@ -919,7 +1015,7 @@ const handleHostCall = async (instanceId: string, requestId: string, args: Recor
     }
     maxTokens = raw
   }
-  if (hostChatInFlight >= HOST_CHAT_MAX_CONCURRENCY) {
+  if (instanceHostChatCount(instanceId) >= HOST_CHAT_MAX_CONCURRENCY) {
     respond(false, { error: hostChatError('RATE_LIMITED', '同一小程序最多 2 个在途请求') })
     return
   }
@@ -928,32 +1024,51 @@ const handleHostCall = async (instanceId: string, requestId: string, args: Recor
     respond(false, { error: hostChatError('HOST_UNAVAILABLE', '网关尚未配置') })
     return
   }
+  // P1-6：host-call 归属调用实例所属会话（不写到全局活跃会话）
+  const ownerSessionId = getInstance(instanceId)?.sessionId ?? null
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), HOST_CHAT_TIMEOUT_MS)
-  hostChatInFlight += 1
+  hostChatInFlightByInstance.set(instanceId, instanceHostChatCount(instanceId) + 1)
+  const controllers = hostChatControllers.get(instanceId) ?? new Set<AbortController>()
+  controllers.add(controller)
+  hostChatControllers.set(instanceId, controllers)
   try {
-    // 统一走正常会话/流式回复管线：当前没有活跃会话就新建一个会话承载本次调用，
-    // 等该会话回复结束返回 assistant 文本；不再做一次性无状态推理。
+    // 统一走正常会话/流式回复管线：在该实例所属会话中承载本次调用（无活跃会话时才新建会话）。
     const chatStore = await import('../chat/store.js')
     const result = await chatStore.runHostChat(prompt, {
       ...(system ? { system } : {}),
       maxTokens,
       signal: controller.signal,
+      ...(ownerSessionId ? { sessionId: ownerSessionId } : {}),
     })
     if (result.ok) {
       respond(true, { text: truncateUtf8(result.text, HOST_CHAT_RESULT_MAX_BYTES) })
+    } else if (hostChatStoppedControllers.has(controller)) {
+      // 实例被 stop 中止了 in-flight host-call
+      respond(false, { error: hostChatError('HTML_APP_STALE', '小程序已关闭或切换') })
     } else {
       respond(false, { error: hostChatError(result.error, result.message) })
     }
   } catch {
-    if (controller.signal.aborted) {
+    if (hostChatStoppedControllers.has(controller)) {
+      respond(false, { error: hostChatError('HTML_APP_STALE', '小程序已关闭或切换') })
+    } else if (controller.signal.aborted) {
       respond(false, { error: hostChatError('HOST_TIMEOUT', '宿主请求超时') })
     } else {
       respond(false, { error: hostChatError('CHAT_FAILED', '对话网关暂时不可用') })
     }
   } finally {
     clearTimeout(timer)
-    hostChatInFlight = Math.max(0, hostChatInFlight - 1)
+    controllers.delete(controller)
+    if (controllers.size === 0) {
+      hostChatControllers.delete(instanceId)
+    }
+    const remaining = Math.max(0, instanceHostChatCount(instanceId) - 1)
+    if (remaining === 0) {
+      hostChatInFlightByInstance.delete(instanceId)
+    } else {
+      hostChatInFlightByInstance.set(instanceId, remaining)
+    }
   }
 }
 
@@ -1039,12 +1154,30 @@ const handleWebMcpMessage = async (
       })
       return
     }
-    if (!registry.getTool(name)) {
+    const tool = registry.getTool(name)
+    if (!tool) {
       sendWebMcpResult(instanceId, {
         requestId: message.requestId,
         ok: false,
         error: 'UNKNOWN_TOOL',
         message: '未知工具或页面不支持这个操作',
+      })
+      return
+    }
+    if (!registry.isIframeCallable(tool)) {
+      // P0-1：小程序是不可信页面，拒绝管理/会话/发布类工具（AI 工具循环不受限）
+      sendWebMcpResult(instanceId, {
+        requestId: message.requestId,
+        ok: false,
+        error: 'FORBIDDEN',
+        message: '小程序无权调用这个工具',
+      })
+      debugLog({
+        category: 'error',
+        direction: 'in',
+        name,
+        ok: false,
+        summary: `拒绝 iframe 调用不可用工具 ${name} (FORBIDDEN)`,
       })
       return
     }
@@ -1057,7 +1190,7 @@ const handleWebMcpMessage = async (
       payload: { name, args },
     })
     try {
-      const outcome = await withToolOrigin('miniapp', () => registry.executeTool(name, args))
+      const outcome = await withToolOrigin('miniapp', () => registry.executeTool(name, args, { iframe: true }))
       if (outcome.ok) {
         let result: unknown = outcome.value
         if (result === undefined) {
@@ -1113,7 +1246,8 @@ const handleWebMcpMessage = async (
   if (message.op === 'listTools') {
     try {
       const registry = await import('../webmcp/registry.js')
-      const tools = registry.getToolSummaries()
+      // P0-1：iframe 只看到可调用工具（不暴露 miniapp_* / session_* / someevents_publish）
+      const tools = registry.getToolSummaries({ forIframe: true })
       sendWebMcpResult(instanceId, { requestId: message.requestId, ok: true, result: tools })
     } catch (error) {
       sendWebMcpResult(instanceId, {
@@ -1131,13 +1265,14 @@ const handleWebMcpMessage = async (
 // push-chat：小程序主动发消息触发 AI 对话
 // ---------------------------------------------------------------------------
 
-export type PushChatListener = (text: string, system?: string) => boolean
+/** push-chat listener：text/system，可选第三个参数为实例所属会话 id（P1-6 归属实例会话） */
+export type PushChatListener = (text: string, system?: string, sessionId?: string) => boolean
 let pushChatListener: PushChatListener | null = null
 export const setPushChatListener = (listener: PushChatListener | null) => {
   pushChatListener = listener
 }
 
-const handlePushChat = (value: unknown) => {
+const handlePushChat = (instanceId: string, value: unknown) => {
   const message = parsePushChat(value)
   if (!message) {
     debugLog({
@@ -1168,7 +1303,9 @@ const handlePushChat = (value: unknown) => {
     summary: `文本 ${message.text.length} 字符${message.system ? ` · system ${message.system.length} 字符` : ''}：${summarizeValue(message.text, 120)}`,
     payload: message,
   })
-  const accepted = pushChatListener(message.text, message.system) !== false
+  const ownerSessionId = getInstance(instanceId)?.sessionId
+  const accepted =
+    pushChatListener(message.text, message.system, ownerSessionId) !== false
   if (!accepted) {
     debugLog({
       category: 'push-chat',
@@ -1310,6 +1447,18 @@ const onWindowMessage = (event: MessageEvent) => {
       })
       return
     }
+    if (pending.instanceId !== resolvedInstanceId) {
+      // 跨实例伪造/串扰的 result：不得删除或 resolve 其他实例的 pending
+      debugLog({
+        category: 'error',
+        direction: 'in',
+        name: 'result',
+        ok: false,
+        summary: `实例 ${resolvedInstanceId} 伪造了其他实例的 pending 结果 (${result.requestId})，已忽略`,
+        payload: { requestId: result.requestId, instanceId: resolvedInstanceId },
+      })
+      return
+    }
     pendingTools.delete(result.requestId)
     clearTimeout(pending.timer)
     if (result.ok) {
@@ -1379,7 +1528,9 @@ const onWindowMessage = (event: MessageEvent) => {
         },
       })
     }
-    lastFocusedInstanceId = resolvedInstanceId
+    if (activeSessionId === instance.sessionId) {
+      lastFocusedInstanceId = resolvedInstanceId
+    }
     patchInstanceState(resolvedInstanceId, {
       status: 'ready',
       error: null,
@@ -1430,7 +1581,7 @@ const onWindowMessage = (event: MessageEvent) => {
   }
 
   if (messageType === MINIAPP_PUSH_CHAT_MESSAGE) {
-    handlePushChat(data)
+    handlePushChat(resolvedInstanceId, data)
     return
   }
 

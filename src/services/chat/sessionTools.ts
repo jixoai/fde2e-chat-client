@@ -7,6 +7,7 @@
  * - session_set_background：手动 pin / unpin 会话的后台运行属性（pin 后可被 list 看到）。
  */
 import { registerTool, WebMcpToolError, type WebMcpTool } from '../webmcp/registry.js'
+import { getToolSession } from '../webmcp/context.js'
 import {
   isBackgroundSession,
   listBackgroundSessions,
@@ -80,8 +81,17 @@ const sendCrossSessionMessage = async (input: {
   let published = false
   try {
     const events = await import('../events/someevents.js')
+    // P2-2：只要已登录（有 token）就尝试 publish，不依赖 SSE connected（离线时发布可能失败，
+    // 随后本地路由兜底；同一 messageId 经去重不会双注入）
+    const hasToken = (() => {
+      try {
+        return typeof localStorage !== 'undefined' && !!localStorage.getItem('chat-demo:hive-token')
+      } catch {
+        return false
+      }
+    })()
     const snapshot = events.useSomeEvents.getState()
-    if (snapshot.connected) {
+    if (snapshot.connected || hasToken) {
       try {
         await events.someevents.publish(SESSION_INBOX_TOPIC, payload)
         published = true
@@ -89,7 +99,7 @@ const sendCrossSessionMessage = async (input: {
         // 发布失败（如网络/未订阅）走本地路由兜底
       }
     }
-    // 本地路由兜底：与 SSE 回传按 messageId 去重，不会双注入
+    // 本地路由兜底：与 SSE 回传按 messageId 去重（in-flight set 防并发重复注入）
     const routed = await events.routeCrossSessionMessage(payload)
     if (routed.ok) {
       return { ok: true, sessionId: routed.sessionId }
@@ -174,9 +184,12 @@ export const createSessionTools = (): WebMcpTool[] => [
       if (text.length > MAX_CROSS_SESSION_TEXT) {
         return { error: 'E_VALIDATION', message: `text 超过 ${MAX_CROSS_SESSION_TEXT} 字符上限` }
       }
-      const chatStore = await chatState()
-      const activeId = chatStore.useChatStore.getState().activeId
-      const fromSessionId = str(args.fromSessionId) || activeId || 'agent'
+      // P1-7：缺省 fromSessionId = 当前正在执行工具循环的会话（不是用户活跃会话）
+      const explicitFrom = str(args.fromSessionId)
+      const fromSessionId = explicitFrom || getToolSession() || 'agent'
+      if (explicitFrom && explicitFrom === sessionId) {
+        return { error: 'E_VALIDATION', message: '不能向来源会话本身发送跨会话消息', sessionId }
+      }
       return await sendCrossSessionMessage({ sessionId, text, fromSessionId })
     },
   },

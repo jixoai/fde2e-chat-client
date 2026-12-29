@@ -87,7 +87,9 @@ HTML/DOM tool results are marked untrusted and clamped to 8 KB.
   running** (in-memory only, cleared on reload; pinned/closed via the sidebar menu or
   the `session_set_background` tool). Sessions with conversation activity also join
   background running for the current browser visit; the user can close a background
-  session without deleting it.
+  session without deleting it. After the user closes it, streaming/activity alone does
+  not re-add it; a **new message** (user send, event injection, push-chat or host-call),
+  running an app in it, or a manual pin brings it back.
 - `deliverMiniAppEvent({ from: 'miniapp:<appId>', ... })` delivers `fde2e:miniapp:event`
   to every running instance of that app across sessions; without `from` it goes to all
   instances in the active session.
@@ -108,11 +110,19 @@ to 8 KB; `source: 'custom'` so they are not marked untrusted):
   session; when there is no active session a new session — titled with the app name — is
   created and becomes active), `miniapp_stop {appId?, instanceId?, sessionId?}`,
   `miniapp_list_running {sessionId?}`. Stable codes: `MINIAPP_NOT_FOUND`,
-  `MINIAPP_LIMIT_REACHED`, `E_VALIDATION`, `E_INPUT_TOO_LARGE`. Deleting a chat session
-  stops all mini-apps running in it and clears its background-running marker.
+  `MINIAPP_LIMIT_REACHED`, `SESSION_NOT_FOUND` (explicit `sessionId` must exist),
+  `E_VALIDATION`, `E_INPUT_TOO_LARGE`. Deleting a chat session stops all mini-apps
+  running in it and clears its background-running marker.
 - Background sessions: `session_list {backgroundOnly?}`, `session_send_message {sessionId, text, fromSessionId?}`,
   `session_stop {sessionId}`, `session_set_background {sessionId, background}`. Codes:
-  `SESSION_BUSY`, `SESSION_NOT_FOUND`.
+  `SESSION_BUSY`, `SESSION_NOT_FOUND`. `fromSessionId` defaults to the session running the
+  current tool loop (not the user's active session).
+- **Iframe security boundary (P0)**: `window.FDE2E_WEBMCP.call()` is restricted to tools
+  with `iframeCallable` allowed: `html_*`, `app_*`, `trade_*`, `someevents_sub/query_sub/
+  unsub/list`. Calling `miniapp_*`, `session_*`, `someevents_publish` (or any other tool)
+  returns `{ error: 'FORBIDDEN' }` and does not execute; `FDE2E_WEBMCP.listTools()` is
+  filtered to iframe-callable tools only. The AI tool loop (`executeTool`) is not subject
+  to this whitelist.
 
 ### Cross-session inbox (`session:inbox`)
 
@@ -120,12 +130,14 @@ Every signed-in client keeps exactly one global event subscription
 `subid=session-inbox, from=session:inbox, topic=session:inbox` (created once, reused if
 already present, ignored on `409 E_SUBSCRIPTION_EXISTS`). `session_send_message`
 publishes `{ type: 'session.message', toSessionId, fromSessionId, text, messageId }` to
-`session:inbox` when the SSE stream is connected and always falls back to local routing
-with the same payload; delivery is deduplicated by `messageId`. The target session (loaded
+`session:inbox` whenever signed in (not gated on SSE `connected`) and always falls back
+to local routing with the same payload; delivery is deduplicated by `messageId`
+(including concurrent in-flight duplicates). The target session (loaded
 on demand) receives a `role=user` message with `name = session:<fromSessionId>` and body
 `[FROM session:<fromSessionId>]\n<text>`, which triggers a normal AI reply. A busy target
 returns `SESSION_BUSY` without interrupting its current turn. The global subscription also
-appears in the trade panel's Subscriptions tab (`from=session:inbox`).
+appears in the trade panel's Subscriptions tab (`from=session:inbox`) and cannot be
+removed (`someevents_unsub` returns `FORBIDDEN` for `session-inbox`).
 
 ## Message types (host ↔ iframe)
 

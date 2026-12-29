@@ -109,7 +109,23 @@ const validateAndInject = async (
   }
 }
 
-/** 从文本导入：校验 → 注入 → 写 IndexedDB。同原始哈希得到同一 id，重导入更新记录。 */
+/** 校验单文件 HTML（validate + inject）；供 miniapp_update 先校验后写入保证原子性 */
+export const validateMiniAppHtml = validateAndInject
+
+/** 按原始内容哈希查找已存在记录（同内容可能因历史编辑/重命名换了 id，取 originalHash 命中者） */
+const findRecordByOriginalHash = async (
+  db: IDBPDatabase<MiniAppDB>,
+  originalHash: string
+): Promise<MiniAppRecord | undefined> => {
+  const all = await db.getAll('apps')
+  return all.find((record) => record.originalHash === originalHash)
+}
+
+/**
+ * 从文本导入：校验 → 注入 → 写 IndexedDB。
+ * 同原始哈希得到同一 id，重导入更新记录；已有记录的 name/description 保留（不被空/默认值覆盖），
+ * 新记录使用传入值。
+ */
 export const importMiniAppFromText = async (
   name: string,
   html: string,
@@ -120,17 +136,21 @@ export const importMiniAppFromText = async (
     return checked
   }
   const { injection } = checked
-  const id = appIdForHash(injection.originalHash)
   const db = await getDB()
-  const existing = await db.get('apps', id)
+  // P2-6：按 originalHash 查找可能存在的旧记录（含编辑换过 hash 后回退到原内容的情况）
+  const existing = (await db.get('apps', appIdForHash(injection.originalHash))) ??
+    (await findRecordByOriginalHash(db, injection.originalHash))
+  const id = existing?.id ?? appIdForHash(injection.originalHash)
   const now = Date.now()
+  const nameValue = cleanName(name)
   const description =
-    options.description !== undefined
+    options.description !== undefined && cleanDescription(options.description)
       ? cleanDescription(options.description)
       : existing?.description
   const record: MiniAppRecord = {
     id,
-    name: cleanName(name),
+    // 已有记录优先保留既有 name（重导入同一内容不改名）；新记录用传入 name
+    name: existing?.name ?? nameValue,
     ...(description ? { description } : {}),
     html,
     injectedHtml: injection.injectedHtml,
@@ -199,9 +219,6 @@ export const updateMiniAppMetadata = async (
     return { ok: false, code: 'MINIAPP_NOT_FOUND', message: '小程序不存在或已被删除' }
   }
   const name = update.name !== undefined ? cleanName(update.name) : existing.name
-  if (update.name !== undefined && cleanName(update.name) === '' && update.name.trim().length > 0) {
-    // 清理后为空（如仅空白）时保留默认名
-  }
   const description =
     update.description !== undefined ? cleanDescription(update.description) : existing.description
   const record: MiniAppRecord = {

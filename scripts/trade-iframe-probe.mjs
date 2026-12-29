@@ -29,6 +29,7 @@ export * as registry from '../src/services/webmcp/registry.js'
 export * as tradeStore from '../src/services/trade/store.js'
 export * as tradeTools from '../src/services/trade/tools.js'
 export * as someevents from '../src/services/events/someevents.js'
+export * as chatStore from '../src/services/chat/store.js'
 `
 )
 
@@ -100,6 +101,8 @@ registry.registerTool({
   name: 'probe_echo',
   description: 'echo test tool',
   inputSchema: { type: 'object', properties: { value: {} } },
+  // custom 工具默认 iframeCallable=false；探针显式允许以验证 iframe 通道
+  iframeCallable: true,
   execute: (args) => {
     echoArgs = args
     return { echoed: args.value, from: 'host-registry' }
@@ -115,6 +118,10 @@ const iframeWindow = {
     const list = iframeListeners.get(type) ?? []
     list.push(fn)
     iframeListeners.set(type, list)
+  },
+  removeEventListener(type, fn) {
+    const list = iframeListeners.get(type) ?? []
+    iframeListeners.set(type, list.filter((item) => item !== fn))
   },
   dispatchEvent(event) {
     dispatchedEvents.push(event)
@@ -219,6 +226,15 @@ assert.equal(typeof iframeWindow.FDE2E_WEBMCP?.call, 'function')
 assert.equal(typeof iframeWindow.FDE2E_WEBMCP?.listTools, 'function')
 
 // 多实例：在当前活跃会话中运行一个 html-probe 实例（instanceId = `${session}::${appId}`）
+// 会话必须存在于 chat store（P1-4 显式 sessionId 校验）；探针无 IndexedDB，直接注入内存会话摘要
+const { chatStore } = mod
+const seedSessions = (ids) => {
+  chatStore.useChatStore.setState({
+    ready: true,
+    sessions: ids.map((id) => ({ id, title: id, createdAt: Date.now(), updatedAt: Date.now() })),
+  })
+}
+seedSessions(['session-probe', 'session-limit'])
 host.setActiveMiniAppSession('session-probe')
 const probeRecord = {
   id: 'html-probe',
@@ -329,4 +345,82 @@ const stoppedAll = host.stopAllMiniAppsInSession('session-limit')
 assert.equal(stoppedAll, 4)
 assert.equal(host.getRunningInstances('session-limit').length, 0)
 
-console.log('PROBE PASS: iframe FDE2E_WEBMCP listTools/call + event delivery + closed rejection + 每会话上限 4/幂等 ok')
+// 9. P0-1：iframe 不可调 miniapp_* / session_* / someevents_publish（FORBIDDEN），也不在 listTools 可见；
+//    AI 路径 executeTool 仍可调 miniapp_list
+{
+  // 重新跑一个实例用于 iframe 权限测试
+  host.setActiveMiniAppSession('session-probe')
+  const r2 = await host.runMiniAppInSession('html-probe', 'session-probe', { record: probeRecord })
+  assert.equal(r2.ok, true, JSON.stringify(r2))
+  host.attachMiniAppFrame(r2.instanceId, { contentWindow: frameBridgeWindow })
+  host.markMiniAppLoaded(r2.instanceId)
+
+  const iframeTools = await iframeWindow.FDE2E_WEBMCP.listTools()
+  assert.ok(iframeTools.some((t) => t.name === 'trade_initiate_transfer'), 'trade_* visible to iframe')
+  assert.ok(iframeTools.some((t) => t.name === 'someevents_sub'), 'someevents_sub visible to iframe')
+  assert.ok(iframeTools.every((t) => t.iframeCallable === true), 'only iframeCallable tools returned')
+  for (const hidden of ['miniapp_list', 'miniapp_delete', 'miniapp_get', 'miniapp_create', 'miniapp_update', 'miniapp_run', 'miniapp_stop', 'miniapp_list_running', 'session_list', 'session_send_message', 'session_stop', 'session_set_background', 'someevents_publish']) {
+    assert.ok(!iframeTools.some((t) => t.name === hidden), `${hidden} must not be visible to iframe`)
+  }
+  // 通过 fde2e:miniapp:webmcp 直接调用被拒
+  const callRaw = (name, args = {}) => new Promise((resolve) => {
+    const requestId = `forbid-${name}-${Date.now().toString(36)}`
+    const listen = (event) => {
+      if (event.data && event.data.type === 'fde2e:miniapp:webmcp-result' && event.data.requestId === requestId) {
+        iframeWindow.removeEventListener('message', listen)
+        resolve(event.data)
+      }
+    }
+    iframeWindow.addEventListener('message', listen)
+    iframeWindow.parent.postMessage({ type: 'fde2e:miniapp:webmcp', requestId, op: 'call', name, args }, '*')
+    setTimeout(() => resolve({ timeout: true, requestId }), 2000)
+  })
+  for (const name of ['miniapp_list', 'miniapp_delete', 'miniapp_get', 'session_list', 'session_send_message', 'session_set_background', 'someevents_publish']) {
+    const res = await callRaw(name, { id: 'x' })
+    assert.equal(res.timeout, undefined, `no timeout for ${name}`)
+    assert.equal(res.ok, false, `${name} rejected for iframe: ${JSON.stringify(res)}`)
+    assert.equal(res.error, 'FORBIDDEN', `${name} -> FORBIDDEN, got ${res.error}`)
+  }
+  // 数据未变：AI 路径 executeTool 可调 miniapp_list（不受 iframe 权限限制；无 IndexedDB 时可能业务失败但绝不是 FORBIDDEN）
+  const aiOutcome = await registry.executeTool('miniapp_list', {})
+  assert.notEqual(aiOutcome.error, 'FORBIDDEN', 'AI path is not subject to iframe whitelist')
+  // session_list 同样 AI 可调
+  const sessionOutcome = await registry.executeTool('session_list', {})
+  assert.notEqual(sessionOutcome.error, 'FORBIDDEN', 'AI path can call session_list')
+  // iframe 可调 someevents_sub 仍成功（白名单内）
+  const subRes = await callRaw('someevents_sub', { topic: 'x:y', from: 'session:probe' })
+  // 由于无后端会失败为 E_EVENTS_REQUEST，但绝不能是 FORBIDDEN
+  assert.notEqual(subRes.error, 'FORBIDDEN', 'someevents_sub still callable from iframe')
+  host.stopMiniAppInstance(r2.instanceId)
+}
+
+// 10. P1-2：双实例 pending 结果隔离（B 伪造同 requestId result 不得 resolve A 的 pending）
+{
+  host.setActiveMiniAppSession('session-limit')
+  const frameA = { posted: [], postMessage(msg) { frameA.posted.push(msg) } }
+  const frameB = { posted: [], postMessage(msg) { frameB.posted.push(msg) } }
+  seedSessions(['session-limit', 'session-iso'])
+  const aRes = await host.runMiniAppInSession('iso-a', 'session-iso', { record: { id: 'iso-a', name: 'a', html: '', injectedHtml: '', originalHash: 'ia', injectedHash: 'ia', runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 } })
+  assert.equal(aRes.ok, true, JSON.stringify(aRes))
+  const bRes = await host.runMiniAppInSession('iso-b', 'session-iso', { record: { id: 'iso-b', name: 'b', html: '', injectedHtml: '', originalHash: 'ib', injectedHash: 'ib', runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 } })
+  assert.equal(bRes.ok, true, JSON.stringify(bRes))
+  host.attachMiniAppFrame(aRes.instanceId, { contentWindow: frameA })
+  host.attachMiniAppFrame(bRes.instanceId, { contentWindow: frameB })
+  const pending = host.requestMiniAppTool('html_snapshot', {}, { instanceId: aRes.instanceId })
+  assert.equal(frameA.posted.length, 1, 'request sent to instance A iframe')
+  const reqId = frameA.posted[0].requestId
+  // B 伪造 A 的 requestId 结果 → 被忽略
+  hostWindow.dispatchEvent({ type: 'message', source: frameB, data: { type: 'fde2e:miniapp:result', requestId: reqId, ok: true, result: { forged: true } } })
+  await new Promise((r) => setTimeout(r, 20))
+  let settled = false
+  pending.then(() => { settled = true }, () => { settled = true })
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(settled, false, 'forged result from B must not settle A pending')
+  // A 的真实结果才生效
+  hostWindow.dispatchEvent({ type: 'message', source: frameA, data: { type: 'fde2e:miniapp:result', requestId: reqId, ok: true, result: { real: true } } })
+  const real = await pending
+  assert.deepEqual(real, { real: true })
+  host.stopAllMiniAppsInSession('session-iso')
+}
+
+console.log('PROBE PASS: iframe FDE2E_WEBMCP listTools/call + 权限白名单 + 事件投递 + 关闭拒绝 + 上限/幂等 + 双实例结果隔离 ok')

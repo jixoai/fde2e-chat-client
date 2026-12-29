@@ -90,7 +90,7 @@ process.on('exit', () => {
 })
 
 // 1. 垫片注册语义：trade_* (24) + someevents_* (5) + miniapp_* (8) + session_* (4) = 41
-assert.equal(registry.getRegisteredTools().length >= 41, true, 'trade+someevents+miniapp+session tools registered')
+assert.equal(registry.getRegisteredTools().length, 41, 'trade(24)+someevents(5)+miniapp(8)+session(4) tools registered')
 const names = registry.getRegisteredTools().map((t) => t.name)
 for (const name of miniappManager.MINIAPP_MANAGER_TOOL_NAMES) {
   assert.ok(names.includes(name), `missing miniapp tool ${name}`)
@@ -460,7 +460,7 @@ assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result
     data: { type: 'order.paid', orderId: 'ord-1' },
   })
   await new Promise((r) => setTimeout(r, 450))
-  assert.ok(ordersFetches >= 1, 'SSE order.paid triggered orders refresh')
+  assert.equal(ordersFetches, 2, 'SSE order.paid triggered refreshOrders + refreshTrade (2 orders fetches)')
   assert.ok(ts.useTradeStore.getState().orders.some((o) => o.id === 'ord-1'), 'orders state updated from SSE')
 
   // 未登录（无 token）时事件不触发请求也不抛错

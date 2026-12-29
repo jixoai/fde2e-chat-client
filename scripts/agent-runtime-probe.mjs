@@ -39,6 +39,8 @@ export * as hive from '${root}/src/services/hive.ts'
 export * as dbMock from '${root}/scripts/__hostchat-db-mock.ts'
 export * as idbMock from '${root}/scripts/__idb-mock.ts'
 export * as runtime from '${root}/src/services/miniapp/runtime.ts'
+export * as context from '${root}/src/services/webmcp/context.ts'
+export * as miniappTools from '${root}/src/services/miniapp/tools.ts'
 `
 )
 
@@ -70,9 +72,13 @@ if (typeof globalThis.requestAnimationFrame === 'undefined') {
   globalThis.requestAnimationFrame = () => 0
   globalThis.cancelAnimationFrame = () => {}
 }
-if (typeof globalThis.window === 'undefined') {
+const hostWindow = (() => {
+  if (globalThis.window) {
+    return globalThis.window
+  }
   const listeners = new Map()
-  globalThis.window = {
+  const created = {
+    __listeners: listeners,
     addEventListener(type, fn) {
       const list = listeners.get(type) ?? []
       list.push(fn)
@@ -90,7 +96,9 @@ if (typeof globalThis.window === 'undefined') {
     },
     location: { origin: 'https://chat.test', href: 'https://chat.test/' },
   }
-}
+  globalThis.window = created
+  return created
+})()
 {
   const storageMap = new Map([['chat-demo:hive-token', 'probe-token']])
   Object.defineProperty(globalThis, 'localStorage', {
@@ -122,6 +130,8 @@ const {
   dbMock,
   idbMock,
   sessionTools,
+  context,
+  miniappTools,
 } = mod
 void manager
 process.on('exit', () => rmSync(outDir, { recursive: true, force: true }))
@@ -178,6 +188,13 @@ config.useRuntimeConfig.setState({
   bg.noteSessionMiniApp('b')
   assert.deepEqual(bg.listBackgroundSessions(), ['c', 'b'])
   assert.equal(bg.useBackgroundSessions.getState().dismissed.has('b'), false)
+  // P1-8：新消息（noteSessionMessage）清除 dismissed 并回归；noteSessionActivity 仍跳过 dismissed
+  bg.closeBackgroundSession('b')
+  bg.noteSessionActivity('b')
+  assert.equal(bg.isBackgroundSession('b'), false, 'activity keeps dismissed skipped')
+  bg.noteSessionMessage('b')
+  assert.equal(bg.isBackgroundSession('b'), true, 'new message re-adds dismissed session')
+  assert.equal(bg.useBackgroundSessions.getState().dismissed.has('b'), false)
   bg.resetBackgroundSessions()
   assert.deepEqual(bg.listBackgroundSessions(), [])
   assert.equal(bg.useBackgroundSessions.getState().dismissed.size, 0)
@@ -193,7 +210,7 @@ config.useRuntimeConfig.setState({
   for (const name of manager.MINIAPP_MANAGER_TOOL_NAMES) {
     assert.ok(names.includes(name), `missing ${name}`)
   }
-  for (const name of sessionTools.SESSION_TOOL_NAMES ?? ['session_list', 'session_send_message', 'session_stop', 'session_set_background']) {
+  for (const name of sessionTools.SESSION_TOOL_NAMES) {
     assert.ok(names.includes(name), `missing ${name}`)
   }
   // 工具数：24 trade + 5 someevents + 8 miniapp + 4 session + 7 html（chat store 注册）= 48
@@ -643,6 +660,266 @@ background.closeBackgroundSession(S1)
   assert.equal(stopNotFound.error, 'SESSION_NOT_FOUND')
 
   console.log('OK 6: session_send_message / SESSION_BUSY / 全局 session:inbox 订阅与去重 / session_stop')
+}
+
+// ---------------------------------------------------------------------------
+// 7. P1-4：显式 sessionId 不存在 → SESSION_NOT_FOUND（不建 ghost 实例）
+// ---------------------------------------------------------------------------
+{
+  const before = host.getRunningInstances().length
+  const bad = JSON.parse((await registry.executeTool('miniapp_run', { id: createdA, sessionId: 'no-such-session-xyz' })).text)
+  assert.equal(bad.error, 'SESSION_NOT_FOUND', JSON.stringify(bad))
+  assert.equal(host.getRunningInstances().length, before, 'no ghost instance created')
+  assert.ok(!background.listBackgroundSessions().includes('no-such-session-xyz'), 'no background pollution for invalid session')
+  // 直接 API 同样
+  const directBad = await host.runMiniAppInSession(createdA, 'no-such-session-xyz', { record: { id: createdA, name: 'x', html: '', injectedHtml: '', originalHash: 'h', injectedHash: 'h', runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 } })
+  assert.equal(directBad.ok, false)
+  assert.equal(directBad.code, 'SESSION_NOT_FOUND')
+  console.log('OK 7: 无效 sessionId => SESSION_NOT_FOUND')
+}
+
+// ---------------------------------------------------------------------------
+// 8. P1-3：同会话幂等重跑（业务重开）清除 dismissed 并重新加入后台
+// ---------------------------------------------------------------------------
+{
+  // 确保 S1 存在（S1 在 4b 之前被 remove？不，S1 保留）
+  chatStore.selectSession(S1)
+  assert.equal(chat.getState().activeId, S1)
+  const r = JSON.parse((await registry.executeTool('miniapp_run', { id: createdA, sessionId: S1 })).text)
+  assert.equal(r.ok, true, JSON.stringify(r))
+  background.closeBackgroundSession(S1)
+  assert.equal(background.isBackgroundSession(S1), false)
+  assert.equal(background.useBackgroundSessions.getState().dismissed.has(S1), true)
+  // 幂等重跑同一 app：早退分支也须 noteSessionMiniApp（清 dismissed 并回归后台）
+  const r2 = JSON.parse((await registry.executeTool('miniapp_run', { id: createdA, sessionId: S1 })).text)
+  assert.equal(r2.ok, true)
+  assert.equal(r2.instanceId, r.instanceId, 'idempotent instance')
+  assert.equal(background.isBackgroundSession(S1), true, 'idempotent re-run re-adds background')
+  assert.equal(background.useBackgroundSessions.getState().dismissed.has(S1), false, 'idempotent re-run clears dismissed')
+  host.stopAllMiniAppsInSession(S1)
+  console.log('OK 8: 幂等重开清 dismissed 并回归后台')
+}
+
+// ---------------------------------------------------------------------------
+// 9. P1-1：活跃会话多实例时，非最后创建实例的 app_* 语义工具仍可执行
+// ---------------------------------------------------------------------------
+{
+  chatStore.selectSession(S1)
+  host.stopAllMiniAppsInSession(S1)
+  const mkRecord = (id, actionName) => ({ id, name: id, html: '', injectedHtml: '', originalHash: id, injectedHash: id, runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 })
+  const ra = await host.runMiniAppInSession('multi-a', S1, { record: mkRecord('multi-a', 'act') })
+  const rb = await host.runMiniAppInSession('multi-b', S1, { record: mkRecord('multi-b', 'act') })
+  assert.equal(ra.ok, true)
+  assert.equal(rb.ok, true)
+  // 模拟 announcement：两个实例都上报 actions（不同 appId token）
+  host.useMiniApp.setState((state) => ({
+    instances: {
+      ...state.instances,
+      [S1]: state.instances[S1].map((item) => ({ ...item, status: 'ready', actions: [{ name: 'act', description: 'do act' }] })),
+    },
+  }))
+  // 触发 syncAppTools（chat store 的 useMiniApp 订阅在 state 变化时自动执行）
+  await new Promise((r) => setTimeout(r, 10))
+  const reg = mod.registry
+  const toolNames = reg.getRegisteredTools().map((t) => t.name)
+  const toolAExpected = [miniappTools.htmlActionToolName('multi-a', 'act'), miniappTools.htmlActionToolName('multi-b', 'act')]
+  assert.ok(toolAExpected.every((name) => typeof name === 'string' && toolNames.includes(name)), `semantic tools registered: ${JSON.stringify(toolAExpected)}`)
+  const toolA = toolAExpected
+  // 挂载两个 iframe，验证两个工具分别发往正确实例（而非仅最后实例）
+  const frameA = { posted: [], postMessage(msg) { frameA.posted.push(msg) } }
+  const frameB = { posted: [], postMessage(msg) { frameB.posted.push(msg) } }
+  host.attachMiniAppFrame(ra.instanceId, { contentWindow: frameA })
+  host.attachMiniAppFrame(rb.instanceId, { contentWindow: frameB })
+  // 逐个执行语义工具（异步发送，立即检查各自 frame 收到）；结果 resolve 由模拟 result 返回
+  const pA = registry.executeTool(toolA[0], {})
+  const pB = registry.executeTool(toolA[1], {})
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(frameA.posted.length + frameB.posted.length, 2, 'both semantic tools dispatched')
+  // 各自应到达正确实例：两个 frame 各收到 1 个（非都发往最后实例）
+  assert.equal(frameA.posted.length, 1, 'tool A routed to its own instance')
+  assert.equal(frameB.posted.length, 1, 'tool B routed to its own instance')
+  // 模拟结果（按 requestId 匹配所属实例）
+  for (const [frame, posted] of [[frameA, frameA.posted[0]], [frameB, frameB.posted[0]]]) {
+    hostWindow.dispatchEvent({
+      type: 'message',
+      source: frame,
+      data: { type: 'fde2e:miniapp:result', requestId: posted.requestId, ok: true, result: { applied: true } },
+    })
+  }
+  const [outA, outB] = await Promise.all([pA, pB])
+  assert.equal(outA.ok, true, JSON.stringify(outA))
+  assert.equal(outB.ok, true, JSON.stringify(outB))
+  host.stopAllMiniAppsInSession(S1)
+  console.log('OK 9: 非镜像实例 app_* 语义工具按实例路由可执行')
+}
+
+// ---------------------------------------------------------------------------
+// 10. P1-6：实例的 host-call 归属实例所属会话（不走全局活跃会话）
+// ---------------------------------------------------------------------------
+{
+  // 活跃会话设为 S2；在 S1 运行实例；S1 上 host-call 消息应进 S1 而不进 S2
+  chatStore.selectSession(S2)
+  assert.equal(chat.getState().activeId, S2)
+  const r = await host.runMiniAppInSession('host-owner', S1, { record: { id: 'host-owner', name: 'ho', html: '', injectedHtml: '', originalHash: 'ho', injectedHash: 'ho', runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 } })
+  assert.equal(r.ok, true)
+  const frame = { posted: [], postMessage(msg) { frame.posted.push(msg) } }
+  host.attachMiniAppFrame(r.instanceId, { contentWindow: frame })
+  fetchMode = 'ok'
+  const s1Before = chat.getState().sessions.find((s) => s.id === S1)?.updatedAt
+  const s2Before = chat.getState().sessions.find((s) => s.id === S2)?.updatedAt
+  hostWindow.dispatchEvent({
+    type: 'message',
+    source: frame,
+    data: { type: 'fde2e:miniapp:host-call', requestId: 'hc-owner', name: 'chat', args: { prompt: '宿主归属测试', maxTokens: 32 } },
+  })
+  await new Promise((r2) => setTimeout(r2, 250))
+  const hostResult = frame.posted.find((m) => m.type === 'fde2e:miniapp:host-result')
+  assert.ok(hostResult, 'host-result posted')
+  assert.equal(hostResult.ok, true, JSON.stringify(hostResult))
+  // S1 缓存中存在消息（若 S1 未加载需先加载）
+  if (!chat.getState().sessionCache[S1]) {
+    await chatStore.selectSession(S1)
+    await new Promise((r2) => setTimeout(r2, 30))
+  }
+  const s1Session = chat.getState().sessionCache[S1]
+  assert.ok(s1Session, 'S1 loaded')
+  assert.ok(s1Session.messages.some((m) => m.role === 'user' && m.content === '宿主归属测试'), 'host-call injected into instance owner session S1')
+  assert.equal(chat.getState().activeId, S2, 'activeId stays S2 (not switched by instance host-call)')
+  const s2Messages = chat.getState().sessionCache[S2]?.messages ?? []
+  assert.ok(!s2Messages.some((m) => m.role === 'user' && m.content === '宿主归属测试'), 'active session S2 untouched')
+  // 直接 runHostChat({sessionId}) 对不存在会话返回 SESSION_NOT_FOUND；不改变 activeId
+  const badHost = await chatStore.runHostChat('x', { sessionId: 'nope-session' })
+  assert.equal(badHost.ok, false)
+  assert.equal(badHost.error, 'SESSION_NOT_FOUND')
+  assert.equal(chat.getState().activeId, S2)
+  host.stopMiniAppInstance(r.instanceId)
+  console.log('OK 10: host-call 归属实例所属会话（不改 activeId）')
+}
+
+// ---------------------------------------------------------------------------
+// 11. P2-11：stop 实例中止其 in-flight host-call（HTML_APP_STALE，不挂起）
+// ---------------------------------------------------------------------------
+{
+  chatStore.selectSession(S2)
+  const r = await host.runMiniAppInSession('host-abort', S2, { record: { id: 'host-abort', name: 'ha', html: '', injectedHtml: '', originalHash: 'ha', injectedHash: 'ha', runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 } })
+  assert.equal(r.ok, true)
+  const frame = { posted: [], postMessage(msg) { frame.posted.push(msg) } }
+  host.attachMiniAppFrame(r.instanceId, { contentWindow: frame })
+  fetchMode = 'hold'
+  hostWindow.dispatchEvent({
+    type: 'message',
+    source: frame,
+    data: { type: 'fde2e:miniapp:host-call', requestId: 'hc-abort', name: 'chat', args: { prompt: '长时间生成', maxTokens: 32 } },
+  })
+  await new Promise((r2) => setTimeout(r2, 80))
+  // 停止实例 → 中止 host-call，回 HTML_APP_STALE
+  host.stopMiniAppInstance(r.instanceId)
+  await new Promise((r2) => setTimeout(r2, 80))
+  const res = frame.posted.find((m) => m.type === 'fde2e:miniapp:host-result' && m.requestId === 'hc-abort')
+  assert.ok(res, 'host-result for aborted host-call')
+  assert.equal(res.ok, false)
+  assert.match(res.error, /^HTML_APP_STALE|^HOST_TIMEOUT/, `expected stale/timeout, got ${res.error}`)
+  // 清理 hold 流
+  if (streamHold) {
+    try { streamHold.close() } catch {}
+    streamHold = null
+  }
+  await new Promise((r2) => setTimeout(r2, 80))
+  fetchMode = 'ok'
+  console.log('OK 11: stop 实例中止 in-flight host-call')
+}
+
+// ---------------------------------------------------------------------------
+// 12. P1-7：session_send_message 缺省 fromSessionId 来自工具循环会话（A 回合向 B 发消息 => from A）
+// ---------------------------------------------------------------------------
+{
+  // 构造：活跃会话 S2（B），后台会话 S1（A）。在 S1 的工具循环中执行 session_send_message({sessionId:S2})。
+  chatStore.selectSession(S2)
+  assert.equal(chat.getState().activeId, S2)
+  const { withToolSession, getToolSession } = context
+  const s2CountBefore = chat.getState().sessionCache[S2]?.messages.filter((m) => m.role === 'user').length ?? 0
+  const res = await withToolSession(S1, () => registry.executeTool('session_send_message', { sessionId: S2, text: '来自后台 A 的消息' }))
+  assert.equal(res.ok, true, JSON.stringify(res))
+  const parsed = JSON.parse(res.text)
+  assert.equal(parsed.ok, true, JSON.stringify(parsed))
+  await new Promise((r2) => setTimeout(r2, 120))
+  const s2Msgs = chat.getState().sessionCache[S2]?.messages ?? []
+  const injected = s2Msgs.find((m) => m.role === 'user' && m.content === `[FROM session:${S1}]\n来自后台 A 的消息`)
+  assert.ok(injected, 'fromSessionId defaults to tool-loop session S1 (not active S2)')
+  assert.equal(injected.name, `session:${S1}`)
+  assert.ok(s2Msgs.some((m) => m.role === 'user' && m.name === `session:${S1}`))
+  assert.equal(getToolSession(), null, 'tool session context cleared after execution')
+  // 显式 fromSessionId === sessionId 被拒
+  const selfSend = JSON.parse((await registry.executeTool('session_send_message', { sessionId: S2, text: 'x', fromSessionId: S2 })).text)
+  assert.equal(selfSend.error, 'E_VALIDATION')
+  void s2CountBefore
+  console.log('OK 12: fromSessionId 默认来自工具循环会话')
+}
+
+// ---------------------------------------------------------------------------
+// 13. P2-3/P2-4：session:inbox 订阅不可取消；from 精确匹配；并发同 messageId 去重
+// ---------------------------------------------------------------------------
+{
+  // unsub session-inbox 被拒（工具与 API 两层）
+  const unsubTool = await registry.executeTool('someevents_unsub', { subid: 'session-inbox' })
+  assert.equal(unsubTool.ok, false)
+  assert.equal(unsubTool.error, 'FORBIDDEN')
+  const unsubApi = await someevents.someevents.unSub({ subid: 'session-inbox' }).then(() => ({ ok: true }), (error) => ({ ok: false, code: error.code }))
+  assert.equal(unsubApi.ok, false)
+  assert.equal(unsubApi.code, 'FORBIDDEN')
+
+  // P2-4：from=session:inbox:* 不再误路由（不注入到任何会话）
+  chatStore.newChat()
+  const S6Res = await chatStore.runHostChat('会话 S6')
+  assert.equal(S6Res.ok, true)
+  const S6 = S6Res.sessionId
+  const countBefore = chat.getState().sessionCache[S6].messages.length
+  await someevents.__handleLiveFrameForTest({
+    seq: 9500,
+    topic: 'session:inbox',
+    subid: 'session-inbox',
+    from: 'session:inbox:other',
+    data: { type: 'session.message', toSessionId: S6, fromSessionId: S1, text: '不应注入', messageId: 'm-prefix-1' },
+  })
+  await new Promise((r2) => setTimeout(r2, 80))
+  const countAfter = chat.getState().sessionCache[S6].messages.length
+  assert.equal(countAfter, countBefore, 'session:inbox:* prefix not routed')
+
+  // P2-1：并发同 messageId 只注入一次
+  const S5Res = await chatStore.runHostChat('并发目标会话 S5')
+  assert.equal(S5Res.ok, true)
+  const S5 = S5Res.sessionId
+  const before5 = chat.getState().sessionCache[S5]?.messages.filter((m) => m.role === 'user').length ?? 0
+  const payload = { type: 'session.message', toSessionId: S5, fromSessionId: S1, text: '并发同 id', messageId: 'm-concurrent-1' }
+  const [r1, r2] = await Promise.all([
+    someevents.routeCrossSessionMessage(payload),
+    someevents.routeCrossSessionMessage(payload),
+  ])
+  assert.equal(r1.ok, true)
+  assert.equal(r2.ok, true)
+  await new Promise((r2await) => setTimeout(r2await, 120))
+  const after5 = chat.getState().sessionCache[S5]?.messages.filter((m) => m.role === 'user').length ?? 0
+  assert.equal(after5 - before5, 1, 'concurrent same messageId injected once')
+  console.log('OK 13: session-inbox 不可取消 / from 精确匹配 / 并发 messageId 去重')
+}
+
+// ---------------------------------------------------------------------------
+// 14. P1-5：replaceHistory 清理实例与后台（clearHistory 语义）
+// ---------------------------------------------------------------------------
+{
+  chatStore.selectSession(S1)
+  const rr = await host.runMiniAppInSession(createdA, S1, { record: { id: createdA, name: 'x', html: '', injectedHtml: '', originalHash: 'h', injectedHash: 'h', runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 } })
+  assert.equal(rr.ok, true)
+  background.pinBackgroundSession(S1)
+  assert.ok(host.getRunningInstances().length > 0)
+  assert.ok(background.listBackgroundSessions().length > 0)
+  await chatStore.replaceHistory(async () => {})
+  assert.equal(host.getRunningInstances().length, 0, 'replaceHistory stops all miniapp instances')
+  assert.equal(background.listBackgroundSessions().length, 0, 'replaceHistory resets background ids')
+  assert.equal(background.useBackgroundSessions.getState().dismissed.size, 0, 'replaceHistory resets dismissed')
+  const running = JSON.parse((await registry.executeTool('miniapp_list_running', {})).text)
+  assert.equal(running.items.length, 0, 'miniapp_list_running empty after replaceHistory')
+  console.log('OK 14: replaceHistory 清理实例与后台')
 }
 
 globalThis.fetch = baseFetch

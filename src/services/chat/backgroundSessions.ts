@@ -5,7 +5,8 @@
  * - 后台运行会话在侧栏单独置顶分区展示（UI 按 `ids` 渲染）；
  * - 进入途径：① 手动 pin；② 会话中运行小程序；③ 本次访问期间会话产生对话（发消息/收回复/事件注入）；
  * - 用户可手动关闭（移出后台运行区，加入 `dismissed`；会话本身与消息不删除）；
- * - `dismissed` 后的自动加入跳过（`noteSessionActivity`）；手动 pin 或运行小程序会清除 `dismissed` 并重新加入；
+ * - `dismissed` 后的流式/活动自动加入跳过（`noteSessionActivity`）；但手动 pin、运行小程序或
+ *   新消息（`sendMessage` / 事件注入 / push-chat，走 `noteSessionMessage`）会清除 `dismissed` 并回归；
  * - 刷新/重启即清空。
  */
 import { create } from 'zustand'
@@ -94,6 +95,21 @@ export const noteSessionActivity = (id: string): void => {
       return state
     }
     return { ids: [...state.ids, id] }
+  })
+}
+
+/**
+ * 新消息到达（用户发消息 / 事件注入 / push-chat）：清除 dismissed 并加入后台运行
+ * （spec：手动关闭后本次访问不再自动回归，除非再次手动 pin、运行小程序或新消息）。
+ */
+export const noteSessionMessage = (id: string): void => {
+  if (!id) {
+    return
+  }
+  useBackgroundSessions.setState((state) => {
+    const dismissed = new Set(state.dismissed)
+    dismissed.delete(id)
+    return { ids: addId(state.ids, id), dismissed }
   })
 }
 

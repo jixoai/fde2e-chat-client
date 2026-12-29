@@ -14,6 +14,7 @@ import { create } from 'zustand'
 import type { ClientToolDef } from '../api/types.js'
 import { clampToolResult } from '../miniapp/bridge.js'
 import { bridgeMessage } from '../miniapp/tools.js'
+import { getToolOrigin } from './context.js'
 
 export type WebMcpToolSource = 'html' | 'app' | 'trade' | 'events' | 'custom'
 
@@ -24,6 +25,14 @@ export type WebMcpTool = {
   annotations?: Record<string, unknown> & { readOnlyHint?: boolean; destructiveHint?: boolean }
   /** 来源分组（用于 UI 展示与按需过滤 html/app 工具） */
   source?: WebMcpToolSource
+  /**
+   * 是否允许小程序 iframe 通过 FDE2E_WEBMCP.call 调用（安全边界：iframe 是不可信页面）。
+   * 缺省规则：html_* / app_* / trade_* / someevents_*（除 someevents_publish）可调；
+   * miniapp_* / session_* / 自定义工具默认不可调（AI 工具循环仍可调）。
+   */
+  iframeCallable?: boolean
+  /** 结果来自页面/用户可编辑内容时标记 untrusted:true（由 registry 在结果对象上加字段） */
+  markUntrusted?: boolean
   execute: (args: Record<string, unknown>) => unknown | Promise<unknown>
 }
 
@@ -33,6 +42,7 @@ export type WebMcpToolSummary = {
   inputSchema: Record<string, unknown>
   annotations?: WebMcpTool['annotations']
   source?: WebMcpToolSource
+  iframeCallable?: boolean
 }
 
 export type WebMcpToolOutcome = {
@@ -90,12 +100,34 @@ const hasNativeModelContext = (): boolean => {
   return !!candidate && typeof candidate.registerTool === 'function'
 }
 
+/**
+ * iframe 可调用白名单（不可信页面只能使用 DOM/语义/交易/只读订阅类工具）：
+ * - html_* / app_* / trade_*：可调；
+ * - someevents_sub / someevents_query_sub / someevents_unsub / someevents_list：可调；
+ * - someevents_publish：禁止（避免页面借用户身份向 session 主题发布事件）；
+ * - miniapp_* / session_* / 未知自定义工具：禁止。
+ */
+export const isIframeCallable = (tool: Pick<WebMcpTool, 'name' | 'source' | 'iframeCallable'>): boolean => {
+  if (typeof tool.iframeCallable === 'boolean') {
+    return tool.iframeCallable
+  }
+  const source = tool.source ?? inferSource(tool.name)
+  if (source === 'html' || source === 'app' || source === 'trade') {
+    return true
+  }
+  if (source === 'events') {
+    return tool.name !== 'someevents_publish'
+  }
+  return false
+}
+
 const toSummary = (tool: WebMcpTool): WebMcpToolSummary => ({
   name: tool.name,
   description: tool.description,
   inputSchema: tool.inputSchema,
   ...(tool.annotations ? { annotations: tool.annotations } : {}),
   ...(tool.source ? { source: tool.source } : {}),
+  iframeCallable: isIframeCallable(tool),
 })
 
 const snapshot = (): WebMcpToolSummary[] =>
@@ -133,8 +165,15 @@ export const subscribeTools = (listener: () => void): (() => void) => {
 /** 当前已注册工具（含 execute，内部/测试用） */
 export const getRegisteredTools = (): WebMcpTool[] => [...tools.values()].map((entry) => entry.tool)
 
-/** 当前工具摘要列表 */
-export const getToolSummaries = (): WebMcpToolSummary[] => snapshot()
+/**
+ * 当前工具摘要列表。
+ * `forIframe=true` 时只返回 iframe 可调用的工具（FDE2E_WEBMCP.listTools）——不可信页面
+ * 不应看到管理/会话类工具。
+ */
+export const getToolSummaries = (options: { forIframe?: boolean } = {}): WebMcpToolSummary[] => {
+  const list = snapshot()
+  return options.forIframe ? list.filter((item) => item.iframeCallable === true) : list
+}
 
 const TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 
@@ -152,6 +191,16 @@ const inferSource = (name: string): WebMcpToolSource => {
     return 'events'
   }
   return 'custom'
+}
+
+const inferIframeCallable = (name: string, source: WebMcpToolSource): boolean => {
+  if (source === 'html' || source === 'app' || source === 'trade') {
+    return true
+  }
+  if (source === 'events') {
+    return name !== 'someevents_publish'
+  }
+  return false
 }
 
 const normaliseTool = (input: WebMcpTool): WebMcpTool => {
@@ -174,9 +223,14 @@ const normaliseTool = (input: WebMcpTool): WebMcpTool => {
   if (typeof input.execute !== 'function') {
     throw new TypeError('tool.execute must be a function')
   }
+  const source = input.source ?? inferSource(input.name)
   return {
     ...input,
-    source: input.source ?? inferSource(input.name),
+    source,
+    iframeCallable:
+      typeof input.iframeCallable === 'boolean'
+        ? input.iframeCallable
+        : inferIframeCallable(input.name, source),
     inputSchema: { ...input.inputSchema },
   }
 }
@@ -319,6 +373,7 @@ const errorCodeFromUnknown = (error: unknown): string => {
 }
 
 const BRIDGE_ERROR_CODES = new Set([
+  'FORBIDDEN',
   'HTML_APP_TIMEOUT',
   'HTML_APP_STALE',
   'HTML_APP_UNAVAILABLE',
@@ -333,9 +388,16 @@ const BRIDGE_ERROR_CODES = new Set([
   'SEMANTIC_UNAVAILABLE',
 ])
 
+const BRIDGE_ERROR_MESSAGES: Record<string, string> = {
+  FORBIDDEN: '小程序无权调用这个工具',
+}
+
 const errorMessageFor = (code: string, error: unknown): string => {
   if (error instanceof WebMcpToolError) {
     return error.message
+  }
+  if (BRIDGE_ERROR_MESSAGES[code]) {
+    return BRIDGE_ERROR_MESSAGES[code]
   }
   if (BRIDGE_ERROR_CODES.has(code)) {
     return bridgeMessage(code)
@@ -354,10 +416,16 @@ const markUntrusted = (value: unknown): unknown =>
     ? { untrusted: true, ...(value as Record<string, unknown>) }
     : { untrusted: true, result: value }
 
-/** 统一执行器：AI 工具循环与小程序 iframe FDE2E_WEBMCP.call 共用 */
+/**
+ * 统一执行器：AI 工具循环与小程序 iframe FDE2E_WEBMCP.call 共用。
+ * 当来源为 iframe（`options.iframe === true` 或 withToolOrigin('miniapp')->getToolOrigin()==='miniapp'）
+ * 时，iframeCallable=false 的工具一律拒绝（FORBIDDEN），避免不可信页面越权调用
+ * miniapp_* / session_* / someevents_publish。
+ */
 export const executeTool = async (
   name: string,
-  args: Record<string, unknown> = {}
+  args: Record<string, unknown> = {},
+  options: { iframe?: boolean } = {}
 ): Promise<WebMcpToolOutcome> => {
   const entry = typeof name === 'string' ? tools.get(name) : undefined
   if (!entry) {
@@ -366,6 +434,17 @@ export const executeTool = async (
       ok: false,
       text: JSON.stringify({ error: 'UNKNOWN_TOOL', message }),
       error: 'UNKNOWN_TOOL',
+      message,
+    }
+  }
+  const fromIframe =
+    options.iframe === true || getToolOrigin() === 'miniapp'
+  if (fromIframe && !isIframeCallable(entry.tool)) {
+    const message = '小程序无权调用这个工具'
+    return {
+      ok: false,
+      text: JSON.stringify({ error: 'FORBIDDEN', message }),
+      error: 'FORBIDDEN',
       message,
     }
   }
@@ -386,7 +465,7 @@ export const executeTool = async (
         value = raw
       }
     }
-    if (source === 'html' || source === 'app') {
+    if (source === 'html' || source === 'app' || entry.tool.markUntrusted === true) {
       value = markUntrusted(value)
     }
     const clamped = clampToolResult(value)

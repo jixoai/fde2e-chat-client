@@ -83,6 +83,8 @@ export type CrossSessionRouteResult =
 
 const crossSessionSeen = new Set<string>()
 const crossSessionOrder: string[] = []
+/** 正在注入中的 messageId（并发同 messageId 占用，防重复注入；失败释放、成功记 seen） */
+const crossSessionInFlight = new Set<string>()
 const CROSS_SESSION_SEEN_LIMIT = 2000
 
 const rememberCrossMessage = (messageId: string): boolean => {
@@ -135,6 +137,11 @@ export const routeCrossSessionMessage = async (
   if (crossSessionSeen.has(messageId)) {
     return { ok: true, sessionId: toSessionId, messageId }
   }
+  if (crossSessionInFlight.has(messageId)) {
+    // 并发同 messageId：另一路正在注入，视为已接受（不会重复注入）
+    return { ok: true, sessionId: toSessionId, messageId }
+  }
+  crossSessionInFlight.add(messageId)
   const name = `session:${fromSessionId}`
   const content = `[FROM ${name}]\n${text}`
   try {
@@ -158,6 +165,8 @@ export const routeCrossSessionMessage = async (
       message: error instanceof Error ? error.message : '会话注入失败',
       sessionId: toSessionId,
     }
+  } finally {
+    crossSessionInFlight.delete(messageId)
   }
 }
 
@@ -277,10 +286,10 @@ const querySub = async (params: { from?: string } = {}): Promise<TradeSubscripti
       cacheSubscription(item)
     }
     if (!params.from) {
-      // 全量刷新时替换缓存中的服务端条目
+      // 全量刷新时替换缓存中的服务端条目；保留全局 session-inbox 缓存（服务端可能因失败未回）
       const ids = new Set(res.items.map((item) => item.subid))
       for (const key of [...subscriptionCache.keys()]) {
-        if (!ids.has(key)) {
+        if (!ids.has(key) && key !== SESSION_INBOX_SUBID) {
           subscriptionCache.delete(key)
         }
       }
@@ -296,6 +305,10 @@ const unSub = async (input: { subid: string; from?: string }): Promise<{ ok: boo
   const subid = typeof input.subid === 'string' ? input.subid.trim() : ''
   if (!/^[A-Za-z0-9._:-]+$/.test(subid) || subid.length > 64) {
     throw new WebMcpToolError('E_VALIDATION', 'subid 不合法')
+  }
+  if (subid === SESSION_INBOX_SUBID) {
+    // 全局跨会话订阅不可取消（AI/用户/失败重试共用）
+    throw new WebMcpToolError('FORBIDDEN', 'session:inbox 全局订阅不可取消')
   }
   try {
     await deleteEventSubscription(subid, input.from ? { from: input.from } : {})
@@ -375,6 +388,7 @@ export const resetEventsState = () => {
   subscriptionCache.clear()
   crossSessionSeen.clear()
   crossSessionOrder.length = 0
+  crossSessionInFlight.clear()
   useSomeEvents.setState({
     connected: false,
     connecting: false,
@@ -482,7 +496,7 @@ const handleFrameData = async (payload: unknown): Promise<void> => {
   })
   emitEvent(frame)
 
-  if (from === SESSION_INBOX_FROM || from.startsWith(SESSION_INBOX_FROM)) {
+  if (from === SESSION_INBOX_FROM) {
     // 全局跨会话订阅：事件 data 是 {type:'session.message', toSessionId, fromSessionId, text, messageId}
     const routed = await routeCrossSessionMessage(data)
     if (!routed.ok) {
@@ -564,8 +578,10 @@ const connectEventsStream = async (): Promise<void> => {
     useSomeEvents.setState({ connected: true, connecting: false, retryAttempt: 0 })
     // 连接建立时同步服务端订阅列表（恢复 miniapp from 映射），并确保跨会话全局订阅存在
     void querySub()
-      .then(() => ensureSessionInboxSubscription())
       .catch(() => {})
+      .finally(() => {
+        void ensureSessionInboxSubscription()
+      })
     if (!response.body) {
       throw new Error('事件流响应缺少 body')
     }
@@ -640,6 +656,9 @@ export const refreshConnection = (): void => {
       lastEventAccountId = null
       seenEventKeys.clear()
       seenOrder.length = 0
+      crossSessionSeen.clear()
+      crossSessionOrder.length = 0
+      crossSessionInFlight.clear()
       useSomeEvents.setState({ lastSeq: null, lastEvent: null, connected: false, connecting: false })
     }
     return
@@ -682,26 +701,51 @@ export const ensureSessionInboxSubscription = (): Promise<boolean> => {
   }
   sessionInboxPromise = (async () => {
     try {
-      const existing = await querySub()
+      let existing: TradeSubscription[] = []
+      try {
+        existing = await querySub()
+      } catch {
+        // querySub 失败（网络/未就绪）仍继续尝试创建订阅；创建失败再整体失败
+        existing = subscriptionCache.has(SESSION_INBOX_SUBID)
+          ? [subscriptionCache.get(SESSION_INBOX_SUBID) as TradeSubscription]
+          : []
+      }
       if (existing.some((item) => item.subid === SESSION_INBOX_SUBID)) {
+        const found = existing.find((item) => item.subid === SESSION_INBOX_SUBID)
+        if (found) {
+          cacheSubscription(found)
+          syncSubscriptionsState()
+        }
         return true
       }
-      const created = await createEventSubscription({
-        subid: SESSION_INBOX_SUBID,
-        from: SESSION_INBOX_FROM,
-        topic: SESSION_INBOX_TOPIC,
-      })
-      cacheSubscription(created.subscription)
-      syncSubscriptionsState()
-      return true
-    } catch (error) {
-      const code =
-        error && typeof error === 'object' && 'code' in error
-          ? (error as { code?: unknown }).code
-          : undefined
-      if (code === 'E_SUBSCRIPTION_EXISTS') {
+      try {
+        const created = await createEventSubscription({
+          subid: SESSION_INBOX_SUBID,
+          from: SESSION_INBOX_FROM,
+          topic: SESSION_INBOX_TOPIC,
+        })
+        cacheSubscription(created.subscription)
+        syncSubscriptionsState()
         return true
+      } catch (error) {
+        const code =
+          error && typeof error === 'object' && 'code' in error
+            ? (error as { code?: unknown }).code
+            : undefined
+        if (code === 'E_SUBSCRIPTION_EXISTS') {
+          // 409：同 subid 已存在但来源不同 → 复用本地已知的 inbox 订阅信息
+          cacheSubscription({
+            subid: SESSION_INBOX_SUBID,
+            from: SESSION_INBOX_FROM,
+            topic: SESSION_INBOX_TOPIC,
+            createdAt: new Date().toISOString(),
+          })
+          syncSubscriptionsState()
+          return true
+        }
+        return false
       }
+    } catch {
       return false
     } finally {
       sessionInboxPromise = null
@@ -821,7 +865,7 @@ export const registerSomeEventsTools = (): void => {
   registerTool({
     name: 'someevents_unsub',
     source: 'events',
-    description: '取消一个事件订阅（DELETE /api/chat/events/subscriptions/{subid}?from=）；不存在也返回 ok。',
+    description: '取消一个事件订阅（DELETE /api/chat/events/subscriptions/{subid}?from=）；不存在也返回 ok；全局 session-inbox 订阅不可取消（FORBIDDEN）。',
     inputSchema: {
       type: 'object',
       properties: {

@@ -27,6 +27,7 @@ import {
   importMiniAppFromText,
   updateMiniAppHtml,
   updateMiniAppMetadata,
+  validateMiniAppHtml,
   type MiniAppMeta,
 } from './storage.js'
 
@@ -92,6 +93,7 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: true },
+    markUntrusted: true,
     execute: async () => {
       const metas = await listMetaFromStore()
       const items = metas.map(appMetaSummary)
@@ -113,6 +115,7 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: true },
+    markUntrusted: true,
     execute: async (args) => {
       const id = requireId(args)
       const record = await getMiniApp(id).catch(() => undefined)
@@ -192,6 +195,20 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
       if (!record) {
         return { error: 'MINIAPP_NOT_FOUND', message: '小程序不存在或已被删除' }
       }
+      // P2-6④：原子性——先校验 html（不通过直接返回，不写任何字段），再写入 html，最后写元数据
+      if (hasHtml) {
+        const checked = await validateMiniAppHtml(String(args.html))
+        if (!checked.ok) {
+          return { error: checked.code, message: checked.message }
+        }
+      }
+      if (hasHtml) {
+        const updated = await updateMiniAppHtml(id, String(args.html))
+        if (!updated.ok) {
+          return { error: updated.code, message: updated.message }
+        }
+        record = updated.record
+      }
       if (hasName || hasDescription) {
         const meta = await updateMiniAppMetadata(id, {
           ...(hasName ? { name: String(args.name) } : {}),
@@ -201,13 +218,6 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
           return { error: meta.code, message: meta.message }
         }
         record = meta.record
-      }
-      if (hasHtml) {
-        const updated = await updateMiniAppHtml(id, String(args.html))
-        if (!updated.ok) {
-          return { error: updated.code, message: updated.message }
-        }
-        record = updated.record
       }
       await loadMiniApps()
       return { ok: true, id: record.id, name: record.name, updatedAt: record.updatedAt }
