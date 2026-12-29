@@ -54,6 +54,7 @@ import {
   type AssistantMessage,
   type FileAttachment,
   type Message,
+  type ReplyBlock,
   type Session,
   type SessionSummary,
   type UserMessage,
@@ -787,7 +788,14 @@ export const continueReply = (sessionId: string, messageId: string) => {
   void streamReply(sessionId, reply, { history: path.slice(0, -2), question, prefix: previous })
 }
 
-type Request = { history: Message[]; question: UserMessage; prefix?: AssistantMessage; system?: string }
+type Request = {
+  history: Message[]
+  question: UserMessage
+  prefix?: AssistantMessage
+  system?: string
+  /** 单次请求的 max_tokens 覆盖（host-call 按次限制；缺省 DEFAULT_MAX_TOKENS） */
+  maxTokens?: number
+}
 
 /**
  * 附件内联：从 IndexedDB 原件读取，图片转 base64 image 块，文本文件转 text 块。
@@ -1252,7 +1260,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         system,
         messages: roundMessages,
         ...thinkingFields,
-        max_tokens: DEFAULT_MAX_TOKENS,
+        max_tokens: request.maxTokens ?? DEFAULT_MAX_TOKENS,
         ...(tools.length > 0 ? { tools } : {}),
       }
       const events = streamMessage(config.apiKey, config.baseUrl, body, controller.signal)
@@ -1426,6 +1434,195 @@ export const pushChatFromMiniApp = (text: string, system?: string): boolean => {
 /** 注册小程序 push-chat 监听（App 启动时调用一次） */
 export const bindMiniAppPushChat = () => {
   setPushChatListener((text, system) => pushChatFromMiniApp(text, system))
+}
+
+export type RunHostChatOptions = {
+  /** 追加到系统提示词末尾的小程序系统说明 */
+  system?: string
+  /** 单次请求 max_tokens（1..1024；缺省沿用普通回复上限 DEFAULT_MAX_TOKENS） */
+  maxTokens?: number
+  /** 外部超时/取消信号：abort 会停止本次流式生成并返回 HOST_TIMEOUT */
+  signal?: AbortSignal
+}
+
+export type RunHostChatResult =
+  | { ok: true; text: string; sessionId: string }
+  | { ok: false; error: string; message: string; sessionId?: string }
+
+/** 从 reply 的 blocks 提取纯文本（跳过模板/思考/工具块） */
+const extractReplyText = (reply: AssistantMessage): string =>
+  reply.blocks
+    .filter((block): block is Extract<ReplyBlock, { type: 'text' }> => block.type === 'text')
+    .filter((block) => !block.isTemplate)
+    .map((block) => block.text)
+    .join('')
+
+/** 把回复的 error/stopped 状态映射为宿主稳定错误码（沿用 host-call 既有语义） */
+const mapHostChatReplyError = (
+  reply: AssistantMessage,
+  aborted: boolean
+): { error: string; message: string } => {
+  if (aborted) {
+    return { error: 'HOST_TIMEOUT', message: '宿主请求超时' }
+  }
+  if (reply.status === 'error' && reply.error) {
+    const { kind, status, message } = reply.error
+    if (status === 401) {
+      return { error: 'API_KEY_FAILED', message: 'API Key 已失效' }
+    }
+    if (status === 402 || status === 409) {
+      return { error: 'INSUFFICIENT_POINTS', message: '积分不足' }
+    }
+    if (status === 429) {
+      return { error: 'RATE_LIMITED', message: '请求太频繁，请稍后重试' }
+    }
+    if (status === 403) {
+      return { error: 'CHAT_FAILED', message: '网关拒绝了这次请求' }
+    }
+    if (kind === 'network') {
+      return { error: 'CHAT_FAILED', message: '对话网关暂时不可用' }
+    }
+    return { error: 'CHAT_FAILED', message: message || '网关暂时不可用' }
+  }
+  if (reply.status === 'stopped') {
+    return { error: 'CHAT_FAILED', message: '回复已停止' }
+  }
+  if (reply.stopReason === 'refusal') {
+    return { error: 'CHAT_FAILED', message: '模型拒绝了这次回复' }
+  }
+  return { error: 'CHAT_FAILED', message: '回复为空' }
+}
+
+/**
+ * 小程序 `FDE2E_HOST.call("chat", …)` 的宿主实现：走正常会话/流式回复管线。
+ *
+ * - 当前没有活跃会话（activeId 为空/不存在/加载失败）时新建一个 Session（标题取 prompt 首行）
+ *   并设为 activeId；否则复用当前活跃会话；
+ * - 把 prompt 作为一条 role=user 消息追加到当前可见分支末尾，创建 assistant 回复并调用
+ *   `streamReply`（复用工具循环、上下文裁剪、思考/搜索开关、systemPrompt 等现有管线）；
+ * - 等待该会话生成结束（`streamReply` 完成即落盘），从最终 assistant 消息提取纯文本 blocks 返回；
+ * - 会话正在生成时返回 `CHAT_BUSY`（不打断当前生成）；
+ * - 失败按稳定错误码返回（API_KEY_FAILED / INSUFFICIENT_POINTS / RATE_LIMITED / CHAT_FAILED /
+ *   HOST_TIMEOUT / CHAT_BUSY），message 为可读说明。
+ *
+ * maxTokens：通过 Request.maxTokens 作为本次请求的 `max_tokens` 覆盖（host.ts 校验 1..1024），
+ * 不影响其他请求的 DEFAULT_MAX_TOKENS；思考/搜索仍按用户设置开关，与普通消息一致。
+ */
+export const runHostChat = async (
+  prompt: string,
+  options: RunHostChatOptions = {}
+): Promise<RunHostChatResult> => {
+  if (get().importingHistory || !get().ready) {
+    return { ok: false, error: 'CHAT_FAILED', message: '对话尚未就绪' }
+  }
+  if (options.signal?.aborted) {
+    return { ok: false, error: 'HOST_TIMEOUT', message: '宿主请求超时' }
+  }
+  const trimmed = prompt.trim()
+  if (!trimmed) {
+    return { ok: false, error: 'CHAT_FAILED', message: '缺少 prompt' }
+  }
+  const now = Date.now()
+  let sessionId = get().activeId
+  // activeId 指向的会话不存在或加载失败时按无活跃会话处理（新建会话）
+  if (sessionId !== null) {
+    const known = get().sessions.some((session) => session.id === sessionId)
+    if (!known) {
+      sessionId = null
+    } else if (!getSession(sessionId)) {
+      await ensureSessionLoaded(sessionId)
+      if (!getSession(sessionId)) {
+        sessionId = null
+      }
+    }
+  }
+  if (sessionId === null) {
+    const session: Session = {
+      id: createId(),
+      title: deriveTitle(trimmed),
+      createdAt: now,
+      updatedAt: now,
+      messages: [],
+      rootMessageId: null,
+    }
+    sessionId = session.id
+    touchSession(session.id)
+    set((state) => ({
+      sessions: [toSessionSummary(session), ...state.sessions],
+      sessionCache: { ...state.sessionCache, [session.id]: session },
+      activeId: session.id,
+    }))
+  }
+  if (getStreamController(sessionId)) {
+    return { ok: false, error: 'CHAT_BUSY', message: '当前会话正在生成回复，请稍后重试', sessionId }
+  }
+  const current = getSession(sessionId)
+  if (!current) {
+    return { ok: false, error: 'CHAT_FAILED', message: '会话不存在', sessionId }
+  }
+  const history = getVisibleMessages(current)
+  const question: UserMessage = {
+    id: createId(),
+    role: 'user',
+    content: trimmed,
+    files: [],
+    createdAt: now,
+  }
+  const reply = createReply()
+  updateSession(sessionId, (session) => ({
+    ...appendBranch(session, history.at(-1)?.id ?? null, [question, reply]),
+    title: session.title || deriveTitle(trimmed),
+    updatedAt: now,
+  }))
+  persist(sessionId)
+  trimSessionCache()
+  const onExternalAbort = () => {
+    getStreamController(sessionId)?.abort()
+  }
+  options.signal?.addEventListener('abort', onExternalAbort, { once: true })
+  try {
+    await streamReply(sessionId, reply, {
+      history,
+      question,
+      ...(options.system ? { system: options.system } : {}),
+      ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
+    })
+  } finally {
+    options.signal?.removeEventListener('abort', onExternalAbort)
+  }
+  const settledSession = getSession(sessionId)
+  const settledReply =
+    settledSession?.messages.find((message): message is AssistantMessage =>
+      message.role === 'assistant' && message.id === reply.id
+    ) ??
+    (settledSession
+      ? [...settledSession.messages]
+          .reverse()
+          .find(
+            (message): message is AssistantMessage =>
+              message.role === 'assistant' && message.parentId === question.id
+          )
+      : undefined)
+  const aborted = options.signal?.aborted === true
+  if (!settledReply) {
+    if (aborted) {
+      return { ok: false, error: 'HOST_TIMEOUT', message: '宿主请求超时', sessionId }
+    }
+    return { ok: false, error: 'CHAT_FAILED', message: '回复未生成', sessionId }
+  }
+  if (settledReply.status === 'error' || settledReply.status === 'stopped') {
+    const mapped = mapHostChatReplyError(settledReply, aborted)
+    return { ok: false, error: mapped.error, message: mapped.message, sessionId }
+  }
+  if (settledReply.stopReason === 'refusal') {
+    const mapped = mapHostChatReplyError(settledReply, false)
+    return { ok: false, error: mapped.error, message: mapped.message, sessionId }
+  }
+  const text = extractReplyText(settledReply)
+  if (!text) {
+    return { ok: false, error: 'CHAT_FAILED', message: '回复为空', sessionId }
+  }
+  return { ok: true, text, sessionId }
 }
 
 export { useRuntimeConfig, displayToolName }

@@ -56,7 +56,7 @@ pnpm build
 
 ## 数据
 
-Hive chat 会话令牌与设置保存在浏览器 localStorage，登录者专属 Magpie Key 仅在当前页面内存中持有（不落盘）；会话及附件原件保存在 IndexedDB，本地数据按浏览器用户配置和站点源（origin）隔离。发送对话、上传附件时，相应内容会提交给配置的 API 服务；小程序文件保存在 IndexedDB（`fde2e-miniapp`）。
+Hive chat 会话令牌与设置保存在浏览器 localStorage，登录者专属 Magpie Key 仅在当前页面内存中持有（不落盘）；会话及附件原件保存在 IndexedDB，本地数据按浏览器用户配置和站点源（origin）隔离——会话与消息的唯一信源在客户端本地，服务端只做数据通讯、不存储会话。发送对话、上传附件或小程序 `FDE2E_HOST.call("chat")` 时，相应内容会提交给配置的 API 服务；小程序文件保存在 IndexedDB（`fde2e-miniapp`）。
 
 设置中的历史导入导出使用 ZIP 格式。导入会在确认并校验成功后替换全部本地会话和附件；导出包含会话与本地可用的图片原件，不包含 API Key、设置或非图片附件原件。格式与保留范围见[历史导入导出](src/services/chat/history/README.md)。
 

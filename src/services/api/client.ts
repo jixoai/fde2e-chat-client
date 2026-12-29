@@ -191,7 +191,11 @@ export async function* streamMessage(
   throw new ApiError('interrupted', '')
 }
 
-/** POST /v1/messages（非流式）：供小程序宿主 chat 能力与工具子请求使用，返回纯文本。 */
+/**
+ * POST /v1/messages（非流式），返回纯文本。
+ * 当前仅保留为通用小任务/测试辅助：小程序宿主 `FDE2E_HOST.call("chat")` 已改为走
+ * 正常会话/流式回复管线（chat store `runHostChat`），不再直接调用本函数。
+ */
 export const completeMessage = async (
   apiKey: string,
   baseUrl: string,

@@ -37,11 +37,14 @@ window.FDE2E_APP = {
   },
 };
 
-// Host → model call (non-streaming, thinking disabled, text result)
+// Host → model call: runs through the active chat session; creates one if none.
+// The prompt is appended as a normal user message and the reply streams like any
+// other turn; resolves with the assistant text once that reply settles.
+// Sessions/messages live in the browser (IndexedDB) — there is no server-side store.
 const { text } = await window.FDE2E_HOST.call("chat", {
   prompt: "用四个字回答：你好吗？",
   system: "可选系统提示词",
-  maxTokens: 64,
+  maxTokens: 64, // per-request max_tokens cap (1..1024); thinking/search follow user settings
 });
 
 // Ask the host to append a user message to the active conversation and start
@@ -79,12 +82,14 @@ results are marked untrusted and clamped to 8 KB.
 | `fde2e:miniapp:result` | iframe → host | `{ requestId, ok, result?, error? }` |
 | `fde2e:miniapp:ready` | iframe → host | runtime/app ready (host waits before first tool) |
 | `fde2e:miniapp:semantic` | iframe → host | action/state changed |
-| `fde2e:miniapp:host-call` | iframe → host | `{ requestId, name: "chat", payload: { prompt, system?, maxTokens? } }` |
+| `fde2e:miniapp:host-call` | iframe → host | `{ requestId, name: "chat", args: { prompt, system?, maxTokens? } }` (runs in the active chat session) |
 | `fde2e:miniapp:host-result` | host → iframe | `{ requestId, ok, result?: { text }, error? }` |
 | `fde2e:miniapp:push-chat` | iframe → host | `{ text, options?: { system? } }` |
 
 Limits: tool args ≤ 32 KB, tool result ≤ 8 KB, tool timeout 6 s
-(`html_wait` 12 s), bridge message ≤ 64 KB, `pushChat` text ≤ 4 KB.
+(`html_wait` 12 s), bridge message ≤ 64 KB, `pushChat` text ≤ 4 KB,
+host-call prompt ≤ 16 KB, system ≤ 4 KB, maxTokens 1..1024, host-call timeout 60 s,
+at most 2 concurrent host-call requests per app.
 
 ## Debug panel
 

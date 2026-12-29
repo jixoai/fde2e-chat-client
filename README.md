@@ -33,7 +33,8 @@ Fork changes:
   drawer (tool/semantic/host-call/push-chat logs, manual tool calls, push-chat, reload).
 - Single-file HTML mini-apps run in a sandboxed iframe with a postMessage bridge: the AI
   can drive them through DOM/semantic tools, apps can push chat messages or call the
-  model. See [MINIAPP.md](MINIAPP.md).
+  model (`FDE2E_HOST.call("chat")` runs through the active chat session, creating one if
+  none exists). See [MINIAPP.md](MINIAPP.md).
 - Removed DeepSeek-only backend features that the gateway does not expose (files API,
   auto titles, ASR/TTS voice input/read-aloud, location settings); attachments are sent
   inline as image/text blocks.
@@ -74,8 +75,11 @@ disables the remote config fetch) or `API_ORIGIN`.
 
 The Hive chat session token and settings live in the browser's localStorage; the user's
 own Magpie gateway key is kept in memory only for the current page session. Conversations
-and attachments are stored in IndexedDB, isolated by browser profile and site origin. Messages, inline attachments and mini-app bridge actions are sent to the
-configured API service; mini-app files stay in IndexedDB (`fde2e-miniapp`).
+and attachments are stored in IndexedDB, isolated by browser profile and site origin —
+the browser is the source of truth for sessions and messages (the server only relays
+model traffic and stores no conversations). Messages, inline attachments and mini-app
+bridge actions (including `FDE2E_HOST.call("chat")` turns) are sent to the configured API
+service; mini-app files stay in IndexedDB (`fde2e-miniapp`).
 
 History import and export in Settings use ZIP archives. Importing replaces local
 conversations/attachments after validation. Settings → Data → Delete all chats clears

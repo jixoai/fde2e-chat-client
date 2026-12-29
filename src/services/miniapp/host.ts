@@ -3,13 +3,13 @@
  * - 状态（zustand）：列表、当前打开的小程序、iframe 上报的语义动作/状态；
  * - postMessage 桥：iframe ↔ 宿主（工具请求/结果、语义上报、host-call、push-chat）；
  * - `requestTool`：AI 工具调用入口（html_* DOM 工具与 app 语义动作）；
- * - `handleHostCall`：`window.FDE2E_HOST.call("chat", …)` 能力（用当前网关配置直连）；
+ * - `handleHostCall`：`window.FDE2E_HOST.call("chat", …)` 能力（走正常会话/流式回复管线：
+ *   复用当前活跃会话，没有则新建；等回复完成返回文本）；
  * - push-chat：小程序主动发消息触发 AI 对话（回调由 chat store 注册）；
  * - WebMCP：iframe `window.FDE2E_WEBMCP.listTools()/call(name,args)` 经 postMessage 调用统一注册表；
  * - 事件投递：`deliverMiniAppEvent` 向打开的小程序 postMessage `fde2e:miniapp:event`。
  */
 import { create } from 'zustand'
-import { completeMessage, ApiError } from '../api/client.js'
 import { withToolOrigin } from '../webmcp/context.js'
 import { getGatewayConfig } from '../config.js'
 import {
@@ -488,38 +488,22 @@ const handleHostCall = async (requestId: string, args: Record<string, unknown>) 
   const timer = setTimeout(() => controller.abort(), HOST_CHAT_TIMEOUT_MS)
   hostChatInFlight += 1
   try {
-    const text = await completeMessage(
-      config.apiKey,
-      config.baseUrl,
-      {
-        model: config.model,
-        ...(system ? { system } : {}),
-        messages: [{ role: 'user', content: prompt }],
-        max_tokens: maxTokens,
-      },
-      controller.signal
-    )
-    respond(true, { text: truncateUtf8(text, HOST_CHAT_RESULT_MAX_BYTES) })
-  } catch (error) {
+    // 统一走正常会话/流式回复管线：当前没有活跃会话就新建一个会话承载本次调用，
+    // 等该会话回复结束返回 assistant 文本；不再做一次性无状态推理。
+    const chatStore = await import('../chat/store.js')
+    const result = await chatStore.runHostChat(prompt, {
+      ...(system ? { system } : {}),
+      maxTokens,
+      signal: controller.signal,
+    })
+    if (result.ok) {
+      respond(true, { text: truncateUtf8(result.text, HOST_CHAT_RESULT_MAX_BYTES) })
+    } else {
+      respond(false, { error: hostChatError(result.error, result.message) })
+    }
+  } catch {
     if (controller.signal.aborted) {
       respond(false, { error: hostChatError('HOST_TIMEOUT', '宿主请求超时') })
-    } else if (error instanceof ApiError) {
-      switch (error.status) {
-        case 401:
-          respond(false, { error: hostChatError('API_KEY_FAILED', 'API Key 已失效') })
-          break
-        case 403:
-          respond(false, { error: hostChatError('CHAT_FAILED', '网关拒绝了这次请求') })
-          break
-        case 409:
-          respond(false, { error: hostChatError('INSUFFICIENT_POINTS', '积分不足') })
-          break
-        case 429:
-          respond(false, { error: hostChatError('RATE_LIMITED', '请求太频繁，请稍后重试') })
-          break
-        default:
-          respond(false, { error: hostChatError('CHAT_FAILED', '网关暂时不可用') })
-      }
     } else {
       respond(false, { error: hostChatError('CHAT_FAILED', '对话网关暂时不可用') })
     }

@@ -15,6 +15,8 @@
  *
  * 页面可见 API：
  *   window.FDE2E_HOST.call("chat", { prompt, system?, maxTokens? }) → Promise<{text}>
+ *        宿主把 prompt 作为一条用户消息追加到当前活跃会话（没有活跃会话时新建），走正常流式回复，
+ *        等回复完成返回 assistant 文本（会话/消息只保存在客户端本地 IndexedDB，服务端不存储）。
  *   window.FDE2E_HOST.pushChat(text)                                → 向当前会话推送一条用户消息并触发 AI 回复
  *   window.FDE2E_WEBMCP.listTools()                                 → Promise<工具摘要列表>
  *   window.FDE2E_WEBMCP.call(name, args)                            → Promise<工具结果（JSON）>
