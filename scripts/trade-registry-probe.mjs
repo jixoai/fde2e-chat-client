@@ -328,17 +328,10 @@ assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result
   assert.equal(frames2, 1, 'different from not deduped')
 }
 
-// 12. B-P2-5：工具执行来源上下文（默认 tool，host 包裹为 miniapp）
+// 12. B-P2-5/A2-P1-1：工具执行来源上下文改为显式 options/ctx（无全局栈）
 {
-  const { context, tradeStore: ts } = mod
-  assert.equal(context.getToolOrigin(), 'tool')
-  let inner = null
-  await context.withToolOrigin('miniapp', async () => {
-    inner = context.getToolOrigin()
-  })
-  assert.equal(inner, 'miniapp')
-  assert.equal(context.getToolOrigin(), 'tool')
-  // initiate_transfer 在 miniapp 来源下写入 confirmDialog.source='miniapp'
+  const { tradeStore: ts } = mod
+  // initiate_transfer 在显式 origin='miniapp' 下写入 confirmDialog.source='miniapp'
   const keepFetch = globalThis.fetch
   globalThis.fetch = async (url) => {
     if (String(url).endsWith('/api/chat/trade/transfers')) {
@@ -368,13 +361,47 @@ assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result
     }
     throw new Error('unexpected fetch ' + String(url))
   }
-  const miniOutcome = await context.withToolOrigin('miniapp', () =>
-    registry.executeTool('trade_initiate_transfer', { toAccountId: 'acct-b', amountCents: 5 })
+  const miniOutcome = await registry.executeTool(
+    'trade_initiate_transfer',
+    { toAccountId: 'acct-b', amountCents: 5 },
+    { origin: 'miniapp' }
   )
   if (!miniOutcome.ok || !JSON.parse(miniOutcome.text).needsConfirmation) {
     throw new Error('miniapp initiate failed: ' + JSON.stringify(miniOutcome))
   }
   assert.equal(ts.useTradeStore.getState().confirmDialog?.source, 'miniapp')
+  // 默认（未指定 origin）为 tool
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/api/chat/trade/transfers')) {
+      return new Response(
+        JSON.stringify({
+          intent: {
+            id: 'intent-tool',
+            kind: 'transfer',
+            status: 'pending',
+            fromAccountId: 'acct-a',
+            fromUsername: 'alice',
+            fromDisplayName: 'Alice',
+            toAccountId: 'acct-b',
+            toUsername: 'bob',
+            toDisplayName: 'Bob',
+            amountCents: 5,
+            memo: '',
+            confirmNonce: 'nonce',
+            canonicalString: 'fde2e-trade-confirm-v1\nintent-tool\ntransfer\nacct-a\nacct-b\n5\nnonce',
+            createdAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 600000).toISOString(),
+          },
+          counterparty: { accountId: 'acct-b', username: 'bob', displayName: 'Bob', publicKeyEnc: 'x', publicKeySign: 'y', keyFingerprint: 'z' },
+        }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } }
+      )
+    }
+    throw new Error('unexpected fetch ' + String(url))
+  }
+  const toolOutcome = await registry.executeTool('trade_initiate_transfer', { toAccountId: 'acct-b', amountCents: 5 })
+  if (!toolOutcome.ok) { throw new Error('tool initiate failed: ' + JSON.stringify(toolOutcome)) }
+  assert.equal(ts.useTradeStore.getState().confirmDialog?.source, 'tool')
   globalThis.fetch = keepFetch
 }
 

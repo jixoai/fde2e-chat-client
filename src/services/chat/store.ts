@@ -40,13 +40,13 @@ import {
   toolRuntimeArgs,
 } from '../miniapp/tools.js'
 import {
+  getInstance,
   getOpenMiniApp,
   requestMiniAppTool,
   setPushChatListener,
 } from '../miniapp/host.js'
 import { buildToolErrorText } from '../miniapp/tools.js'
 import { executeTool, getChatToolDefs, registerTool } from '../webmcp/registry.js'
-import { withToolSession } from '../webmcp/context.js'
 import {
   getActiveMiniAppInstances,
   getActiveMiniAppSessionId,
@@ -986,7 +986,21 @@ const registerHtmlTools = () => {
       inputSchema: def.input_schema,
       source: 'html',
       annotations: { readOnlyHint: def.name === 'html_snapshot' || def.name === 'html_scroll' || def.name === 'html_wait' },
-      execute: async (args) => {
+      execute: async (args, ctx) => {
+        // iframe 来源只允许访问调用方自身实例（P1-4）：绑定 ctx.instanceId 路由
+        if (ctx?.iframe) {
+          const instanceId = ctx.instanceId
+          if (!instanceId) {
+            throw new Error('HTML_APP_UNAVAILABLE')
+          }
+          const caller = getInstance(instanceId)
+          if (!caller) {
+            throw new Error('HTML_APP_UNAVAILABLE')
+          }
+          return await requestMiniAppTool(def.name, toolRuntimeArgs(def.name, args), {
+            instanceId: caller.instanceId,
+          })
+        }
         if (!getOpenMiniApp()) {
           throw new Error('HTML_APP_UNAVAILABLE')
         }
@@ -1024,7 +1038,25 @@ const syncAppTools = () => {
       description: def.description,
       inputSchema: { type: 'object', properties: {}, additionalProperties: true },
       source: 'app',
-      execute: async (args) => {
+      appId: def.appId,
+      execute: async (args, ctx) => {
+        if (ctx?.iframe) {
+          // iframe 来源只能调用调用方自身实例（自身 appId）的语义动作（P1-4/P0-2）
+          const caller = ctx.instanceId ? getInstance(ctx.instanceId) : undefined
+          if (!caller) {
+            throw new Error('HTML_APP_UNAVAILABLE')
+          }
+          if (caller.appId !== def.appId) {
+            throw new Error('FORBIDDEN')
+          }
+          const action = actionForToolName(caller.appId, caller.actions, name)
+          if (action === null) {
+            throw new Error('UNKNOWN_TOOL')
+          }
+          return await requestMiniAppTool(`app:${action}`, args, {
+            instanceId: caller.instanceId,
+          })
+        }
         const target = getActiveMiniAppInstances().find((item) => item.appId === def.appId)
         if (!target) {
           throw new Error('HTML_APP_UNAVAILABLE')
@@ -1228,13 +1260,17 @@ const buildTools = (search: boolean): ToolDef[] => {
  */
 const executeClientTool = async (
   name: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  options: { sessionId?: string } = {}
 ): Promise<{ text: string; isError: boolean }> => {
   initToolRegistry()
   try {
     // P1-1：不再用镜像单实例预检查 app_*；语义工具闭包按 def.appId 在活跃会话全部实例中解析，
     // 找不到时由闭包抛 HTML_APP_UNAVAILABLE / UNKNOWN_TOOL。
-    const outcome = await executeTool(name, args)
+    // P1-2：工具循环所在会话以显式 ctx.sessionId 传入，不依赖全局可变栈（并发回合互不污染）。
+    const outcome = await executeTool(name, args, {
+      ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+    })
     return { text: outcome.text, isError: !outcome.ok }
   } catch (error) {
     const code = errorCodeFromUnknown(error)
@@ -1268,8 +1304,8 @@ const runRoundToolCalls = async (
     if (signal.aborted) {
       throw getAbortReason(signal)
     }
-    // P1-7：工具执行期间的会话上下文 = 正在执行工具循环的会话
-    const outcome = await withToolSession(sessionId, () => executeClientTool(block.name, block.input))
+    // P1-7/P1-2：工具执行期间的会话上下文 = 正在执行工具循环的会话（显式传参，无全局栈）
+    const outcome = await executeClientTool(block.name, block.input, { sessionId })
     blocks[i] = {
       ...block,
       status: outcome.isError ? 'error' : 'done',
@@ -1479,7 +1515,11 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
  * 小程序 push-chat：向指定会话（缺省活跃会话；无活跃会话则新建）追加一条用户消息并触发 AI 回复。
  * 若该会话正在生成则拒绝并返回 false。
  */
-export const pushChatFromMiniApp = (text: string, system?: string, targetSessionId?: string): boolean => {
+export const pushChatFromMiniApp = (
+  text: string,
+  system?: string,
+  targetSessionId?: string
+): boolean | Promise<boolean> => {
   if (get().importingHistory || !get().ready) {
     return false
   }
@@ -1487,65 +1527,78 @@ export const pushChatFromMiniApp = (text: string, system?: string, targetSession
   if (!trimmed) {
     return false
   }
-  let sessionId: string | null
-  if (typeof targetSessionId === 'string' && targetSessionId) {
+  const explicitTarget = typeof targetSessionId === 'string' && targetSessionId ? targetSessionId : null
+  const start = (sessionId: string | null, now: number): boolean => {
+    if (sessionId === null) {
+      const session: Session = {
+        id: createId(),
+        title: deriveTitle(trimmed),
+        createdAt: now,
+        updatedAt: now,
+        messages: [],
+        rootMessageId: null,
+      }
+      sessionId = session.id
+      touchSession(session.id)
+      set((state) => ({
+        sessions: [toSessionSummary(session), ...state.sessions],
+        sessionCache: { ...state.sessionCache, [session.id]: session },
+        activeId: session.id,
+      }))
+    }
+    if (sessionId !== null && getStreamController(sessionId)) {
+      return false
+    }
+    const current = getSession(sessionId)
+    if (!current) {
+      return false
+    }
+    const history = getVisibleMessages(current)
+    const question: UserMessage = {
+      id: createId(),
+      role: 'user',
+      content: trimmed,
+      files: [],
+      createdAt: now,
+    }
+    const reply = createReply()
+    updateSession(sessionId, (session) => ({
+      ...appendBranch(session, history.at(-1)?.id ?? null, [question, reply]),
+      title: session.title || deriveTitle(trimmed),
+      updatedAt: now,
+    }))
+    persist(sessionId)
+    noteSessionMessage(sessionId)
+    void streamReply(sessionId, reply, {
+      history,
+      question,
+      ...(system ? { system } : {}),
+    })
+    return true
+  }
+  const now = Date.now()
+  if (explicitTarget) {
     if (
-      deletingSessions.has(targetSessionId) ||
-      !get().sessions.some((session) => session.id === targetSessionId)
+      deletingSessions.has(explicitTarget) ||
+      !get().sessions.some((session) => session.id === explicitTarget)
     ) {
       return false
     }
-    sessionId = targetSessionId
-  } else {
-    sessionId = get().activeId
-  }
-  const now = Date.now()
-  if (sessionId === null) {
-    const session: Session = {
-      id: createId(),
-      title: deriveTitle(trimmed),
-      createdAt: now,
-      updatedAt: now,
-      messages: [],
-      rootMessageId: null,
+    if (getSession(explicitTarget)) {
+      return start(explicitTarget, now)
     }
-    sessionId = session.id
-    touchSession(session.id)
-    set((state) => ({
-      sessions: [toSessionSummary(session), ...state.sessions],
-      sessionCache: { ...state.sessionCache, [session.id]: session },
-      activeId: session.id,
-    }))
+    // P2-3：会话 summary 存在但 sessionCache 未加载（如后台会话）时先从 IndexedDB 加载
+    return ensureSessionLoaded(explicitTarget).then(
+      () => {
+        if (deletingSessions.has(explicitTarget) || !getSession(explicitTarget)) {
+          return false
+        }
+        return start(explicitTarget, now)
+      },
+      () => false
+    )
   }
-  if (sessionId !== null && getStreamController(sessionId)) {
-    return false
-  }
-  const current = getSession(sessionId)
-  if (!current) {
-    return false
-  }
-  const history = getVisibleMessages(current)
-  const question: UserMessage = {
-    id: createId(),
-    role: 'user',
-    content: trimmed,
-    files: [],
-    createdAt: now,
-  }
-  const reply = createReply()
-  updateSession(sessionId, (session) => ({
-    ...appendBranch(session, history.at(-1)?.id ?? null, [question, reply]),
-    title: session.title || deriveTitle(trimmed),
-    updatedAt: now,
-  }))
-  persist(sessionId)
-  noteSessionMessage(sessionId)
-  void streamReply(sessionId, reply, {
-    history,
-    question,
-    ...(system ? { system } : {}),
-  })
-  return true
+  return start(get().activeId, now)
 }
 
 /** 注册小程序 push-chat 监听（App 启动时调用一次）；实例 sessionId 归属其所属会话 */

@@ -101,7 +101,9 @@ HTML/DOM tool results are marked untrusted and clamped to 8 KB.
 All tools live in the unified registry (`getChatToolDefs()` feeds the AI loop and
 `window.FDE2E_WEBMCP.listTools()/call()` inside the iframe): `html_*`, `app_*`, `trade_*`,
 `someevents_*`, plus the agent runtime tools below (results are JSON strings clamped
-to 8 KB; `source: 'custom'` so they are not marked untrusted):
+to 8 KB; `source: 'custom'`; `miniapp_list`/`miniapp_get` set `markUntrusted: true` so
+page-editable fields/source are returned with `untrusted: true`; AI tool results are
+never restricted by the iframe whitelist):
 
 - Mini-app manager: `miniapp_list`, `miniapp_get {id, includeHtml?}`,
   `miniapp_create {html, name?, description?}`, `miniapp_update {id, name?, description?, html?}`
@@ -118,14 +120,26 @@ to 8 KB; `source: 'custom'` so they are not marked untrusted):
   refreshes all running instances of that app (`syncInstanceRecord`).
 - Background sessions: `session_list {backgroundOnly?}`, `session_send_message {sessionId, text, fromSessionId?}`,
   `session_stop {sessionId}`, `session_set_background {sessionId, background}`. Codes:
-  `SESSION_BUSY`, `SESSION_NOT_FOUND`. `fromSessionId` defaults to the session running the
-  current tool loop (not the user's active session).
-- **Iframe security boundary (P0)**: `window.FDE2E_WEBMCP.call()` is restricted to tools
-  with `iframeCallable` allowed: `html_*`, `app_*`, `trade_*`, `someevents_sub/query_sub/
-  unsub/list`. Calling `miniapp_*`, `session_*`, `someevents_publish` (or any other tool)
-  returns `{ error: 'FORBIDDEN' }` and does not execute; `FDE2E_WEBMCP.listTools()` is
-  filtered to iframe-callable tools only. The AI tool loop (`executeTool`) is not subject
-  to this whitelist.
+  `SESSION_BUSY`, `SESSION_NOT_FOUND`, `NOT_READY`, `SESSION_INJECT_FAILED`,
+  `CROSS_SESSION_FAILED`. `fromSessionId` defaults to the session running the current
+  tool loop (`ctx.sessionId`, explicit execution context, not the user's active session)
+  or `agent`.
+- **Iframe security boundary (P0, security-first)**: an iframe is an untrusted page and
+  may call only its own DOM/semantic tools:
+  - Allowed: `html_*` (DOM tools) and `app_*` (only the semantic tools of the caller
+    instance's own appId/actions).
+  - Forbidden: all `trade_*` (including `trade_publish`, `trade_order_decrypt`,
+    `trade_order_read_delivery`, `trade_create_product`), all `someevents_*` (including
+    `query_sub`/`list`/`unsub`/`sub`), all `miniapp_*`, `session_*`, and any other
+    custom/future tool. They return `{ error: 'FORBIDDEN' }` and never execute.
+  - Cross-instance isolation: iframe `html_*`/`app_*` calls are routed by the caller's
+    bound `instanceId`; calling another instance's `app_*` returns `FORBIDDEN`, and a
+    missing/invalid caller instance returns `HTML_APP_UNAVAILABLE`.
+  - `FDE2E_WEBMCP.listTools()` is filtered for the caller: only `html_*` plus the caller
+    instance's own `app_*` tools are returned (e.g. an app with 7 DOM tools + 8 actions
+    sees 15 tools); no trade/events/manager/session tools are shown.
+  - The AI tool loop (`executeTool` without `iframe: true`) is not subject to this
+    whitelist and continues to see all tools (global registry stays 41 tools).
 
 ### Cross-session inbox (`session:inbox`)
 

@@ -14,7 +14,7 @@ import { create } from 'zustand'
 import type { ClientToolDef } from '../api/types.js'
 import { clampToolResult } from '../miniapp/bridge.js'
 import { bridgeMessage } from '../miniapp/tools.js'
-import { getToolOrigin } from './context.js'
+import type { ToolExecContext, ToolOrigin } from './context.js'
 
 export type WebMcpToolSource = 'html' | 'app' | 'trade' | 'events' | 'custom'
 
@@ -25,15 +25,21 @@ export type WebMcpTool = {
   annotations?: Record<string, unknown> & { readOnlyHint?: boolean; destructiveHint?: boolean }
   /** 来源分组（用于 UI 展示与按需过滤 html/app 工具） */
   source?: WebMcpToolSource
+  /** app_* 语义工具所属小程序 appId（供 iframe 仅暴露/调用调用方自身 app 的工具） */
+  appId?: string
   /**
    * 是否允许小程序 iframe 通过 FDE2E_WEBMCP.call 调用（安全边界：iframe 是不可信页面）。
-   * 缺省规则：html_* / app_* / trade_* / someevents_*（除 someevents_publish）可调；
-   * miniapp_* / session_* / 自定义工具默认不可调（AI 工具循环仍可调）。
+   * 缺省规则（安全优先）：仅 html_*（source='html'）与 app_*（source='app'）可调；
+   * trade_* / someevents_* / miniapp_* / session_* / 自定义工具一律不可调（AI 工具循环仍可调）。
+   * 显式 iframeCallable 布尔值可覆盖（用于受控测试工具）。
    */
   iframeCallable?: boolean
-  /** 结果来自页面/用户可编辑内容时标记 untrusted:true（由 registry 在结果对象上加字段） */
+  /** 结果来自页面/用户可编辑内容时标记 untrusted:true（由 registry 在结果对象上强制加字段） */
   markUntrusted?: boolean
-  execute: (args: Record<string, unknown>) => unknown | Promise<unknown>
+  execute: (
+    args: Record<string, unknown>,
+    ctx: ToolExecContext
+  ) => unknown | Promise<unknown>
 }
 
 export type WebMcpToolSummary = {
@@ -43,6 +49,7 @@ export type WebMcpToolSummary = {
   annotations?: WebMcpTool['annotations']
   source?: WebMcpToolSource
   iframeCallable?: boolean
+  appId?: string
 }
 
 export type WebMcpToolOutcome = {
@@ -100,25 +107,27 @@ const hasNativeModelContext = (): boolean => {
   return !!candidate && typeof candidate.registerTool === 'function'
 }
 
+/** 缺省 iframe 白名单：仅 html_* / app_*；trade_* / someevents_* / custom 一律禁止 */
+const defaultIframeCallable = (tool: Pick<WebMcpTool, 'name' | 'source'>): boolean => {
+  const source = tool.source ?? inferSource(tool.name)
+  return source === 'html' || source === 'app'
+}
+
 /**
- * iframe 可调用白名单（不可信页面只能使用 DOM/语义/交易/只读订阅类工具）：
- * - html_* / app_* / trade_*：可调；
- * - someevents_sub / someevents_query_sub / someevents_unsub / someevents_list：可调；
- * - someevents_publish：禁止（避免页面借用户身份向 session 主题发布事件）；
- * - miniapp_* / session_* / 未知自定义工具：禁止。
+ * iframe 可调用白名单（安全优先，不可信页面只能使用自身实例的 DOM/语义工具）：
+ * - 显式 iframeCallable=true/false 覆盖；
+ * - 缺省仅 html_*（DOM 工具）与 app_*（调用方自身实例的语义动作）可调；
+ * - trade_* / someevents_* / miniapp_* / session_* / 其它自定义工具全部禁止；
+ * - 调用方实例绑定（html/app 只能访问自身实例、只暴露自身 appId 的 app_*）由
+ *   executeTool 的 ToolExecContext.instanceId 与 getToolSummaries({forIframe, appId}) 约束。
  */
-export const isIframeCallable = (tool: Pick<WebMcpTool, 'name' | 'source' | 'iframeCallable'>): boolean => {
+export const isIframeCallable = (
+  tool: Pick<WebMcpTool, 'name' | 'source' | 'iframeCallable'>
+): boolean => {
   if (typeof tool.iframeCallable === 'boolean') {
     return tool.iframeCallable
   }
-  const source = tool.source ?? inferSource(tool.name)
-  if (source === 'html' || source === 'app' || source === 'trade') {
-    return true
-  }
-  if (source === 'events') {
-    return tool.name !== 'someevents_publish'
-  }
-  return false
+  return defaultIframeCallable(tool)
 }
 
 const toSummary = (tool: WebMcpTool): WebMcpToolSummary => ({
@@ -127,6 +136,7 @@ const toSummary = (tool: WebMcpTool): WebMcpToolSummary => ({
   inputSchema: tool.inputSchema,
   ...(tool.annotations ? { annotations: tool.annotations } : {}),
   ...(tool.source ? { source: tool.source } : {}),
+  ...(tool.appId ? { appId: tool.appId } : {}),
   iframeCallable: isIframeCallable(tool),
 })
 
@@ -167,12 +177,29 @@ export const getRegisteredTools = (): WebMcpTool[] => [...tools.values()].map((e
 
 /**
  * 当前工具摘要列表。
- * `forIframe=true` 时只返回 iframe 可调用的工具（FDE2E_WEBMCP.listTools）——不可信页面
- * 不应看到管理/会话类工具。
+ * `forIframe=true` 时只返回 iframe 可调用的工具（FDE2E_WEBMCP.listTools）：
+ * 仅 html_* 与调用方自身 appId 的 app_*（`options.appId`），不暴露管理/会话/交易/事件类工具。
  */
-export const getToolSummaries = (options: { forIframe?: boolean } = {}): WebMcpToolSummary[] => {
+export const getToolSummaries = (
+  options: { forIframe?: boolean; appId?: string | null } = {}
+): WebMcpToolSummary[] => {
   const list = snapshot()
-  return options.forIframe ? list.filter((item) => item.iframeCallable === true) : list
+  if (!options.forIframe) {
+    return list
+  }
+  const appId = typeof options.appId === 'string' && options.appId ? options.appId : null
+  return list.filter((item) => {
+    if (item.iframeCallable !== true) {
+      return false
+    }
+    if (item.source === 'html') {
+      return true
+    }
+    if (item.source === 'app') {
+      return appId !== null && item.appId === appId
+    }
+    return false
+  })
 }
 
 const TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
@@ -193,15 +220,8 @@ const inferSource = (name: string): WebMcpToolSource => {
   return 'custom'
 }
 
-const inferIframeCallable = (name: string, source: WebMcpToolSource): boolean => {
-  if (source === 'html' || source === 'app' || source === 'trade') {
-    return true
-  }
-  if (source === 'events') {
-    return name !== 'someevents_publish'
-  }
-  return false
-}
+const inferIframeCallable = (_name: string, source: WebMcpToolSource): boolean =>
+  source === 'html' || source === 'app'
 
 const normaliseTool = (input: WebMcpTool): WebMcpTool => {
   if (!input || typeof input !== 'object') {
@@ -254,7 +274,8 @@ const registerNative = (tool: WebMcpTool): AbortController | undefined => {
         description: tool.description,
         inputSchema: tool.inputSchema,
         ...(tool.annotations ? { annotations: tool.annotations } : {}),
-        execute: (args: Record<string, unknown>) => tool.execute(args ?? {}),
+        execute: (args: Record<string, unknown>) =>
+          tool.execute(args ?? {}, { origin: 'tool', iframe: false }),
       },
       { signal: controller.signal }
     )
@@ -413,19 +434,31 @@ const errorMessageFor = (code: string, error: unknown): string => {
 
 const markUntrusted = (value: unknown): unknown =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? { untrusted: true, ...(value as Record<string, unknown>) }
+    ? // 强制 untrusted:true，不能被工具结果自带的 untrusted 字段覆盖
+      { ...(value as Record<string, unknown>), untrusted: true }
     : { untrusted: true, result: value }
+
+/** executeTool 显式执行选项（不使用全局可变上下文栈，并发请求互不污染） */
+export type ExecuteToolOptions = {
+  /** 是否来自不可信小程序 iframe：只依据此布尔值判定，不读取任何全局栈 */
+  iframe?: boolean
+  /** iframe 调用方实例 id（html_* / app_* 只允许访问该实例自身） */
+  instanceId?: string
+  /** AI 工具循环所在会话 id（session_send_message 缺省 fromSessionId） */
+  sessionId?: string
+  /** 显式来源（缺省：iframe=true → 'miniapp'，否则 'tool'） */
+  origin?: ToolOrigin
+}
 
 /**
  * 统一执行器：AI 工具循环与小程序 iframe FDE2E_WEBMCP.call 共用。
- * 当来源为 iframe（`options.iframe === true` 或 withToolOrigin('miniapp')->getToolOrigin()==='miniapp'）
- * 时，iframeCallable=false 的工具一律拒绝（FORBIDDEN），避免不可信页面越权调用
- * miniapp_* / session_* / someevents_publish。
+ * 仅当 `options.iframe === true` 视为不可信 iframe 来源：iframe 白名单外的工具一律拒绝
+ * （FORBIDDEN）；上下文以显式 ToolExecContext 第二参传入工具 execute，不依赖全局栈。
  */
 export const executeTool = async (
   name: string,
   args: Record<string, unknown> = {},
-  options: { iframe?: boolean } = {}
+  options: ExecuteToolOptions = {}
 ): Promise<WebMcpToolOutcome> => {
   const entry = typeof name === 'string' ? tools.get(name) : undefined
   if (!entry) {
@@ -437,8 +470,7 @@ export const executeTool = async (
       message,
     }
   }
-  const fromIframe =
-    options.iframe === true || getToolOrigin() === 'miniapp'
+  const fromIframe = options.iframe === true
   if (fromIframe && !isIframeCallable(entry.tool)) {
     const message = '小程序无权调用这个工具'
     return {
@@ -452,8 +484,14 @@ export const executeTool = async (
     args !== null && typeof args === 'object' && !Array.isArray(args)
       ? (args as Record<string, unknown>)
       : {}
+  const ctx: ToolExecContext = {
+    origin: options.origin ?? (fromIframe ? 'miniapp' : 'tool'),
+    iframe: fromIframe,
+    ...(options.instanceId ? { instanceId: options.instanceId } : {}),
+    ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+  }
   try {
-    const raw = await entry.tool.execute(input)
+    const raw = await entry.tool.execute(input, ctx)
     const source = entry.tool.source ?? inferSource(entry.tool.name)
     let value: unknown = raw
     if (typeof raw === 'string') {

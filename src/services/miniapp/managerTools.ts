@@ -198,7 +198,13 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
       if (!record) {
         return { error: 'MINIAPP_NOT_FOUND', message: '小程序不存在或已被删除' }
       }
-      // P2-6④：原子性——先校验 html（不通过直接返回，不写任何字段），再写入 html，最后写元数据
+      // P2-6④/P2-7：原子性——先校验所有输入（不通过直接返回，不写任何字段），再写 html，最后写元数据
+      if (hasName && String(args.name).trim().length > 64) {
+        return { error: 'E_VALIDATION', message: 'name 最多 64 字符' }
+      }
+      if (hasDescription && String(args.description).length > 500) {
+        return { error: 'E_VALIDATION', message: 'description 最多 500 字符' }
+      }
       if (hasHtml) {
         const checked = await validateMiniAppHtml(String(args.html))
         if (!checked.ok) {

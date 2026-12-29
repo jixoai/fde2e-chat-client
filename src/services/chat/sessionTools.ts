@@ -7,7 +7,8 @@
  * - session_set_background：手动 pin / unpin 会话的后台运行属性（pin 后可被 list 看到）。
  */
 import { registerTool, WebMcpToolError, type WebMcpTool } from '../webmcp/registry.js'
-import { getToolSession } from '../webmcp/context.js'
+import type { ToolExecContext } from '../webmcp/context.js'
+import { getHiveToken } from '../hive.js'
 import {
   isBackgroundSession,
   listBackgroundSessions,
@@ -83,13 +84,8 @@ const sendCrossSessionMessage = async (input: {
     const events = await import('../events/someevents.js')
     // P2-2：只要已登录（有 token）就尝试 publish，不依赖 SSE connected（离线时发布可能失败，
     // 随后本地路由兜底；同一 messageId 经去重不会双注入）
-    const hasToken = (() => {
-      try {
-        return typeof localStorage !== 'undefined' && !!localStorage.getItem('chat-demo:hive-token')
-      } catch {
-        return false
-      }
-    })()
+    // P2-5：token 统一取 hive 单源 getHiveToken()
+    const hasToken = !!getHiveToken()
     const snapshot = events.useSomeEvents.getState()
     if (snapshot.connected || hasToken) {
       try {
@@ -160,7 +156,7 @@ export const createSessionTools = (): WebMcpTool[] => [
     name: 'session_send_message',
     source: 'custom',
     description:
-      '向指定会话（通常为后台运行会话）注入一条用户消息并触发 AI 回复：内容为 `[FROM session:<fromSessionId>]\\n<text>`，按 messageId 去重；优先经全局订阅 session:inbox 广播，本地兜底。参数 sessionId、text（≤4000 字符）、可选 fromSessionId（默认当前活跃会话或 agent）。返回 {ok:true,sessionId} 或 {error:"SESSION_BUSY"|"SESSION_NOT_FOUND"|"E_VALIDATION",message}。',
+      '向指定会话（通常为后台运行会话）注入一条用户消息并触发 AI 回复：内容为 `[FROM session:<fromSessionId>]\\n<text>`，按 messageId 去重；优先经全局订阅 session:inbox 广播，本地兜底。参数 sessionId、text（≤4000 字符）、可选 fromSessionId（默认当前工具循环所在会话 ctx.sessionId 或 "agent"）。返回 {ok:true,sessionId} 或 {error:"SESSION_BUSY"|"SESSION_NOT_FOUND"|"NOT_READY"|"SESSION_INJECT_FAILED"|"CROSS_SESSION_FAILED"|"E_VALIDATION",message}。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -172,7 +168,7 @@ export const createSessionTools = (): WebMcpTool[] => [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false },
-    execute: async (args) => {
+    execute: async (args, ctx?: ToolExecContext) => {
       const sessionId = str(args.sessionId)
       if (!sessionId) {
         throw new WebMcpToolError('E_VALIDATION', 'sessionId 不能为空')
@@ -184,9 +180,9 @@ export const createSessionTools = (): WebMcpTool[] => [
       if (text.length > MAX_CROSS_SESSION_TEXT) {
         return { error: 'E_VALIDATION', message: `text 超过 ${MAX_CROSS_SESSION_TEXT} 字符上限` }
       }
-      // P1-7：缺省 fromSessionId = 当前正在执行工具循环的会话（不是用户活跃会话）
+      // P1-7/P1-2：缺省 fromSessionId = 当前工具循环所在会话（显式 ctx.sessionId，不用全局栈）
       const explicitFrom = str(args.fromSessionId)
-      const fromSessionId = explicitFrom || getToolSession() || 'agent'
+      const fromSessionId = explicitFrom || ctx?.sessionId || 'agent'
       if (explicitFrom && explicitFrom === sessionId) {
         return { error: 'E_VALIDATION', message: '不能向来源会话本身发送跨会话消息', sessionId }
       }

@@ -836,9 +836,12 @@ background.closeBackgroundSession(S1)
   // 构造：活跃会话 S2（B），后台会话 S1（A）。在 S1 的工具循环中执行 session_send_message({sessionId:S2})。
   chatStore.selectSession(S2)
   assert.equal(chat.getState().activeId, S2)
-  const { withToolSession, getToolSession } = context
   const s2CountBefore = chat.getState().sessionCache[S2]?.messages.filter((m) => m.role === 'user').length ?? 0
-  const res = await withToolSession(S1, () => registry.executeTool('session_send_message', { sessionId: S2, text: '来自后台 A 的消息' }))
+  const res = await registry.executeTool(
+    'session_send_message',
+    { sessionId: S2, text: '来自后台 A 的消息' },
+    { sessionId: S1 }
+  )
   assert.equal(res.ok, true, JSON.stringify(res))
   const parsed = JSON.parse(res.text)
   assert.equal(parsed.ok, true, JSON.stringify(parsed))
@@ -848,7 +851,34 @@ background.closeBackgroundSession(S1)
   assert.ok(injected, 'fromSessionId defaults to tool-loop session S1 (not active S2)')
   assert.equal(injected.name, `session:${S1}`)
   assert.ok(s2Msgs.some((m) => m.role === 'user' && m.name === `session:${S1}`))
-  assert.equal(getToolSession(), null, 'tool session context cleared after execution')
+  // A2-P1-2：并发工具循环互不污染：显式 ctx.sessionId 同时 S1/S2 各自独立
+  {
+    // S1 工具循环向 S2 发消息（from S1），S2 工具循环向 S1 发消息（from S2）并发交错
+    const p1 = registry.executeTool(
+      'session_send_message',
+      { sessionId: S2, text: '并发一' },
+      { sessionId: S1 }
+    )
+    const p2 = registry.executeTool(
+      'session_send_message',
+      { sessionId: S1, text: '并发二' },
+      { sessionId: S2 }
+    )
+    const [r1, r2] = await Promise.all([p1, p2])
+    assert.equal(r1.ok, true, JSON.stringify(r1))
+    assert.equal(r2.ok, true, JSON.stringify(r2))
+    await new Promise((r2t) => setTimeout(r2t, 150))
+    const s2Msgs = chat.getState().sessionCache[S2]?.messages ?? []
+    const s1Msgs = chat.getState().sessionCache[S1]?.messages ?? []
+    assert.ok(
+      s2Msgs.some((m) => m.role === 'user' && m.content === `[FROM session:${S1}]\n并发一`),
+      'concurrent loop S1 keeps source S1'
+    )
+    assert.ok(
+      s1Msgs.some((m) => m.role === 'user' && m.content === `[FROM session:${S2}]\n并发二`),
+      'concurrent loop S2 keeps source S2'
+    )
+  }
   // 显式 fromSessionId === sessionId 被拒
   const selfSend = JSON.parse((await registry.executeTool('session_send_message', { sessionId: S2, text: 'x', fromSessionId: S2 })).text)
   assert.equal(selfSend.error, 'E_VALIDATION')
@@ -1048,6 +1078,105 @@ background.closeBackgroundSession(S1)
   assert.equal(unsubByFromApi.ok, false)
   assert.equal(unsubByFromApi.code, 'FORBIDDEN')
   console.log('OK 17: unSub 按 from=session:inbox 同样拒绝')
+}
+
+// ---------------------------------------------------------------------------
+// 18. A2 P2：markUntrusted 强制；miniapp_update 原子性；focus 无活跃会话镜像保持空；
+//     noteSessionMiniApp 上限拒绝不触发；pushChat 显式目标会话未加载时自动加载
+// ---------------------------------------------------------------------------
+{
+  // P2-4：registry markUntrusted 强制 untrusted:true（即使工具结果自带 untrusted:false）
+  registry.registerTool({
+    name: 'probe_p2_untrusted',
+    description: 'p2 untrusted override',
+    inputSchema: { type: 'object', properties: {} },
+    markUntrusted: true,
+    execute: () => ({ untrusted: false, value: 'x' }),
+  })
+  const untrustedOut = JSON.parse((await registry.executeTool('probe_p2_untrusted', {})).text)
+  assert.equal(untrustedOut.untrusted, true, 'P2-4 markUntrusted spread order')
+  assert.equal(untrustedOut.value, 'x')
+  registry.unregisterTool('probe_p2_untrusted')
+  const hostWrapped = JSON.parse(host.wrapToolResultForModel({ untrusted: false, a: 1 }).text)
+  assert.equal(hostWrapped.untrusted, true, 'P2-4 host wrap forced untrusted')
+
+  // P2-7：miniapp_update 原子性——html 非法 + 元数据同时提交时不改任何字段
+  const atomicCreated = JSON.parse((await registry.executeTool('miniapp_create', { html: HTML_A.replace('Agent Probe', 'Atomic'), name: 'atomic-app', description: 'before' })).text)
+  assert.equal(atomicCreated.ok, true, JSON.stringify(atomicCreated))
+  const atomicBad = JSON.parse((await registry.executeTool('miniapp_update', { id: atomicCreated.id, name: 'should-not-write', description: 'nope', html: '<iframe src="https://x.test"></iframe>' })).text)
+  assert.ok(atomicBad.error, 'invalid html rejected')
+  const atomicGet = JSON.parse((await registry.executeTool('miniapp_get', { id: atomicCreated.id, includeHtml: true })).text)
+  assert.equal(atomicGet.name, 'atomic-app', 'name unchanged after failed atomic update')
+  assert.equal(atomicGet.description, 'before', 'description unchanged after failed atomic update')
+  assert.ok(!atomicGet.html.includes('<iframe'), 'html unchanged after failed atomic update')
+
+  // 新建一个会话用于 P2-9/P2-1/P2-2（replaceHistory 已清空旧会话）
+  chatStore.newChat()
+  const freshRes = await chatStore.runHostChat('P2 会话')
+  assert.equal(freshRes.ok, true)
+  const P2S = freshRes.sessionId
+  chatStore.selectSession(P2S)
+  await new Promise((r) => setTimeout(r, 10))
+
+  // P2-9：无活跃会话时 focusMiniAppInstance 不 syncLegacyFromInstance（旧镜像保持空）
+  const focusRun = await host.runMiniAppInSession('focus-null', P2S, { record: { id: 'focus-null', name: 'fn', html: '', injectedHtml: '', originalHash: 'hfn', injectedHash: 'hfn', runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 } })
+  assert.equal(focusRun.ok, true, JSON.stringify(focusRun))
+  chatStore.newChat()
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(host.getActiveMiniAppSessionId(), null, 'host active session null after newChat')
+  const focusOk = host.focusMiniAppInstance(focusRun.instanceId)
+  assert.equal(focusOk, true, 'focus records instance even without active session')
+  assert.equal(host.useMiniApp.getState().activeId, null, 'legacy mirror stays empty without active session')
+  assert.equal(host.getOpenMiniApp(), null, 'no open app without active session')
+
+  // P2-1：noteSessionMiniApp 上限拒绝不加入后台
+  chatStore.selectSession(P2S)
+  await new Promise((r) => setTimeout(r, 10))
+  host.stopAllMiniAppsInSession(P2S)
+  for (let i = 0; i < 4; i += 1) {
+    const rec = await host.runMiniAppInSession(`limit-p2-${i}`, P2S, { record: { id: `limit-p2-${i}`, name: `l${i}`, html: '', injectedHtml: '', originalHash: `h${i}`, injectedHash: `h${i}`, runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 } })
+    assert.equal(rec.ok, true, JSON.stringify(rec))
+  }
+  background.resetBackgroundSessions()
+  background.closeBackgroundSession(P2S)
+  assert.equal(background.isBackgroundSession(P2S), false)
+  const rejected = await host.runMiniAppInSession('limit-p2-over', P2S, { record: { id: 'limit-p2-over', name: 'over', html: '', injectedHtml: '', originalHash: 'hover', injectedHash: 'hover', runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 } })
+  assert.equal(rejected.ok, false)
+  assert.equal(rejected.code, 'MINIAPP_LIMIT_REACHED')
+  assert.equal(background.isBackgroundSession(P2S), false, 'P2-1 limit rejection does not noteSessionMiniApp')
+  host.stopAllMiniAppsInSession(P2S)
+
+  // P2-2：活跃会话存在时 runMiniAppInSession 走 active fallback 成功
+  const activeRun = await host.runMiniAppInSession('active-p2', P2S, { record: { id: 'active-p2', name: 'active', html: '', injectedHtml: '', originalHash: 'ha', injectedHash: 'ha', runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 } })
+  assert.equal(activeRun.ok, true, JSON.stringify(activeRun))
+  host.stopAllMiniAppsInSession(P2S)
+
+  console.log('OK 18: P2 markUntrusted/原子更新/focus 无活跃镜像/上限拒绝不记后台')
+}
+
+// ---------------------------------------------------------------------------
+// 19. P2-3：pushChatFromMiniApp 显式目标会话 summary 存在但 sessionCache 未加载时自动加载
+// ---------------------------------------------------------------------------
+{
+  chatStore.newChat()
+  const pcRes = await chatStore.runHostChat('pushchat load target')
+  assert.equal(pcRes.ok, true)
+  const pcSession = pcRes.sessionId
+  chatStore.useChatStore.setState((state) => {
+    const nextCache = { ...state.sessionCache }
+    delete nextCache[pcSession]
+    return { sessionCache: nextCache }
+  })
+  assert.ok(chat.getState().sessions.some((x) => x.id === pcSession), 'summary exists')
+  assert.equal(chat.getState().sessionCache[pcSession], undefined, 'cache unloaded')
+  const pushed = await chatStore.pushChatFromMiniApp('pushchat 自动加载', undefined, pcSession)
+  assert.equal(pushed, true, 'P2-3 pushChat loads explicit target session from db')
+  await new Promise((r) => setTimeout(r, 150))
+  assert.ok(
+    chat.getState().sessionCache[pcSession]?.messages.some((m) => m.role === 'user' && m.content === 'pushchat 自动加载'),
+    'pushChat message appended after load'
+  )
+  console.log('OK 19: pushChat 显式目标会话未加载时自动加载')
 }
 
 globalThis.fetch = baseFetch

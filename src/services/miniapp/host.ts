@@ -11,7 +11,6 @@
  * - 事件投递：`deliverMiniAppEvent` 按 `miniapp:<appId>` 投递到所有运行该 appId 的实例。
  */
 import { create } from 'zustand'
-import { withToolOrigin } from '../webmcp/context.js'
 import { getGatewayConfig } from '../config.js'
 import { noteSessionMiniApp } from '../chat/backgroundSessions.js'
 import {
@@ -373,7 +372,8 @@ export const focusMiniAppInstance = (instanceId: string | null | undefined): boo
     return false
   }
   lastFocusedInstanceId = instanceId
-  if (!activeSessionId || instance.sessionId === activeSessionId) {
+  // P2-9：无活跃会话时保持旧单实例镜像为空（不 syncLegacyFromInstance）；仅记录聚焦
+  if (activeSessionId && instance.sessionId === activeSessionId) {
     syncLegacyFromInstance(instance)
   }
   return true
@@ -428,7 +428,9 @@ const resolveRunSessionId = async (
     try {
       const chatStore = await import('../chat/store.js')
       const state = chatStore.useChatStore.getState()
-      if (state.sessions.some((session) => session.id === activeSessionId)) {
+      const deleting =
+        typeof chatStore.isSessionDeleting === 'function' && chatStore.isSessionDeleting(activeSessionId)
+      if (!deleting && state.sessions.some((session) => session.id === activeSessionId)) {
         return { ok: true, sessionId: activeSessionId }
       }
     } catch {
@@ -474,11 +476,11 @@ export const runMiniAppInSession = async (
     return resolvedSession
   }
   const targetSessionId: string = resolvedSession.sessionId
-  // 同会话幂等重开也要恢复后台运行（清除手动关闭 dismissed）
-  noteSessionMiniApp(targetSessionId)
   const list = getSessionInstances(targetSessionId)
   const existing = list.find((item) => item.appId === appId)
   if (existing) {
+    // 同会话幂等重开也要恢复后台运行（清除手动关闭 dismissed）；仅命中已存在实例时触发
+    noteSessionMiniApp(targetSessionId)
     if (activeSessionId === targetSessionId) {
       lastFocusedInstanceId = existing.instanceId
       syncLegacyFromInstance(existing)
@@ -486,12 +488,14 @@ export const runMiniAppInSession = async (
     return { ok: true, instanceId: existing.instanceId, sessionId: targetSessionId }
   }
   if (list.length >= MAX_MINIAPP_PER_SESSION) {
+    // P2-1：上限拒绝不应把会话加入后台运行（noteSessionMiniApp 仅在真正运行/已有实例时触发）
     return {
       ok: false,
       code: 'MINIAPP_LIMIT_REACHED',
       message: `每个会话最多同时运行 ${MAX_MINIAPP_PER_SESSION} 个小程序`,
     }
   }
+  noteSessionMiniApp(targetSessionId)
   const instanceId = instanceIdFor(targetSessionId, appId)
   const instance: MiniAppInstance = {
     instanceId,
@@ -1253,7 +1257,11 @@ const handleWebMcpMessage = async (
       payload: { name, args },
     })
     try {
-      const outcome = await withToolOrigin('miniapp', () => registry.executeTool(name, args, { iframe: true }))
+      const outcome = await registry.executeTool(name, args, {
+        iframe: true,
+        instanceId,
+        origin: 'miniapp',
+      })
       if (outcome.ok) {
         let result: unknown = outcome.value
         if (result === undefined) {
@@ -1310,7 +1318,9 @@ const handleWebMcpMessage = async (
     try {
       const registry = await import('../webmcp/registry.js')
       // P0-1：iframe 只看到可调用工具（不暴露 miniapp_* / session_* / someevents_publish）
-      const tools = registry.getToolSummaries({ forIframe: true })
+      // 仅暴露 html_* 与调用方自身 appId 的 app_*
+      const callerAppId = getInstance(instanceId)?.appId ?? null
+      const tools = registry.getToolSummaries({ forIframe: true, appId: callerAppId })
       sendWebMcpResult(instanceId, { requestId: message.requestId, ok: true, result: tools })
     } catch (error) {
       sendWebMcpResult(instanceId, {
@@ -1329,13 +1339,17 @@ const handleWebMcpMessage = async (
 // ---------------------------------------------------------------------------
 
 /** push-chat listener：text/system，可选第三个参数为实例所属会话 id（P1-6 归属实例会话） */
-export type PushChatListener = (text: string, system?: string, sessionId?: string) => boolean
+export type PushChatListener = (
+  text: string,
+  system?: string,
+  sessionId?: string
+) => boolean | Promise<boolean>
 let pushChatListener: PushChatListener | null = null
 export const setPushChatListener = (listener: PushChatListener | null) => {
   pushChatListener = listener
 }
 
-const handlePushChat = (instanceId: string, value: unknown) => {
+const handlePushChat = async (instanceId: string, value: unknown) => {
   const message = parsePushChat(value)
   if (!message) {
     debugLog({
@@ -1367,8 +1381,13 @@ const handlePushChat = (instanceId: string, value: unknown) => {
     payload: message,
   })
   const ownerSessionId = getInstance(instanceId)?.sessionId
-  const accepted =
-    pushChatListener(message.text, message.system, ownerSessionId) !== false
+  let result: boolean | Promise<boolean>
+  try {
+    result = pushChatListener(message.text, message.system, ownerSessionId)
+  } catch {
+    result = false
+  }
+  const accepted = await Promise.resolve(result) !== false
   if (!accepted) {
     debugLog({
       category: 'push-chat',
@@ -1652,7 +1671,7 @@ const onWindowMessage = (event: MessageEvent) => {
   }
 
   if (messageType === MINIAPP_PUSH_CHAT_MESSAGE) {
-    handlePushChat(resolvedInstanceId, data)
+    void handlePushChat(resolvedInstanceId, data)
     return
   }
 
@@ -1685,7 +1704,7 @@ if (typeof window !== 'undefined') {
 export const wrapToolResultForModel = (value: unknown): { text: string; truncated: boolean } => {
   const marked =
     value !== null && typeof value === 'object' && !Array.isArray(value)
-      ? { untrusted: true, ...(value as Record<string, unknown>) }
+      ? { ...(value as Record<string, unknown>), untrusted: true }
       : { untrusted: true, result: value }
   return clampToolResult(marked)
 }

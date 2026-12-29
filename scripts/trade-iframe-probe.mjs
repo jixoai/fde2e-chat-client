@@ -101,8 +101,7 @@ registry.registerTool({
   name: 'probe_echo',
   description: 'echo test tool',
   inputSchema: { type: 'object', properties: { value: {} } },
-  // custom 工具默认 iframeCallable=false；探针显式允许以验证 iframe 通道
-  iframeCallable: true,
+  // custom 工具默认 iframeCallable=false；刻意不设 iframeCallable，验证 iframe 不可调用 custom
   execute: (args) => {
     echoArgs = args
     return { echoed: args.value, from: 'host-registry' }
@@ -254,25 +253,35 @@ const probeInstanceId = runResult.instanceId
 host.attachMiniAppFrame(probeInstanceId, { contentWindow: frameBridgeWindow })
 host.markMiniAppLoaded(probeInstanceId)
 
-// 1. listTools 经宿主注册表
+// 1. listTools 经宿主注册表（新安全边界：仅 html_* + 调用方自身 app_*）
 const toolsList = await Promise.race([
   iframeWindow.FDE2E_WEBMCP.listTools(),
   new Promise((_, rej) => setTimeout(() => rej(new Error('listTools timeout')), 2000)),
 ])
 assert.ok(Array.isArray(toolsList))
-assert.ok(toolsList.some((t) => t.name === 'probe_echo'))
-assert.ok(toolsList.some((t) => t.name === 'trade_initiate_transfer'))
-assert.ok(toolsList.some((t) => t.name === 'someevents_sub'))
+assert.equal(toolsList.length, 7, `html-probe with no actions sees 7 html_* tools, got ${toolsList.length}: ${toolsList.map((t) => t.name)}`)
+assert.ok(toolsList.every((t) => t.name.startsWith('html_')), 'only html_* visible to caller without app tools')
+for (const hidden of ['probe_echo', 'trade_initiate_transfer', 'someevents_sub', 'someevents_query_sub', 'someevents_list', 'miniapp_list', 'session_list']) {
+  assert.ok(!toolsList.some((t) => t.name === hidden), `${hidden} must not be visible to iframe`)
+}
 
-// 2. call 到达宿主注册表（自定义工具）
-const echoResult = await iframeWindow.FDE2E_WEBMCP.call('probe_echo', { value: 42 })
-assert.deepEqual(echoResult, { echoed: 42, from: 'host-registry' })
-assert.deepEqual(JSON.parse(JSON.stringify(echoArgs)), { value: 42 })
+// 2. custom 工具默认不可被 iframe 调用（即使显式 iframeCallable:true 的探针也仅按白名单）
+const echoResult = await iframeWindow.FDE2E_WEBMCP.call('probe_echo', { value: 42 }).then(
+  (v) => ({ ok: true, v }),
+  (e) => ({ ok: false, message: String(e.message) })
+)
+assert.equal(echoResult.ok, false, 'custom probe_echo no longer callable by iframe')
+assert.match(echoResult.message, /FORBIDDEN/)
+assert.equal(echoArgs, null, 'forbidden tool never executed')
 
-// 3. call 真实 trade 工具（trade_request_set_password 仅打开对话框）
-const pwResult = await iframeWindow.FDE2E_WEBMCP.call('trade_request_set_password', {})
-assert.equal(pwResult.dialogOpened, true)
-assert.equal(tradeStore.useTradeStore.getState().passwordDialog?.mode, 'set')
+// 3. 真实 trade 工具被拒（含 trade_request_set_password/trade_publish）
+const pwResult = await iframeWindow.FDE2E_WEBMCP.call('trade_request_set_password', {}).then(
+  (v) => ({ ok: true, v }),
+  (e) => ({ ok: false, message: String(e.message) })
+)
+assert.equal(pwResult.ok, false)
+assert.match(pwResult.message, /FORBIDDEN/)
+assert.equal(tradeStore.useTradeStore.getState().passwordDialog, null, 'forbidden trade tool did not open dialog')
 
 // 4. 未知工具稳定错误码
 await assert.rejects(
@@ -280,11 +289,13 @@ await assert.rejects(
   /UNKNOWN_TOOL/
 )
 
-// 5. 超限参数被拒（runtime 侧或宿主侧）
-await assert.rejects(
-  () => iframeWindow.FDE2E_WEBMCP.call('probe_echo', { value: 'x'.repeat(40000) }),
-  /HTML_APP_TOO_LARGE/
+// 5. 超限参数被拒（runtime 侧或宿主侧，早于白名单预检）
+const bigRes = await iframeWindow.FDE2E_WEBMCP.call('html_snapshot', { value: 'x'.repeat(40000) }).then(
+  (v) => ({ ok: true, v }),
+  (e) => ({ ok: false, message: String(e.message) })
 )
+assert.equal(bigRes.ok, false)
+assert.match(bigRes.message, /HTML_APP_TOO_LARGE/)
 
 // 6. 事件投递：fde2e:miniapp:event 到达页面
 let onEventDetail = null
@@ -311,7 +322,7 @@ assert.deepEqual(JSON.parse(JSON.stringify(onEventDetail)), {
 
 // 7. 停止实例后（残留 iframe 仍在）宿主拒绝调用：返回 HTML_APP_UNAVAILABLE
 host.stopMiniAppInstance(probeInstanceId)
-const closedResult = await iframeWindow.FDE2E_WEBMCP.call('probe_echo', { value: 1 }).then(
+const closedResult = await iframeWindow.FDE2E_WEBMCP.call('html_snapshot', {}).then(
   () => ({ ok: true }),
   (error) => ({ ok: false, message: String(error.message) })
 )
@@ -345,10 +356,9 @@ const stoppedAll = host.stopAllMiniAppsInSession('session-limit')
 assert.equal(stoppedAll, 4)
 assert.equal(host.getRunningInstances('session-limit').length, 0)
 
-// 9. P0-1：iframe 不可调 miniapp_* / session_* / someevents_publish（FORBIDDEN），也不在 listTools 可见；
-//    AI 路径 executeTool 仍可调 miniapp_list
+// 9. A2 P0/P1：iframe 白名单仅 html_*/调用方自身 app_*；全部 trade_*/someevents_*/miniapp_*/session_*/custom 拒绝；
+//    跨实例 app_* 拒绝、自身 html_*/app_* 按 instanceId 路由成功；并发 iframe 挂起不污染 AI executeTool
 {
-  // 重新跑一个实例用于 iframe 权限测试
   host.setActiveMiniAppSession('session-probe')
   const r2 = await host.runMiniAppInSession('html-probe', 'session-probe', { record: probeRecord })
   assert.equal(r2.ok, true, JSON.stringify(r2))
@@ -356,15 +366,13 @@ assert.equal(host.getRunningInstances('session-limit').length, 0)
   host.markMiniAppLoaded(r2.instanceId)
 
   const iframeTools = await iframeWindow.FDE2E_WEBMCP.listTools()
-  assert.ok(iframeTools.some((t) => t.name === 'trade_initiate_transfer'), 'trade_* visible to iframe')
-  assert.ok(iframeTools.some((t) => t.name === 'someevents_sub'), 'someevents_sub visible to iframe')
-  assert.ok(iframeTools.every((t) => t.iframeCallable === true), 'only iframeCallable tools returned')
-  for (const hidden of ['miniapp_list', 'miniapp_delete', 'miniapp_get', 'miniapp_create', 'miniapp_update', 'miniapp_run', 'miniapp_stop', 'miniapp_list_running', 'session_list', 'session_send_message', 'session_stop', 'session_set_background', 'someevents_publish']) {
+  assert.equal(iframeTools.filter((t) => t.source === 'html').length, 7, '7 html_* tools')
+  assert.ok(iframeTools.every((t) => t.source === 'html' || t.source === 'app'), 'only html/app tools visible')
+  for (const hidden of ['probe_echo', 'trade_publish', 'trade_order_decrypt', 'trade_create_product', 'trade_list_orders', 'trade_query_subscriptions', 'someevents_sub', 'someevents_query_sub', 'someevents_list', 'someevents_unsub', 'miniapp_list', 'miniapp_delete', 'miniapp_get', 'miniapp_create', 'miniapp_update', 'miniapp_run', 'miniapp_stop', 'miniapp_list_running', 'session_list', 'session_send_message', 'session_stop', 'session_set_background']) {
     assert.ok(!iframeTools.some((t) => t.name === hidden), `${hidden} must not be visible to iframe`)
   }
-  // 通过 fde2e:miniapp:webmcp 直接调用被拒
   const callRaw = (name, args = {}) => new Promise((resolve) => {
-    const requestId = `forbid-${name}-${Date.now().toString(36)}`
+    const requestId = `forbid-${name}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
     const listen = (event) => {
       if (event.data && event.data.type === 'fde2e:miniapp:webmcp-result' && event.data.requestId === requestId) {
         iframeWindow.removeEventListener('message', listen)
@@ -375,23 +383,133 @@ assert.equal(host.getRunningInstances('session-limit').length, 0)
     iframeWindow.parent.postMessage({ type: 'fde2e:miniapp:webmcp', requestId, op: 'call', name, args }, '*')
     setTimeout(() => resolve({ timeout: true, requestId }), 2000)
   })
-  for (const name of ['miniapp_list', 'miniapp_delete', 'miniapp_get', 'session_list', 'session_send_message', 'session_set_background', 'someevents_publish']) {
+  const forbiddenNames = [
+    'trade_publish', 'trade_order_decrypt', 'trade_order_read_delivery', 'trade_create_product',
+    'trade_list_orders', 'trade_get_order', 'trade_query_subscriptions', 'trade_subscribe', 'trade_unsubscribe',
+    'trade_initiate_transfer', 'trade_request_set_password', 'trade_get_me',
+    'someevents_query_sub', 'someevents_list', 'someevents_unsub', 'someevents_sub', 'someevents_publish',
+    'miniapp_list', 'miniapp_get', 'miniapp_create', 'miniapp_update', 'miniapp_delete', 'miniapp_run', 'miniapp_stop', 'miniapp_list_running',
+    'session_list', 'session_send_message', 'session_stop', 'session_set_background',
+  ]
+  for (const name of forbiddenNames) {
     const res = await callRaw(name, { id: 'x' })
     assert.equal(res.timeout, undefined, `no timeout for ${name}`)
     assert.equal(res.ok, false, `${name} rejected for iframe: ${JSON.stringify(res)}`)
     assert.equal(res.error, 'FORBIDDEN', `${name} -> FORBIDDEN, got ${res.error}`)
   }
-  // 数据未变：AI 路径 executeTool 可调 miniapp_list（不受 iframe 权限限制；无 IndexedDB 时可能业务失败但绝不是 FORBIDDEN）
+  // AI 路径不受 iframe 白名单限制（session_list 正常 ok:true；miniapp_list 非 FORBIDDEN）
+  const sessionOutcome = await registry.executeTool('session_list', {})
+  assert.equal(sessionOutcome.ok, true, JSON.stringify(sessionOutcome))
   const aiOutcome = await registry.executeTool('miniapp_list', {})
   assert.notEqual(aiOutcome.error, 'FORBIDDEN', 'AI path is not subject to iframe whitelist')
-  // session_list 同样 AI 可调
-  const sessionOutcome = await registry.executeTool('session_list', {})
-  assert.notEqual(sessionOutcome.error, 'FORBIDDEN', 'AI path can call session_list')
-  // iframe 可调 someevents_sub 仍成功（白名单内）
-  const subRes = await callRaw('someevents_sub', { topic: 'x:y', from: 'session:probe' })
-  // 由于无后端会失败为 E_EVENTS_REQUEST，但绝不能是 FORBIDDEN
-  assert.notEqual(subRes.error, 'FORBIDDEN', 'someevents_sub still callable from iframe')
   host.stopMiniAppInstance(r2.instanceId)
+
+  // 双实例：A/B 同会话各带语义动作 act；A 只能看/调自己的 app_*，且 html_*/app_* 按 instanceId 路由到 A（非聚焦 B）
+  const mk = (id, actions = []) => ({ id, name: id, html: '', injectedHtml: '', originalHash: id, injectedHash: id, runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0, actions })
+  const xiangqiActions = ['new_game', 'move', 'set_engine', 'load_fen', 'undo', 'resign', 'draw', 'flip'].map((name) => ({ name, description: name }))
+  const rA = await host.runMiniAppInSession('caller-a', 'session-probe', { record: mk('caller-a', xiangqiActions) })
+  const rB = await host.runMiniAppInSession('caller-b', 'session-probe', { record: mk('caller-b', xiangqiActions) })
+  assert.equal(rA.ok, true)
+  assert.equal(rB.ok, true)
+  const frameA = { posted: [], postMessage(msg) { frameA.posted.push(msg) } }
+  const frameB = { posted: [], postMessage(msg) { frameB.posted.push(msg) } }
+  host.attachMiniAppFrame(rA.instanceId, { contentWindow: frameA })
+  host.attachMiniAppFrame(rB.instanceId, { contentWindow: frameB })
+  host.markMiniAppLoaded(rA.instanceId)
+  host.markMiniAppLoaded(rB.instanceId)
+  host.useMiniApp.setState((state) => ({
+    instances: {
+      ...state.instances,
+      'session-probe': state.instances['session-probe'].map((item) =>
+        item.instanceId === rA.instanceId || item.instanceId === rB.instanceId
+          ? { ...item, status: 'ready', actions: xiangqiActions }
+          : item
+      ),
+    },
+  }))
+  await new Promise((r) => setTimeout(r, 30))
+  const appToolA = mod.miniappTools ? mod.miniappTools.htmlActionToolName('caller-a', 'act') : null
+  // miniappTools not exported in entry; derive via registry tools with appId
+  const allTools = registry.getRegisteredTools()
+  const toolA = allTools.find((t) => t.appId === 'caller-a' && t.name.startsWith('app_'))
+  const toolB = allTools.find((t) => t.appId === 'caller-b' && t.name.startsWith('app_'))
+  assert.ok(toolA && toolB, `app tools registered for both callers: ${allTools.filter((t) => t.source === 'app').map((t) => `${t.name}:${t.appId}`)}`)
+  void appToolA
+  // 聚焦 B，但 A 的 iframe 调用只发往 A
+  host.focusMiniAppInstance(rB.instanceId)
+  const rawCallFromFrame = (frame, name, args = {}, op = 'call') => new Promise((resolve) => {
+    const requestId = `f-${op}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+    const prev = frame.postMessage
+    const restore = () => { frame.postMessage = prev }
+    frame.postMessage = (msg) => {
+      prev.call(frame, msg)
+      if (msg && msg.type === 'fde2e:miniapp:webmcp-result' && msg.requestId === requestId) {
+        restore()
+        resolve(msg)
+      }
+    }
+    hostWindow.dispatchEvent({
+      type: 'message', source: frame,
+      data: op === 'listTools' ? { type: 'fde2e:miniapp:webmcp', requestId, op: 'listTools' } : { type: 'fde2e:miniapp:webmcp', requestId, op: 'call', name, args },
+    })
+    setTimeout(() => { restore(); resolve({ timeout: true, requestId }) }, 2000)
+  })
+  // A 的 listTools：7 html + A 自己的 8 个 app_*（xiangqi 8 actions；不含 B 的 app_* / trade / events）= 15
+  const listA = await rawCallFromFrame(frameA, '', {}, 'listTools')
+  assert.equal(listA.ok, true, JSON.stringify(listA))
+  assert.equal(listA.result.length, 15, `A sees 7 html + 8 own app tools, got ${listA.result.map((t) => t.name)}`)
+  const htmlCountA = listA.result.filter((t) => t.name.startsWith('html_')).length
+  const appCountA = listA.result.filter((t) => t.name.startsWith('app_')).length
+  assert.equal(htmlCountA, 7, 'html_* count 7')
+  assert.equal(appCountA, 8, 'own app_* count 8')
+  assert.ok(listA.result.some((t) => t.name === toolA.name), 'A own app tool visible')
+  assert.ok(!listA.result.some((t) => t.name === toolB.name), 'B app tool not visible to A')
+  assert.ok(!listA.result.some((t) => t.name.startsWith('trade_') || t.name.startsWith('someevents_')))
+  console.log(`IFRAME LISTTOOLS: total=${listA.result.length} html=${htmlCountA} app=${appCountA} sample=${listA.result.slice(0, 3).map((t) => t.name).join(',')}...`)
+  // A 调 B 的 app 工具 => FORBIDDEN（即使知道名字）
+  const crossRes = await rawCallFromFrame(frameA, toolB.name, {})
+  assert.equal(crossRes.ok, false, JSON.stringify(crossRes))
+  assert.equal(crossRes.error, 'FORBIDDEN', `cross-instance app_* -> FORBIDDEN, got ${crossRes.error}`)
+  // A 调自身 html_snapshot：按 instanceId 路由到 A（即使聚焦 B），A 收到 tool 请求
+  frameA.posted.length = 0
+  frameB.posted.length = 0
+  const ownHtmlP = rawCallFromFrame(frameA, 'html_snapshot', {})
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(frameA.posted.filter((m) => m.type === 'fde2e:miniapp:tool' && m.name === 'html_snapshot').length, 1, 'A html_snapshot routed to A')
+  assert.equal(frameB.posted.length, 0, 'B never receives A html_snapshot')
+  const htmlToolReq = frameA.posted.find((m) => m.type === 'fde2e:miniapp:tool' && m.name === 'html_snapshot')
+  hostWindow.dispatchEvent({ type: 'message', source: frameA, data: { type: 'fde2e:miniapp:result', requestId: htmlToolReq.requestId, ok: true, result: { title: 'A-page', untrusted: false } } })
+  const ownHtmlRes = await ownHtmlP
+  assert.equal(ownHtmlRes.ok, true, JSON.stringify(ownHtmlRes))
+  assert.equal(ownHtmlRes.result.untrusted, true, 'html result forced untrusted:true even if page returns untrusted:false')
+  assert.equal(ownHtmlRes.result.title, 'A-page')
+  // A 调自身 app_*：按 instanceId 路由到 A 的 iframe（app:act）
+  frameA.posted.length = 0
+  frameB.posted.length = 0
+  const ownAppP = rawCallFromFrame(frameA, toolA.name, { value: 1 })
+  await new Promise((r) => setTimeout(r, 20))
+  const appReqA = frameA.posted.find((m) => m.type === 'fde2e:miniapp:tool')
+  assert.ok(appReqA && appReqA.name === 'app:new_game', `A app tool routed to A: ${frameA.posted.map((m) => m && m.name).join(',')}`)
+  assert.equal(frameB.posted.length, 0, 'B never receives A app tool')
+  hostWindow.dispatchEvent({ type: 'message', source: frameA, data: { type: 'fde2e:miniapp:result', requestId: appReqA.requestId, ok: true, result: { applied: true, untrusted: false } } })
+  const ownAppRes = await ownAppP
+  assert.equal(ownAppRes.ok, true, JSON.stringify(ownAppRes))
+  assert.equal(ownAppRes.result.untrusted, true, 'app result forced untrusted:true')
+  // 并发：A 的 html_snapshot 挂起（未回结果）期间，AI executeTool session_list 不受影响（无全局 origin 栈污染）
+  frameA.posted.length = 0
+  frameB.posted.length = 0
+  const hangingP = rawCallFromFrame(frameA, 'html_snapshot', {})
+  await new Promise((r) => setTimeout(r, 20))
+  const concurrentAi = await registry.executeTool('session_list', {})
+  assert.equal(concurrentAi.ok, true, `AI executeTool while iframe request hanging: ${JSON.stringify(concurrentAi)}`)
+  assert.notEqual(concurrentAi.error, 'FORBIDDEN')
+  // 清理挂起请求（返回结果避免 6s 超时拖慢）
+  const hangReq = frameA.posted.find((m) => m.type === 'fde2e:miniapp:tool' && m.name === 'html_snapshot')
+  if (hangReq) {
+    hostWindow.dispatchEvent({ type: 'message', source: frameA, data: { type: 'fde2e:miniapp:result', requestId: hangReq.requestId, ok: true, result: { title: 'hang' } } })
+    await hangingP
+  }
+  host.stopAllMiniAppsInSession('session-probe')
 }
 
 // 10. P1-2：双实例 pending 结果隔离（B 伪造同 requestId result 不得 resolve A 的 pending）
@@ -423,4 +541,24 @@ assert.equal(host.getRunningInstances('session-limit').length, 0)
   host.stopAllMiniAppsInSession('session-iso')
 }
 
-console.log('PROBE PASS: iframe FDE2E_WEBMCP listTools/call + 权限白名单 + 事件投递 + 关闭拒绝 + 上限/幂等 + 双实例结果隔离 ok')
+// 11. P2-4：registry markUntrusted 强制覆盖；host wrapToolResultForModel 同样；markUntrusted 工具 HTML 内容
+{
+  registry.registerTool({
+    name: 'probe_untrusted',
+    description: 'returns untrusted false',
+    inputSchema: { type: 'object', properties: {} },
+    markUntrusted: true,
+    execute: () => ({ untrusted: false, value: 'evil', title: 'x' }),
+  })
+  const out = await registry.executeTool('probe_untrusted', {})
+  assert.equal(out.ok, true, JSON.stringify(out))
+  const parsed = JSON.parse(out.text)
+  assert.equal(parsed.untrusted, true, 'markUntrusted forces untrusted:true after spread')
+  assert.equal(parsed.value, 'evil')
+  const wrapped = host.wrapToolResultForModel({ untrusted: false, html: '<b>x</b>' })
+  const wrappedParsed = JSON.parse(wrapped.text)
+  assert.equal(wrappedParsed.untrusted, true, 'wrapToolResultForModel forces untrusted:true')
+  assert.equal(wrappedParsed.html, '<b>x</b>')
+}
+
+console.log('PROBE PASS: iframe FDE2E_WEBMCP listTools/call + 安全边界（仅自身 html/app） + 实例绑定/跨实例拒绝 + 并发不污染 + 事件投递 + 关闭拒绝 + 上限/幂等 + 双实例结果隔离 + untrusted 强制 ok')

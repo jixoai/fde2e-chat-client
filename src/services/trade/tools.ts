@@ -47,7 +47,7 @@ import {
   type TradeProductDTO,
 } from './api.js'
 import { registerTool, WebMcpToolError, type WebMcpTool } from '../webmcp/registry.js'
-import { getToolOrigin } from '../webmcp/context.js'
+import type { ToolExecContext } from '../webmcp/context.js'
 
 /**
  * 工具结果安全截断（≤8KB 由 registry 统一处理；这里额外做不可信/大小保护，返回 JSON 字符串）。
@@ -202,7 +202,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
         additionalProperties: false,
       },
       annotations: { readOnlyHint: false, destructiveHint: true },
-      execute: async (args) => {
+      execute: async (args, ctx: ToolExecContext) => {
         let toAccountId: string | undefined
         if (typeof args.toAccountId === 'string' && args.toAccountId.trim()) {
           toAccountId = args.toAccountId.trim()
@@ -234,7 +234,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
           amountCents,
           ...(memo ? { memo } : {}),
           ...(idempotencyKey ? { idempotencyKey } : {}),
-          source: getToolOrigin() === 'miniapp' ? 'miniapp' : 'tool',
+          source: ctx.origin === 'miniapp' ? 'miniapp' : 'tool',
         })
         if (!result.ok) {
           return {
@@ -280,7 +280,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
         additionalProperties: false,
       },
       annotations: { readOnlyHint: false, destructiveHint: true },
-      execute: async (args) => {
+      execute: async (args, ctx: ToolExecContext) => {
         const productId = requireArgs(args, 'productId', 'string') as string
         const product = await getProduct(productId)
         if (!product) {
@@ -303,7 +303,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
         }
         const result = await createOrder(product, buyerInput, {
           ...(idempotencyKey ? { idempotencyKey } : {}),
-          source: getToolOrigin() === 'miniapp' ? 'miniapp' : 'tool',
+          source: ctx.origin === 'miniapp' ? 'miniapp' : 'tool',
         })
         if (!result.ok) {
           return {
@@ -747,7 +747,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
   // 契约要求工具 execute 返回 JSON 字符串（registry 统一裁剪到 ≤8KB）
   return tools.map((tool) => ({
     ...tool,
-    execute: async (args: Record<string, unknown>) => json(await tool.execute(args)),
+    execute: async (args: Record<string, unknown>, ctx: ToolExecContext) => json(await tool.execute(args, ctx)),
   }))
 }
 
