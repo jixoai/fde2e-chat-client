@@ -577,3 +577,13 @@ export const IconTradeOutline16 = () => (
     />
   </svg>
 )
+
+/** 图钉：固定到后台运行（单色 16px currentColor） */
+export const IconPinOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <circle cx="8" cy="5.5" r="2.6" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M8 8.1V14" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    <path d="M4.4 13.6H11.6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+  </svg>
+)
+

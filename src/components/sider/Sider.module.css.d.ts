@@ -9,6 +9,7 @@ declare const styles: {
   readonly "listWrap": string;
   readonly "list": string;
   readonly "section": string;
+  readonly "backgroundSection": string;
   readonly "sectionHeader": string;
   readonly "bottom": string;
   readonly "settings": string;

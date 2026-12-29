@@ -5,6 +5,8 @@ import { IconAccountOutline16, IconPanelLeftOutline16, IconSettingsOutline16, Ic
 import { setSiderCollapsed } from '../../services/settings.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
 import { newChat, removeSession, useChatStore } from '../../services/chat/store.js'
+import { useBackgroundSessions } from '../../services/chat/backgroundSessions.js'
+import { useMiniApp } from '../../services/miniapp/host.js'
 import type { SessionSummary } from '../../services/chat/types.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
@@ -24,8 +26,27 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const t = useTranslate()
   const sessions = useChatStore((state) => state.sessions)
   const activeId = useChatStore((state) => state.activeId)
+  const streamingMap = useChatStore((state) => state.streaming)
+  const backgroundIds = useBackgroundSessions((state) => state.ids)
+  const instancesBySession = useMiniApp((state) => state.instances)
   const [now, setNow] = useState(Date.now)
-  const groups = useMemo(() => groupSessions(sessions, now, t), [sessions, now, t])
+  const backgroundSet = useMemo(() => new Set(backgroundIds), [backgroundIds])
+  const normalSessions = useMemo(
+    () => sessions.filter((session) => !backgroundSet.has(session.id)),
+    [sessions, backgroundSet]
+  )
+  const backgroundSessions = useMemo(() => {
+    const byId = new Map(sessions.map((session) => [session.id, session]))
+    const list: SessionSummary[] = []
+    for (const id of backgroundIds) {
+      const found = byId.get(id)
+      if (found) {
+        list.push(found)
+      }
+    }
+    return list
+  }, [sessions, backgroundIds])
+  const groups = useMemo(() => groupSessions(normalSessions, now, t), [normalSessions, now, t])
   const [deleting, setDeleting] = useState<SessionSummary | null>(null)
   const [deletePending, setDeletePending] = useState(false)
 
@@ -83,6 +104,25 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
       </button>
       <div className={styles.listWrap}>
         <div className={styles.list}>
+          {backgroundSessions.length > 0 ? (
+            <div
+              className={clsx(styles.section, styles.backgroundSection)}
+              data-testid="session-bg-section"
+            >
+              <div className={styles.sectionHeader}>{t('backgroundSectionTitle')}</div>
+              {backgroundSessions.map((session) => (
+                <SessionItem
+                  key={session.id}
+                  session={session}
+                  active={session.id === activeId}
+                  background
+                  streaming={Object.hasOwn(streamingMap, session.id)}
+                  runningApps={instancesBySession[session.id]?.length ?? 0}
+                  onDelete={() => setDeleting(session)}
+                />
+              ))}
+            </div>
+          ) : null}
           {groups.map((group) => (
             <div key={group.key} className={styles.section}>
               <div className={styles.sectionHeader}>{group.label}</div>
@@ -91,6 +131,8 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
                   key={session.id}
                   session={session}
                   active={session.id === activeId}
+                  streaming={Object.hasOwn(streamingMap, session.id)}
+                  runningApps={instancesBySession[session.id]?.length ?? 0}
                   onDelete={() => setDeleting(session)}
                 />
               ))}

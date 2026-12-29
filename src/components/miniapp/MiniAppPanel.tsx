@@ -1,35 +1,51 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { useTranslate } from '../../i18n/index.js'
 import { useIsMobile } from '../../app/viewport.js'
+import { useChatStore } from '../../services/chat/store.js'
 import {
   attachMiniAppFrame,
-  closeMiniApp,
   deleteMiniAppById,
+  getInstanceRecord,
   importMiniAppFile,
   loadMiniApps,
   markMiniAppLoaded,
-  openMiniApp,
-  reloadMiniApp,
+  runMiniAppInSession,
   setMiniAppNotice,
   setMiniAppPanelOpen,
+  stopMiniAppInstance,
+  stopMiniAppInSession,
   useMiniApp,
+  type MiniAppInstance,
 } from '../../services/miniapp/host.js'
-import { importMiniAppFromText } from '../../services/miniapp/storage.js'
+import {
+  importMiniAppFromText,
+  updateMiniAppMetadata,
+  type MiniAppMeta,
+} from '../../services/miniapp/storage.js'
 import { MINI_APP_PRESETS, type MiniAppPreset } from '../../services/miniapp/presets.js'
-import { IconCloseOutline16, IconLoadingOutline16, IconRefreshOutline16, IconUploadOutline14 } from '../base/icons.js'
+import {
+  IconCloseOutline16,
+  IconEditOutline16,
+  IconLoadingOutline16,
+  IconRefreshOutline16,
+  IconUploadOutline14,
+} from '../base/icons.js'
 import styles from './MiniAppPanel.module.css'
 
-/** 右侧 HTML 小程序面板：导入/列表/沙箱运行（iframe srcdoc，opaque origin） */
+const EMPTY_INSTANCES: MiniAppInstance[] = []
+
+/** 右侧 HTML 小程序面板：按当前会话实例分 tab（每会话最多 4 个），列表/预设/导入入口 */
 export const MiniAppPanel = () => {
   const t = useTranslate()
   const isMobile = useIsMobile()
   const panelOpen = useMiniApp((state) => state.panelOpen)
-  const activeId = useMiniApp((state) => state.activeId)
-  const status = useMiniApp((state) => state.status)
-  const record = useMiniApp((state) => state.record)
-  const title = useMiniApp((state) => state.title)
-  const actions = useMiniApp((state) => state.actions)
+  const activeSessionId = useChatStore((state) => state.activeId)
+  const instances = useMiniApp((state) =>
+    activeSessionId ? state.instances[activeSessionId] : undefined
+  ) ?? EMPTY_INSTANCES
+  const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null)
+  const [showList, setShowList] = useState(false)
 
   useEffect(() => {
     if (panelOpen) {
@@ -37,110 +53,248 @@ export const MiniAppPanel = () => {
     }
   }, [panelOpen])
 
+  // 会话切换、实例停止/变化时修正选中项
+  const effectiveSelectedId = useMemo(() => {
+    if (selectedInstanceId && instances.some((item) => item.instanceId === selectedInstanceId)) {
+      return selectedInstanceId
+    }
+    return instances[instances.length - 1]?.instanceId ?? null
+  }, [instances, selectedInstanceId])
+
+  // 实例全部停止后回到列表视图（若用户不在列表视图且没有实例）
+  useEffect(() => {
+    if (instances.length === 0 && !showList) {
+      setShowList(true)
+    }
+  }, [instances.length, showList])
+
+  // 切换会话时回到该会话的实例视图（若有）或列表视图
+  useEffect(() => {
+    setShowList(false)
+    setSelectedInstanceId(null)
+  }, [activeSessionId])
+
+  // 新建实例时自动选中
+  const knownIdsRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    const current = new Set(instances.map((item) => item.instanceId))
+    for (const id of current) {
+      if (!knownIdsRef.current.has(id)) {
+        setSelectedInstanceId(id)
+        setShowList(false)
+      }
+    }
+    knownIdsRef.current = current
+  }, [instances])
+
   if (!panelOpen) {
     return null
   }
 
   const closePanel = () => {
+    // 仅收起面板，不停止实例（实例随会话保存；停止用 tab × 或工具 miniapp_stop）
     setMiniAppPanelOpen(false)
-    if (activeId) {
-      closeMiniApp()
-    }
   }
+
+  const selected = instances.find((item) => item.instanceId === effectiveSelectedId) ?? null
+  const selectedRecordName = selected ? getInstanceRecord(selected.instanceId)?.name : null
+  const showInstances = instances.length > 0 && !showList
 
   return (
     <aside
       className={clsx(styles.panel, isMobile && styles.mobile)}
       aria-label={t('miniAppPanelTitle')}
       data-testid="miniapp-panel"
+      data-active-session={activeSessionId ?? ''}
     >
       <div className={styles.header}>
         <span className={styles.headerTitle}>{t('miniAppPanelTitle')}</span>
-        {activeId ? (
-          <span className={styles.headerMeta} title={title || record?.name}>
-            {title || record?.name}
-            {actions.length > 0 ? ` · ${actions.length}` : ''}
+        {showInstances && instances.length > 0 ? (
+          <span
+            className={styles.headerMeta}
+            title={selectedRecordName ?? selected?.title ?? undefined}
+          >
+            {instances.length}/4
+            {selected ? (
+              <>
+                {' · '}
+                {selectedRecordName ?? selected.title ?? selected.appId}
+                {selected.actions.length > 0 ? ` · ${selected.actions.length}` : ''}
+              </>
+            ) : null}
           </span>
-        ) : null}
+        ) : (
+          <span className={styles.headerMeta} />
+        )}
         <div className={styles.headerActions}>
-          {activeId ? (
-            <>
-              <button
-                type="button"
-                className={styles.iconButton}
-                aria-label={t('miniAppReload')}
-                title={t('miniAppReload')}
-                onClick={() => void reloadMiniApp()}
-              >
-                <IconRefreshOutline16 />
-              </button>
-              <button
-                type="button"
-                className={styles.backButton}
-                onClick={() => {
-                  closeMiniApp()
-                  void loadMiniApps()
-                }}
-              >
-                {t('miniAppBackToList')}
-              </button>
-            </>
+          {showInstances && selected ? (
+            <button
+              type="button"
+              className={styles.iconButton}
+              aria-label={t('miniAppReload')}
+              title={t('miniAppReload')}
+              data-testid="miniapp-instance-reload"
+              onClick={() => {
+                const { appId, sessionId } = selected
+                stopMiniAppInSession(appId, sessionId)
+                void runMiniAppInSession(appId, sessionId).then((result) => {
+                  if (result.ok) {
+                    setSelectedInstanceId(result.instanceId)
+                  } else {
+                    setMiniAppNotice({ text: result.message, error: true })
+                  }
+                })
+              }}
+            >
+              <IconRefreshOutline16 />
+            </button>
+          ) : null}
+          {instances.length > 0 ? (
+            <button
+              type="button"
+              className={styles.backButton}
+              data-testid="miniapp-toggle-list"
+              onClick={() => setShowList((value) => !value)}
+            >
+              {showList ? t('miniAppRunning') : t('miniAppOpenFromList')}
+            </button>
           ) : null}
           <button
             type="button"
             className={styles.iconButton}
             aria-label={t('close')}
+            data-testid="miniapp-panel-close"
             onClick={closePanel}
           >
             <IconCloseOutline16 />
           </button>
         </div>
       </div>
-      {activeId ? (
-        <MiniAppFrame key={`${activeId}-${status === 'loading' ? 'load' : 'run'}`} record={record} status={status} />
+
+      {showInstances ? (
+        <>
+          <div className={styles.tabs} role="tablist" aria-label={t('miniAppTabsLabel')}>
+            {instances.map((instance) => {
+              const record = getInstanceRecord(instance.instanceId)
+              const active = instance.instanceId === effectiveSelectedId
+              return (
+                <div
+                  key={instance.instanceId}
+                  className={clsx(styles.tab, active && styles.tabActive)}
+                  data-testid="miniapp-instance-tab"
+                  data-instance-id={instance.instanceId}
+                  data-status={instance.status}
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={styles.tabMain}
+                    title={record?.name ?? instance.title ?? instance.appId}
+                    onClick={() => setSelectedInstanceId(instance.instanceId)}
+                  >
+                    {instance.status === 'loading' ? (
+                      <span className={styles.tabSpinner} aria-hidden="true">
+                        <IconLoadingOutline16 />
+                      </span>
+                    ) : null}
+                    <span className={styles.tabName}>
+                      {record?.name ?? instance.title ?? instance.appId}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.tabClose}
+                    aria-label={`${t('miniAppStop')} ${record?.name ?? instance.appId}`}
+                    title={t('miniAppStop')}
+                    data-testid="miniapp-instance-close"
+                    onClick={() => stopMiniAppInstance(instance.instanceId)}
+                  >
+                    <IconCloseOutline16 />
+                  </button>
+                </div>
+              )
+            })}
+            <button
+              type="button"
+              className={styles.tabAdd}
+              aria-label={t('miniAppOpenFromList')}
+              title={t('miniAppOpenFromList')}
+              data-testid="miniapp-open-list"
+              onClick={() => setShowList(true)}
+            >
+              +
+            </button>
+          </div>
+          <div className={styles.frames}>
+            {instances.map((instance) => (
+              <MiniAppInstanceFrame
+                key={instance.instanceId}
+                instance={instance}
+                visible={instance.instanceId === effectiveSelectedId}
+              />
+            ))}
+          </div>
+        </>
       ) : (
-        <MiniAppList />
+        <MiniAppList activeSessionId={activeSessionId} />
       )}
     </aside>
   )
 }
 
-/** 已打开的小程序：iframe sandbox="allow-scripts"（无 same-origin → opaque origin） */
-const MiniAppFrame = ({
-  record,
-  status,
+/** 单个运行实例的 iframe：常驻挂载（非选中隐藏），独立 contentWindow 路由 */
+const MiniAppInstanceFrame = ({
+  instance,
+  visible,
 }: {
-  record: ReturnType<typeof useMiniApp.getState>['record']
-  status: ReturnType<typeof useMiniApp.getState>['status']
+  instance: MiniAppInstance
+  visible: boolean
 }) => {
   const t = useTranslate()
   const iframeRef = useRef<HTMLIFrameElement>(null)
+  const record = getInstanceRecord(instance.instanceId)
 
   useEffect(() => {
-    attachMiniAppFrame(iframeRef.current)
+    attachMiniAppFrame(instance.instanceId, iframeRef.current)
     return () => {
-      attachMiniAppFrame(null)
+      attachMiniAppFrame(instance.instanceId, null)
     }
-  }, [record?.id])
+  }, [instance.instanceId])
 
   if (!record) {
-    return <div className={styles.empty}>{t('miniAppLoading')}</div>
+    return (
+      <div className={clsx(styles.frameWrap, !visible && styles.frameHidden)}>
+        <div className={styles.empty}>{t('miniAppLoading')}</div>
+      </div>
+    )
   }
   return (
-    <div className={styles.frameWrap}>
+    <div
+      className={clsx(styles.frameWrap, !visible && styles.frameHidden)}
+      data-testid="miniapp-instance"
+      data-instance-id={instance.instanceId}
+    >
       <iframe
         ref={iframeRef}
         className={styles.frame}
         title={record.name}
         sandbox="allow-scripts"
         srcDoc={record.injectedHtml}
-        onLoad={() => markMiniAppLoaded()}
+        onLoad={() => markMiniAppLoaded(instance.instanceId)}
         data-testid="miniapp-frame"
+        data-instance-id={instance.instanceId}
+        data-app-id={instance.appId}
       />
-      {status === 'loading' ? (
+      {instance.status === 'loading' ? (
         <div className={styles.loadingOverlay} role="status">
           <IconLoadingOutline16 />
           <span>{t('miniAppLoading')}</span>
+        </div>
+      ) : null}
+      {instance.status === 'error' ? (
+        <div className={styles.loadingOverlay} role="alert">
+          <span>{instance.error || t('miniAppRunFailed', { message: '' })}</span>
         </div>
       ) : null}
     </div>
@@ -148,14 +302,21 @@ const MiniAppFrame = ({
 }
 
 /** 小程序列表 + 预设 + 导入入口 */
-const MiniAppList = () => {
+const MiniAppList = ({ activeSessionId }: { activeSessionId: string | null }) => {
   const t = useTranslate()
   const apps = useMiniApp((state) => state.apps)
   const loaded = useMiniApp((state) => state.loaded)
   const notice = useMiniApp((state) => state.notice)
+  const instances = useMiniApp((state) =>
+    activeSessionId ? state.instances[activeSessionId] : undefined
+  ) ?? EMPTY_INSTANCES
   const inputRef = useRef<HTMLInputElement>(null)
   const [importing, setImporting] = useState(false)
   const [openingPreset, setOpeningPreset] = useState<string | null>(null)
+  const [runningId, setRunningId] = useState<string | null>(null)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editName, setEditName] = useState('')
+  const [editDescription, setEditDescription] = useState('')
 
   useEffect(() => {
     if (!loaded) {
@@ -164,12 +325,35 @@ const MiniAppList = () => {
     return () => setMiniAppNotice(null)
   }, [loaded])
 
+  const runInActiveSession = async (appId: string): Promise<boolean> => {
+    if (!activeSessionId) {
+      setMiniAppNotice({ text: t('miniAppSelectSessionFirst'), error: true })
+      return false
+    }
+    const result = await runMiniAppInSession(appId, activeSessionId)
+    if (!result.ok) {
+      setMiniAppNotice({ text: result.message, error: true })
+      return false
+    }
+    setMiniAppNotice(null)
+    return true
+  }
+
   const onFiles = async (files: File[]) => {
     if (files.length === 0 || importing || openingPreset) {return}
     setImporting(true)
     for (const file of files) {
       const result = await importMiniAppFile(file)
-      setMiniAppNotice({ text: result.message, error: !result.ok })
+      if (!result.ok) {
+        setMiniAppNotice({ text: result.message, error: true })
+        continue
+      }
+      if (result.id && activeSessionId) {
+        const runResult = await runMiniAppInSession(result.id, activeSessionId)
+        if (!runResult.ok) {
+          setMiniAppNotice({ text: runResult.message, error: true })
+        }
+      }
     }
     setImporting(false)
   }
@@ -187,8 +371,7 @@ const MiniAppList = () => {
         return
       }
       await loadMiniApps()
-      await openMiniApp(result.record.id)
-      setMiniAppNotice(null)
+      await runInActiveSession(result.record.id)
     } catch {
       setMiniAppNotice({
         text: t('miniAppPresetFailed', { message: t('unknownError') }),
@@ -197,6 +380,38 @@ const MiniAppList = () => {
     } finally {
       setOpeningPreset(null)
     }
+  }
+
+  const onRunApp = async (appId: string) => {
+    if (runningId) {return}
+    setRunningId(appId)
+    try {
+      await runInActiveSession(appId)
+    } finally {
+      setRunningId(null)
+    }
+  }
+
+  const startEdit = (app: MiniAppMeta) => {
+    setEditingId(app.id)
+    setEditName(app.name)
+    setEditDescription(app.description ?? '')
+    setMiniAppNotice(null)
+  }
+
+  const saveEdit = async () => {
+    if (!editingId) {return}
+    const result = await updateMiniAppMetadata(editingId, {
+      name: editName,
+      description: editDescription,
+    })
+    if (!result.ok) {
+      setMiniAppNotice({ text: result.message, error: true })
+      return
+    }
+    setEditingId(null)
+    await loadMiniApps()
+    setMiniAppNotice({ text: '已保存小程序名称/描述' })
   }
 
   return (
@@ -257,6 +472,7 @@ const MiniAppList = () => {
           <div
             className={clsx(styles.notice, notice.error && styles.noticeError)}
             role={notice.error ? 'alert' : 'status'}
+            data-testid="miniapp-notice"
           >
             {notice.text}
           </div>
@@ -267,40 +483,106 @@ const MiniAppList = () => {
         <div className={styles.empty}>{loaded ? t('miniAppEmpty') : t('miniAppLoading')}</div>
       ) : (
         <ul className={styles.apps}>
-          {apps.map((app) => (
-            <li key={app.id} className={styles.appItem}>
-              <div className={styles.appInfo}>
-                <div className={styles.appName}>{app.name}</div>
-                <div className={styles.appMeta}>
-                  {app.actions && app.actions.length > 0
-                    ? t('miniAppActionCount', { count: app.actions.length })
-                    : t('miniAppNoActions')}
-                </div>
-              </div>
-              <div className={styles.appActions}>
-                <button
-                  type="button"
-                  className={styles.openButton}
-                  onClick={() => void openMiniApp(app.id)}
-                >
-                  {t('miniAppOpen')}
-                </button>
-                <button
-                  type="button"
-                  className={styles.iconButton}
-                  aria-label={t('delete')}
-                  title={t('delete')}
-                  onClick={() => {
-                    void deleteMiniAppById(app.id).then(() => {
-                      setMiniAppNotice({ text: t('miniAppDeleted') })
-                    })
-                  }}
-                >
-                  <IconCloseOutline16 />
-                </button>
-              </div>
-            </li>
-          ))}
+          {apps.map((app) => {
+            const running = instances.some((instance) => instance.appId === app.id)
+            const editing = editingId === app.id
+            return (
+              <li key={app.id} className={styles.appItem} data-testid="miniapp-app-item">
+                {editing ? (
+                  <div className={styles.editForm}>
+                    <label className={styles.field}>
+                      <span className={styles.fieldLabel}>{t('miniAppNameLabel')}</span>
+                      <input
+                        className={styles.input}
+                        value={editName}
+                        maxLength={64}
+                        data-testid="miniapp-edit-name"
+                        onChange={(event) => setEditName(event.target.value)}
+                      />
+                    </label>
+                    <label className={styles.field}>
+                      <span className={styles.fieldLabel}>{t('miniAppDescriptionLabel')}</span>
+                      <input
+                        className={styles.input}
+                        value={editDescription}
+                        maxLength={500}
+                        data-testid="miniapp-edit-description"
+                        onChange={(event) => setEditDescription(event.target.value)}
+                      />
+                    </label>
+                    <div className={styles.editActions}>
+                      <button
+                        type="button"
+                        className={styles.smallButton}
+                        onClick={() => setEditingId(null)}
+                      >
+                        {t('cancel')}
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.openButton}
+                        data-testid="miniapp-edit-save"
+                        onClick={() => void saveEdit()}
+                      >
+                        {t('miniAppSave')}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className={styles.appInfo}>
+                      <div className={styles.appName}>{app.name}</div>
+                      {app.description ? (
+                        <div className={styles.presetDescription}>{app.description}</div>
+                      ) : null}
+                      <div className={styles.appMeta}>
+                        {app.actions && app.actions.length > 0
+                          ? t('miniAppActionCount', { count: app.actions.length })
+                          : t('miniAppNoActions')}
+                        {running ? ` · ${t('miniAppRunning')}` : ''}
+                      </div>
+                    </div>
+                    <div className={styles.appActions}>
+                      <button
+                        type="button"
+                        className={styles.smallButton}
+                        aria-label={t('miniAppEditMeta')}
+                        title={t('miniAppEditMeta')}
+                        data-testid="miniapp-edit-button"
+                        onClick={() => startEdit(app)}
+                      >
+                        <IconEditOutline16 />
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.openButton}
+                        disabled={runningId === app.id}
+                        data-testid="miniapp-run-button"
+                        onClick={() => void onRunApp(app.id)}
+                      >
+                        {runningId === app.id ? <IconLoadingOutline16 /> : null}
+                        {runningId === app.id ? t('miniAppPresetOpening') : t('miniAppRun')}
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.smallButton}
+                        aria-label={t('delete')}
+                        title={t('delete')}
+                        data-testid="miniapp-delete-button"
+                        onClick={() => {
+                          void deleteMiniAppById(app.id).then(() => {
+                            setMiniAppNotice({ text: t('miniAppDeleted') })
+                          })
+                        }}
+                      >
+                        <IconCloseOutline16 />
+                      </button>
+                    </div>
+                  </>
+                )}
+              </li>
+            )
+          })}
         </ul>
       )}
     </div>
