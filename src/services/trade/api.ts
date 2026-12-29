@@ -353,11 +353,11 @@ export const tradeRequest = async <T>(
   options: TradeRequestOptions = {}
 ): Promise<T> => {
   if (!HIVE_API_ORIGIN) {
-    throw new TradeApiError('Hive 登录未配置', { code: 'E_HIVE_NOT_CONFIGURED' })
+    throw new TradeApiError('FDE2E 登录未配置', { code: 'E_HIVE_NOT_CONFIGURED' })
   }
   const token = options.token !== undefined ? options.token : getHiveToken()
   if (!token) {
-    throw new HiveAuthError('请先登录 Hive 账号', 401, 'E_UNAUTHENTICATED')
+    throw new HiveAuthError('请先登录 FDE2E 账号', 401, 'E_UNAUTHENTICATED')
   }
   const headers = new Headers(init.headers)
   headers.set('Accept', 'application/json')
@@ -662,11 +662,11 @@ export const openEventStream = async (
   options: TradeRequestOptions & { lastEventId?: string; since?: number } = {}
 ): Promise<Response> => {
   if (!HIVE_API_ORIGIN) {
-    throw new TradeApiError('Hive 登录未配置', { code: 'E_HIVE_NOT_CONFIGURED' })
+    throw new TradeApiError('FDE2E 登录未配置', { code: 'E_HIVE_NOT_CONFIGURED' })
   }
   const token = options.token !== undefined ? options.token : getHiveToken()
   if (!token) {
-    throw new HiveAuthError('请先登录 Hive 账号', 401, 'E_UNAUTHENTICATED')
+    throw new HiveAuthError('请先登录 FDE2E 账号', 401, 'E_UNAUTHENTICATED')
   }
   const headers = new Headers()
   headers.set('Accept', 'text/event-stream')

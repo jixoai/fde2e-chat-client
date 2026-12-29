@@ -334,7 +334,7 @@ const hiveRequest = async <T>(
   init: RequestInit = {}
 ): Promise<T> => {
   if (!HIVE_API_ORIGIN) {
-    throw new HiveApiError('Hive 登录未配置')
+    throw new HiveApiError('FDE2E 登录未配置')
   }
   const headers = new Headers(init.headers)
   headers.set('Accept', 'application/json')
@@ -394,14 +394,14 @@ const computePkceChallenge = async (verifier: string): Promise<string> => {
  */
 export const startHiveOidcLogin = async (): Promise<void> => {
   if (!HIVE_API_ORIGIN) {
-    throw new HiveApiError('Hive 登录未配置')
+    throw new HiveApiError('FDE2E 登录未配置')
   }
   if (
     typeof crypto === 'undefined' ||
     !crypto.subtle ||
     typeof crypto.subtle.digest !== 'function'
   ) {
-    throw new HiveApiError('当前页面无法使用 Web Crypto（需 HTTPS 或 localhost），不能发起 Hive 登录')
+    throw new HiveApiError('当前页面无法使用 Web Crypto（需 HTTPS 或 localhost），不能发起 FDE2E 登录')
   }
   // 32 字节随机数 → 43 字符 base64url verifier（RFC 7636 要求 >=43）
   const verifier = randomBase64Url(32)
@@ -435,7 +435,7 @@ export const exchangeHiveOidcToken = async (
   verifier: string
 ): Promise<HiveOidcTokenResponse> => {
   if (!HIVE_API_ORIGIN) {
-    throw new HiveApiError('Hive 登录未配置')
+    throw new HiveApiError('FDE2E 登录未配置')
   }
   const form = new URLSearchParams()
   form.set('grant_type', 'authorization_code')
@@ -465,7 +465,7 @@ export const exchangeHiveOidcChatSession = async (
   accessToken: string
 ): Promise<HiveOidcChatSession> => {
   if (!HIVE_API_ORIGIN) {
-    throw new HiveApiError('Hive 登录未配置')
+    throw new HiveApiError('FDE2E 登录未配置')
   }
   let response: Response
   try {
@@ -547,7 +547,7 @@ const runOidcCallback = async (): Promise<HiveOidcCallbackResult> => {
     return fail(oauthErrorDescription || oauthError)
   }
   if (!code || !state) {
-    return fail('Hive 登录回调缺少 code 或 state')
+    return fail('FDE2E 登录回调缺少 code 或 state')
   }
   if (!pending || Date.now() - pending.createdAt > OIDC_PENDING_MAX_AGE_MS) {
     return fail('登录会话已过期或未发起登录，请重新登录')
@@ -623,7 +623,7 @@ export const ensureHiveKey = async (
     return current
   }
   if (!token) {
-    throw new HiveAuthError('请先登录 Hive 账号', 401, 'E_UNAUTHENTICATED')
+    throw new HiveAuthError('请先登录 FDE2E 账号', 401, 'E_UNAUTHENTICATED')
   }
   const response = await hiveRequest<HiveKeyInfo>(token, '/api/chat/key/ensure', {
     method: 'POST',

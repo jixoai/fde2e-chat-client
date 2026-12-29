@@ -103,7 +103,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
       execute: async () => {
         const me = await refreshMe()
         if (!me) {
-          return { error: 'UNAUTHENTICATED', message: '请先登录 Hive 账号' }
+          return { error: 'UNAUTHENTICATED', message: '请先登录 FDE2E 账号' }
         }
         return {
           ...me,

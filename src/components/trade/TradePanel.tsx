@@ -220,11 +220,11 @@ export const TradePanel = () => {
         {noPermission ? (
           <div className={styles.tabBody}>
             <div className={styles.state} data-testid="trade-no-permission">
-              <div className={styles.stateTitle}>需要登录 Hive 账号</div>
+              <div className={styles.stateTitle}>需要登录 FDE2E 账号</div>
               <p className={styles.stateText}>
                 {HIVE_ENABLED
-                  ? '积分与交易使用 Hive 账号与积分，请先登录 Hive 账号后使用。'
-                  : '当前站点未配置 Hive 登录，无法使用积分与交易。'}
+                  ? '积分与交易使用 FDE2E 账号与积分，请先登录 FDE2E 账号后使用。'
+                  : '当前站点未配置 FDE2E 登录，无法使用积分与交易。'}
               </p>
               {HIVE_ENABLED ? (
                 <div className={styles.stateActions}>
@@ -235,7 +235,7 @@ export const TradePanel = () => {
                       openHiveLogin()
                     }}
                   >
-                    前往 Hive 登录
+                    前往 FDE2E 登录
                   </Button>
                 </div>
               ) : null}

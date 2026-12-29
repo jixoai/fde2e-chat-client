@@ -1205,7 +1205,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       reply = settleReply(reply, 'error', Date.now(), {
         kind: 'protocol',
         message: HIVE_ENABLED
-          ? '尚未登录 Hive 账号或专属 Magpie Key 未就绪：请登录 Hive 账号后重试'
+          ? '尚未登录 FDE2E 账号或专属 Magpie Key 未就绪：请登录 FDE2E 账号后重试'
           : '尚未配置 API Key：请在设置中填写',
       })
       return

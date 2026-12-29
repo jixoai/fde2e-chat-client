@@ -187,7 +187,7 @@ export const TRADE_ERROR_MESSAGES: Record<string, string> = {
   E_SUBSCRIPTION_EXISTS: '订阅标识已存在但来源不同',
   E_TOPIC_FORBIDDEN: '无权发布该主题',
   E_VALIDATION: '参数不合法',
-  UNAUTHENTICATED: '请先登录 Hive 账号',
+  UNAUTHENTICATED: '请先登录 FDE2E 账号',
   E_NETWORK: '网络异常，请检查网络后重试',
 }
 
