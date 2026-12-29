@@ -33,6 +33,8 @@ export * as miniappTools from '../src/services/miniapp/tools.js'
 export * as api from '../src/services/trade/api.js'
 export * as context from '../src/services/webmcp/context.js'
 export * as hive from '../src/services/hive.js'
+export * as miniappManager from '../src/services/miniapp/managerTools.js'
+export * as sessionToolsMod from '../src/services/chat/sessionTools.js'
 `
 )
 
@@ -77,16 +79,25 @@ if (typeof globalThis.window === 'undefined') {
   }
 }
 const mod = await import(pathToFileURL(path.join(outDir, 'scripts', '__registry-probe-entry.js')).href)
-const { registry, tradeTools, someevents, bridge } = mod
+const { registry, tradeTools, someevents, bridge, miniappManager, sessionToolsMod } = mod
+// 注册小程序管理工具与后台会话工具（chat store 的 initToolRegistry 在浏览器里会注册它们）
+miniappManager.registerMiniAppManagerTools()
+sessionToolsMod.registerSessionTools()
 rmSync(entry, { force: true })
 process.on('exit', () => {
   rmSync(outDir, { recursive: true, force: true })
   rmSync(entry, { force: true })
 })
 
-// 1. 垫片注册语义
-assert.equal(registry.getRegisteredTools().length >= 29, true, 'trade+someevents tools registered on import')
+// 1. 垫片注册语义：trade_* (24) + someevents_* (5) + miniapp_* (8) + session_* (4) = 41
+assert.equal(registry.getRegisteredTools().length >= 41, true, 'trade+someevents+miniapp+session tools registered')
 const names = registry.getRegisteredTools().map((t) => t.name)
+for (const name of miniappManager.MINIAPP_MANAGER_TOOL_NAMES) {
+  assert.ok(names.includes(name), `missing miniapp tool ${name}`)
+}
+for (const name of sessionToolsMod.SESSION_TOOL_NAMES) {
+  assert.ok(names.includes(name), `missing session tool ${name}`)
+}
 for (const name of tradeTools.TRADE_TOOL_NAMES) {
   assert.ok(names.includes(name), `missing trade tool ${name}`)
 }
@@ -469,4 +480,5 @@ assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result
 }
 
 globalThis.fetch = originalFetch
+assert.equal(names.length, 41, 'tool count = 24 trade + 5 someevents + 8 miniapp + 4 session')
 console.log('PROBE PASS: registry/tools/events/bridge checks ok; tool count =', names.length)

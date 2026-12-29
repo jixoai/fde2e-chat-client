@@ -31,6 +31,13 @@ Fork changes:
   Guandan, dice, math) open from the mini-app panel; Settings → Mini-app debug panel is
   off by default and, when enabled, adds an edge-docked floating ball that opens the debug
   drawer (tool/semantic/host-call/push-chat logs, manual tool calls, push-chat, reload).
+- Agent runtime: AI tools can manage local mini-apps (`miniapp_list/get/create/update/
+  delete/run/stop/list_running`, stored only in IndexedDB), run up to 4 apps per session,
+  and manage background-running sessions (`session_list/send_message/stop/set_background`)
+  which stay pinned to a "background running" section of the sidebar for the current
+  browser visit. Running an app or having a conversation puts a session into background
+  running automatically (in-memory only, cleared on reload). Cross-session messages go
+  through one global event subscription (`session:inbox`).
 - Single-file HTML mini-apps run in a sandboxed iframe with a postMessage bridge: the AI
   can drive them through DOM/semantic tools, apps can push chat messages or call the
   model (`FDE2E_HOST.call("chat")` runs through the active chat session, creating one if

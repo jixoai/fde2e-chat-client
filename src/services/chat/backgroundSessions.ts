@@ -1,0 +1,98 @@
+/**
+ * 会话「后台运行」状态（仅内存，本页生命周期，不持久化、不进 IndexedDB）。
+ *
+ * 规则（Owner 2026-12-29 / spec chat-session-runtime）：
+ * - 后台运行会话在侧栏单独置顶分区展示（UI 按 `ids` 渲染）；
+ * - 进入途径：① 手动 pin；② 会话中运行小程序；③ 本次访问期间会话产生对话（发消息/收回复/事件注入）；
+ * - 用户可手动关闭（移出后台运行区，加入 `dismissed`；会话本身与消息不删除）；
+ * - `dismissed` 后的自动加入跳过（`noteSessionActivity`）；手动 pin 或运行小程序会清除 `dismissed` 并重新加入；
+ * - 刷新/重启即清空。
+ */
+import { create } from 'zustand'
+
+export type BackgroundSessionsState = {
+  /** 后台运行会话 id（按加入顺序；最近加入的在末尾） */
+  ids: string[]
+  /** 用户手动关闭过的会话 id（本次访问内不再因对话自动加入） */
+  dismissed: Set<string>
+}
+
+export const useBackgroundSessions = create<BackgroundSessionsState>(() => ({
+  ids: [],
+  dismissed: new Set<string>(),
+}))
+
+const addId = (ids: string[], id: string): string[] =>
+  ids.includes(id) ? ids : [...ids, id]
+
+const withoutId = (ids: string[], id: string): string[] =>
+  ids.includes(id) ? ids.filter((item) => item !== id) : ids
+
+/** 手动 pin：加入后台运行并清除 dismissed */
+export const pinBackgroundSession = (id: string): void => {
+  if (!id) {
+    return
+  }
+  useBackgroundSessions.setState((state) => {
+    const dismissed = new Set(state.dismissed)
+    dismissed.delete(id)
+    return { ids: addId(state.ids, id), dismissed }
+  })
+}
+
+/** 取消 pin（不加入 dismissed） */
+export const unpinBackgroundSession = (id: string): void => {
+  if (!id) {
+    return
+  }
+  useBackgroundSessions.setState((state) => ({ ids: withoutId(state.ids, id) }))
+}
+
+/** 用户手动关闭后台运行：移出 ids 并标记 dismissed（会话本身不删） */
+export const closeBackgroundSession = (id: string): void => {
+  if (!id) {
+    return
+  }
+  useBackgroundSessions.setState((state) => {
+    const dismissed = new Set(state.dismissed)
+    dismissed.add(id)
+    return { ids: withoutId(state.ids, id), dismissed }
+  })
+}
+
+export const isBackgroundSession = (id: string): boolean =>
+  useBackgroundSessions.getState().ids.includes(id)
+
+/**
+ * 对话活动自动加入：本次访问期间会话有对话（发消息/回复/事件注入）即进入后台运行。
+ * 已 dismissed 的会话不再自动加入（除非用户再次 pin 或运行小程序）。
+ */
+export const noteSessionActivity = (id: string): void => {
+  if (!id) {
+    return
+  }
+  useBackgroundSessions.setState((state) => {
+    if (state.dismissed.has(id) || state.ids.includes(id)) {
+      return state
+    }
+    return { ids: [...state.ids, id] }
+  })
+}
+
+/** 会话中运行/创建/打开小程序：自动加入并清除 dismissed */
+export const noteSessionMiniApp = (id: string): void => {
+  if (!id) {
+    return
+  }
+  useBackgroundSessions.setState((state) => {
+    const dismissed = new Set(state.dismissed)
+    dismissed.delete(id)
+    return { ids: addId(state.ids, id), dismissed }
+  })
+}
+
+export const resetBackgroundSessions = (): void => {
+  useBackgroundSessions.setState({ ids: [], dismissed: new Set<string>() })
+}
+
+export const listBackgroundSessions = (): string[] => [...useBackgroundSessions.getState().ids]

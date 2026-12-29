@@ -63,6 +63,104 @@ export type SomeEventFrame = {
   createdAt?: string
 }
 
+/** 全局唯一跨会话订阅（覆盖所有会话来源的消息）：session:inbox */
+export const SESSION_INBOX_SUBID = 'session-inbox'
+export const SESSION_INBOX_FROM = 'session:inbox'
+export const SESSION_INBOX_TOPIC = 'session:inbox'
+
+/** 跨会话消息 payload（someevents.publish('session:inbox', data)） */
+export type CrossSessionMessage = {
+  type: 'session.message'
+  toSessionId: string
+  fromSessionId: string
+  text: string
+  messageId: string
+}
+
+export type CrossSessionRouteResult =
+  | { ok: true; sessionId: string; messageId: string }
+  | { ok: false; error: string; message: string; sessionId?: string }
+
+const crossSessionSeen = new Set<string>()
+const crossSessionOrder: string[] = []
+const CROSS_SESSION_SEEN_LIMIT = 2000
+
+const rememberCrossMessage = (messageId: string): boolean => {
+  if (crossSessionSeen.has(messageId)) {
+    return false
+  }
+  crossSessionSeen.add(messageId)
+  crossSessionOrder.push(messageId)
+  if (crossSessionOrder.length > CROSS_SESSION_SEEN_LIMIT) {
+    const oldest = crossSessionOrder.shift()
+    if (oldest !== undefined) {
+      crossSessionSeen.delete(oldest)
+    }
+  }
+  return true
+}
+
+const isCrossSessionMessage = (value: unknown): value is CrossSessionMessage => {
+  if (value === null || typeof value !== 'object') {
+    return false
+  }
+  const record = value as Record<string, unknown>
+  return (
+    record.type === 'session.message' &&
+    typeof record.toSessionId === 'string' &&
+    record.toSessionId.length > 0 &&
+    typeof record.fromSessionId === 'string' &&
+    record.fromSessionId.length > 0 &&
+    typeof record.text === 'string' &&
+    typeof record.messageId === 'string' &&
+    record.messageId.length > 0
+  )
+}
+
+/**
+ * 跨会话消息路由（全局订阅 / session_send_message 本地兜底共用；按 messageId 去重）：
+ * 目标会话 busy 返回 SESSION_BUSY 不注入；不存在返回 SESSION_NOT_FOUND；
+ * 注入内容 `[FROM session:<fromSessionId>]\n<text>`，name = `session:<fromSessionId>`。
+ */
+export const routeCrossSessionMessage = async (
+  data: unknown
+): Promise<CrossSessionRouteResult> => {
+  if (!isCrossSessionMessage(data)) {
+    return { ok: false, error: 'E_VALIDATION', message: '跨会话消息格式不合法' }
+  }
+  const { toSessionId, fromSessionId, text, messageId } = data
+  if (toSessionId === fromSessionId) {
+    return { ok: false, error: 'E_VALIDATION', message: '不能向来源会话本身发送跨会话消息' }
+  }
+  if (crossSessionSeen.has(messageId)) {
+    return { ok: true, sessionId: toSessionId, messageId }
+  }
+  const name = `session:${fromSessionId}`
+  const content = `[FROM ${name}]\n${text}`
+  try {
+    const chatStore = await import('../chat/store.js')
+    const result = await chatStore.injectEventUserMessage(toSessionId, name, content)
+    if (!result.ok) {
+      // 忙/会话不可用时不去重：发送方可用同一 messageId 重试
+      return {
+        ok: false,
+        error: result.error,
+        message: result.message,
+        sessionId: toSessionId,
+      }
+    }
+    rememberCrossMessage(messageId)
+    return { ok: true, sessionId: toSessionId, messageId }
+  } catch (error) {
+    return {
+      ok: false,
+      error: 'SESSION_INJECT_FAILED',
+      message: error instanceof Error ? error.message : '会话注入失败',
+      sessionId: toSessionId,
+    }
+  }
+}
+
 export type SomeEventListener = (event: SomeEventFrame) => void
 const eventListeners = new Set<SomeEventListener>()
 
@@ -275,6 +373,8 @@ export const resetEventsState = () => {
   seenEventKeys.clear()
   seenOrder.length = 0
   subscriptionCache.clear()
+  crossSessionSeen.clear()
+  crossSessionOrder.length = 0
   useSomeEvents.setState({
     connected: false,
     connecting: false,
@@ -382,6 +482,14 @@ const handleFrameData = async (payload: unknown): Promise<void> => {
   })
   emitEvent(frame)
 
+  if (from === SESSION_INBOX_FROM || from.startsWith(SESSION_INBOX_FROM)) {
+    // 全局跨会话订阅：事件 data 是 {type:'session.message', toSessionId, fromSessionId, text, messageId}
+    const routed = await routeCrossSessionMessage(data)
+    if (!routed.ok) {
+      useSomeEvents.setState({ lastError: routed.message })
+    }
+    return
+  }
   if (from.startsWith('miniapp:')) {
     deliverMiniAppEvent({
       from,
@@ -454,8 +562,10 @@ const connectEventsStream = async (): Promise<void> => {
       return
     }
     useSomeEvents.setState({ connected: true, connecting: false, retryAttempt: 0 })
-    // 连接建立时同步服务端订阅列表（恢复 miniapp from 映射）
-    void querySub().catch(() => {})
+    // 连接建立时同步服务端订阅列表（恢复 miniapp from 映射），并确保跨会话全局订阅存在
+    void querySub()
+      .then(() => ensureSessionInboxSubscription())
+      .catch(() => {})
     if (!response.body) {
       throw new Error('事件流响应缺少 body')
     }
@@ -553,6 +663,53 @@ export const refreshConnection = (): void => {
   void connectEventsStream()
 }
 
+let sessionInboxPromise: Promise<boolean> | null = null
+
+/**
+ * 确保全局跨会话订阅存在（subid=session-inbox, from=session:inbox, topic=session:inbox）：
+ * 只创建一个；已存在（本地缓存/服务端查询命中）不重复创建；409 E_SUBSCRIPTION_EXISTS 忽略；
+ * 登录/连接就绪后调用，登出不清除服务端订阅（重连后仍命中已有订阅）。
+ */
+export const ensureSessionInboxSubscription = (): Promise<boolean> => {
+  if (sessionInboxPromise) {
+    return sessionInboxPromise
+  }
+  if (!eventsSessionReady()) {
+    return Promise.resolve(false)
+  }
+  if (subscriptionCache.has(SESSION_INBOX_SUBID)) {
+    return Promise.resolve(true)
+  }
+  sessionInboxPromise = (async () => {
+    try {
+      const existing = await querySub()
+      if (existing.some((item) => item.subid === SESSION_INBOX_SUBID)) {
+        return true
+      }
+      const created = await createEventSubscription({
+        subid: SESSION_INBOX_SUBID,
+        from: SESSION_INBOX_FROM,
+        topic: SESSION_INBOX_TOPIC,
+      })
+      cacheSubscription(created.subscription)
+      syncSubscriptionsState()
+      return true
+    } catch (error) {
+      const code =
+        error && typeof error === 'object' && 'code' in error
+          ? (error as { code?: unknown }).code
+          : undefined
+      if (code === 'E_SUBSCRIPTION_EXISTS') {
+        return true
+      }
+      return false
+    } finally {
+      sessionInboxPromise = null
+    }
+  })()
+  return sessionInboxPromise
+}
+
 export const startEventsBridge = (): (() => void) => {
   if (typeof window === 'undefined') {
     return () => {}
@@ -599,6 +756,8 @@ export const someevents = {
   },
   reset: resetEventsState,
   getState: getEventsSnapshot,
+  ensureInboxSubscription: ensureSessionInboxSubscription,
+  routeCrossSessionMessage,
 }
 
 // 模块加载即根据登录/配置状态建立监听（若运行时已就绪则立即连接）

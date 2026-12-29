@@ -1,17 +1,19 @@
 /**
- * HTML 小程序宿主运行时：
- * - 状态（zustand）：列表、当前打开的小程序、iframe 上报的语义动作/状态；
- * - postMessage 桥：iframe ↔ 宿主（工具请求/结果、语义上报、host-call、push-chat）；
- * - `requestTool`：AI 工具调用入口（html_* DOM 工具与 app 语义动作）；
- * - `handleHostCall`：`window.FDE2E_HOST.call("chat", …)` 能力（走正常会话/流式回复管线：
- *   复用当前活跃会话，没有则新建；等回复完成返回文本）；
- * - push-chat：小程序主动发消息触发 AI 对话（回调由 chat store 注册）；
- * - WebMCP：iframe `window.FDE2E_WEBMCP.listTools()/call(name,args)` 经 postMessage 调用统一注册表；
- * - 事件投递：`deliverMiniAppEvent` 向打开的小程序 postMessage `fde2e:miniapp:event`。
+ * HTML 小程序宿主运行时（按会话多实例，每会话上限 4）：
+ * - 状态（zustand）：本地小程序列表、`instances: Record<sessionId, MiniAppInstance[]>`、
+ *   面板开关与提示；旧单实例字段（activeId/record/status/title/actions/state）保留为
+ *   「当前活跃会话最近操作实例」的兼容只读（旧 UI 组件仍可编译运行）；
+ * - 实例：`runMiniAppInSession(appId, sessionId)` 创建（同会话同 appId 幂等，每会话 ≤ 4）；
+ *   每个实例拥有独立 iframe 与 postMessage 通道，按 event.source 路由到对应实例；
+ * - postMessage 桥：工具请求/结果、语义上报、host-call、push-chat、WebMCP 调用均按实例路由；
+ * - `handleHostCall`：`window.FDE2E_HOST.call("chat", …)` 走正常会话/流式回复管线；
+ * - WebMCP：`window.FDE2E_WEBMCP.listTools()/call(name,args)` 经 postMessage 调用统一注册表；
+ * - 事件投递：`deliverMiniAppEvent` 按 `miniapp:<appId>` 投递到所有运行该 appId 的实例。
  */
 import { create } from 'zustand'
 import { withToolOrigin } from '../webmcp/context.js'
 import { getGatewayConfig } from '../config.js'
+import { noteSessionMiniApp } from '../chat/backgroundSessions.js'
 import {
   BridgeError,
   buildWebMcpResultMessage,
@@ -61,12 +63,31 @@ import { useSettings } from '../settings.js'
 import { pushMiniAppDebugLog, summarizeValue } from './debugLog.js'
 
 export type MiniAppStatus = 'closed' | 'loading' | 'ready' | 'error'
+export type MiniAppInstanceStatus = 'loading' | 'ready' | 'error'
+
+/** 每会话同时运行的小程序硬上限 */
+export const MAX_MINIAPP_PER_SESSION = 4
+
+/** 会话中小程序运行实例（一个 appId 在一个 sessionId 中唯一） */
+export type MiniAppInstance = {
+  instanceId: string
+  appId: string
+  sessionId: string
+  status: MiniAppInstanceStatus
+  title: string
+  actions: RuntimeAction[]
+  state: unknown
+  error: string | null
+}
 
 type MiniAppState = {
   apps: MiniAppMeta[]
   loaded: boolean
   /** 面板是否打开 */
   panelOpen: boolean
+  /** 按会话运行中的小程序实例 */
+  instances: Record<string, MiniAppInstance[]>
+  /** 兼容旧 UI：当前活跃会话/最近操作实例的单实例字段（只读镜像） */
   activeId: string | null
   record: MiniAppRecord | null
   status: MiniAppStatus
@@ -78,17 +99,22 @@ type MiniAppState = {
   notice: { text: string; error?: boolean } | null
 }
 
+const LEGACY_CLOSED = {
+  activeId: null,
+  record: null,
+  status: 'closed' as MiniAppStatus,
+  error: null,
+  title: '',
+  actions: [] as RuntimeAction[],
+  state: null,
+}
+
 export const useMiniApp = create<MiniAppState>(() => ({
   apps: [],
   loaded: false,
   panelOpen: false,
-  activeId: null,
-  record: null,
-  status: 'closed',
-  error: null,
-  title: '',
-  actions: [],
-  state: null,
+  instances: {},
+  ...LEGACY_CLOSED,
   notice: null,
 }))
 
@@ -123,128 +149,450 @@ export const importMiniAppFile = async (
 }
 
 export const deleteMiniAppById = async (id: string): Promise<void> => {
-  if (useMiniApp.getState().activeId === id) {
-    closeMiniApp()
-  }
+  // 运行中的所有该 appId 实例先停（跨会话）
+  stopInstancesByAppId(id)
   await deleteMiniApp(id).catch(() => {})
   await loadMiniApps()
 }
 
-/** 打开小程序：读记录、挂载 iframe（面板渲染）、等待 ready 上报 */
-export const openMiniApp = async (id: string, options?: { keepPanel?: boolean }): Promise<void> => {
-  const record = await getMiniApp(id).catch(() => undefined)
+// ---------------------------------------------------------------------------
+// 实例管理（按会话多实例）
+// ---------------------------------------------------------------------------
+
+type InstanceInternal = {
+  record: MiniAppRecord
+  frame: Window | null
+}
+
+const instanceInternals = new Map<string, InstanceInternal>()
+/** iframe contentWindow → instanceId（onWindowMessage 按来源路由） */
+const frameOwners = new Map<Window, string>()
+/** 已停止实例的残留 iframe（仍发来消息时回 HTML_APP_UNAVAILABLE） */
+const staleFrames = new WeakMap<Window, string>()
+/** 当前活跃会话 id（由 chat store 通过 setActiveMiniAppSession 同步；用于默认解析与旧 UI 兼容） */
+let activeSessionId: string | null = null
+/** 最近操作 / 最近 ready 的实例 id（默认目标解析与旧 UI 镜像） */
+let lastFocusedInstanceId: string | null = null
+
+/** 同一 sessionId + appId 得到稳定 instanceId（幂等） */
+export const instanceIdFor = (sessionId: string, appId: string): string =>
+  `${sessionId}::${appId}`
+
+export const getSessionInstances = (sessionId: string): MiniAppInstance[] => {
+  const map = useMiniApp.getState().instances
+  return Object.prototype.hasOwnProperty.call(map, sessionId) ? map[sessionId] : []
+}
+
+export const getSessionRunningCount = (sessionId: string): number =>
+  getSessionInstances(sessionId).length
+
+export const getRunningInstances = (sessionId?: string): MiniAppInstance[] => {
+  const map = useMiniApp.getState().instances
+  if (sessionId !== undefined) {
+    return getSessionInstances(sessionId)
+  }
+  return Object.values(map).flat()
+}
+
+/** 当前活跃会话 id（由 chat store 同步；未设置时为 null） */
+export const getActiveMiniAppSessionId = (): string | null => activeSessionId
+
+/** 当前活跃会话中的运行实例（未设置活跃会话时返回当前镜像实例） */
+export const getActiveMiniAppInstances = (): MiniAppInstance[] => {
+  if (activeSessionId) {
+    return getSessionInstances(activeSessionId)
+  }
+  const mirror = currentMirrorInstance()
+  return mirror ? [mirror] : []
+}
+
+export const getInstance = (instanceId: string): MiniAppInstance | undefined => {
+  for (const list of Object.values(useMiniApp.getState().instances)) {
+    const found = list.find((item) => item.instanceId === instanceId)
+    if (found) {return found}
+  }
+  return undefined
+}
+
+/** 获取实例对应的原始记录（含 injectedHtml，供 UI 渲染 srcdoc） */
+export const getInstanceRecord = (instanceId: string): MiniAppRecord | undefined =>
+  instanceInternals.get(instanceId)?.record
+
+/** 由 chat store 同步当前活跃会话（切换会话时旧 UI 兼容字段与默认工具目标随之切换） */
+export const setActiveMiniAppSession = (sessionId: string | null): void => {
+  if (activeSessionId === sessionId) {
+    return
+  }
+  activeSessionId = sessionId
+  syncLegacyToActive()
+}
+
+const writeInstances = (
+  update: (instances: Record<string, MiniAppInstance[]>) => Record<string, MiniAppInstance[]>
+) => {
+  useMiniApp.setState((state) => ({ instances: update(state.instances) }))
+}
+
+const patchInstanceState = (
+  instanceId: string,
+  patch: Partial<MiniAppInstance>
+): MiniAppInstance | undefined => {
+  let updated: MiniAppInstance | undefined
+  useMiniApp.setState((state) => {
+    let changed = false
+    const next: Record<string, MiniAppInstance[]> = {}
+    for (const [sessionId, list] of Object.entries(state.instances)) {
+      const mapped = list.map((item) => {
+        if (item.instanceId !== instanceId) {
+          return item
+        }
+        changed = true
+        updated = { ...item, ...patch }
+        return updated
+      })
+      next[sessionId] = mapped
+    }
+    return changed ? { instances: next } : state
+  })
+  if (updated && shouldMirror(updated)) {
+    syncLegacyFromInstance(updated)
+  }
+  return updated
+}
+
+const shouldMirror = (instance: MiniAppInstance): boolean => {
+  const mirror = currentMirrorInstance()
+  return mirror?.instanceId === instance.instanceId
+}
+
+/** 把旧单实例兼容字段同步到指定实例（null 表示无实例） */
+const syncLegacyFromInstance = (instance: MiniAppInstance | null): void => {
+  if (!instance) {
+    useMiniApp.setState({ ...LEGACY_CLOSED })
+    return
+  }
+  const internal = instanceInternals.get(instance.instanceId)
+  useMiniApp.setState({
+    activeId: instance.appId,
+    record: internal?.record ?? null,
+    status: instance.status === 'error' ? 'error' : instance.status,
+    error: instance.error,
+    title: instance.title,
+    actions: instance.actions,
+    state: instance.state,
+  })
+}
+
+/** 选当前镜像实例：优先活跃会话最近实例，否则最近操作实例 */
+const currentMirrorInstance = (): MiniAppInstance | null => {
+  if (activeSessionId) {
+    const list = getSessionInstances(activeSessionId)
+    if (list.length > 0) {
+      return list[list.length - 1] ?? null
+    }
+    // 活跃会话没有实例时不回退到其它会话的实例
+    return null
+  }
+  if (lastFocusedInstanceId) {
+    return getInstance(lastFocusedInstanceId) ?? null
+  }
+  return null
+}
+
+const syncLegacyToActive = (): void => {
+  syncLegacyFromInstance(currentMirrorInstance())
+}
+
+const pickFallbackFocused = (): string | null => {
+  const mirror = currentMirrorInstance()
+  if (mirror) {
+    return mirror.instanceId
+  }
+  const all = getRunningInstances()
+  return all.length > 0 ? (all[all.length - 1]?.instanceId ?? null) : null
+}
+
+export type RunMiniAppResult =
+  | { ok: true; instanceId: string; sessionId: string }
+  | { ok: false; code: string; message: string }
+
+/**
+ * 在指定会话中运行小程序：读记录 → 每会话上限 4（硬上限）→ 同会话同 appId 幂等 →
+ * 创建实例（loading）并自动把会话加入后台运行。
+ */
+export const runMiniAppInSession = async (
+  appId: string,
+  sessionId: string,
+  options: { record?: MiniAppRecord } = {}
+): Promise<RunMiniAppResult> => {
+  if (!sessionId) {
+    return { ok: false, code: 'SESSION_REQUIRED', message: '缺少会话 id' }
+  }
+  const record = options.record ?? (await getMiniApp(appId).catch(() => undefined))
   if (!record) {
-    useMiniApp.setState({ notice: { text: '小程序不存在或已被删除', error: true } })
+    debugLog({
+      category: 'lifecycle',
+      direction: 'info',
+      name: 'run',
+      ok: false,
+      summary: `运行失败：小程序不存在 (${appId})`,
+    })
+    return { ok: false, code: 'MINIAPP_NOT_FOUND', message: '小程序不存在或已被删除' }
+  }
+  const list = getSessionInstances(sessionId)
+  const existing = list.find((item) => item.appId === appId)
+  if (existing) {
+    lastFocusedInstanceId = existing.instanceId
+    if (activeSessionId === null || activeSessionId === sessionId) {
+      syncLegacyFromInstance(existing)
+    }
+    return { ok: true, instanceId: existing.instanceId, sessionId }
+  }
+  if (list.length >= MAX_MINIAPP_PER_SESSION) {
+    return {
+      ok: false,
+      code: 'MINIAPP_LIMIT_REACHED',
+      message: `每个会话最多同时运行 ${MAX_MINIAPP_PER_SESSION} 个小程序`,
+    }
+  }
+  const instanceId = instanceIdFor(sessionId, appId)
+  const instance: MiniAppInstance = {
+    instanceId,
+    appId,
+    sessionId,
+    status: 'loading',
+    title: record.title ?? '',
+    actions: record.actions ?? [],
+    state: null,
+    error: null,
+  }
+  instanceInternals.set(instanceId, { record, frame: null })
+  writeInstances((state) => {
+    const current = Object.prototype.hasOwnProperty.call(state, sessionId) ? state[sessionId] : []
+    return { ...state, [sessionId]: [...current, instance] }
+  })
+  lastFocusedInstanceId = instanceId
+  if (activeSessionId === null || activeSessionId === sessionId) {
+    syncLegacyFromInstance(instance)
+  }
+  noteSessionMiniApp(sessionId)
+  debugLog({
+    category: 'lifecycle',
+    direction: 'info',
+    name: 'run',
+    summary: `运行小程序「${record.name}」(${record.id}) in session ${sessionId}`,
+    payload: { id: record.id, name: record.name, sessionId, instanceId },
+  })
+  return { ok: true, instanceId, sessionId }
+}
+
+/**
+ * 停止单个实例：移除实例、拒绝其 pending 工具、清理 iframe 归属；
+ * 不影响同一会话中其它实例。
+ */
+export const stopMiniAppInstance = (instanceId: string): boolean => {
+  const instance = getInstance(instanceId)
+  if (!instance) {
+    return false
+  }
+  const internal = instanceInternals.get(instanceId)
+  if (internal?.frame) {
+    frameOwners.delete(internal.frame)
+    staleFrames.set(internal.frame, instanceId)
+  }
+  instanceInternals.delete(instanceId)
+  for (const [requestId, pending] of [...pendingTools]) {
+    if (pending.instanceId === instanceId) {
+      pendingTools.delete(requestId)
+      clearTimeout(pending.timer)
+      pending.reject(new BridgeError('HTML_APP_STALE', '小程序已关闭或切换'))
+    }
+  }
+  writeInstances((state) => {
+    const current = Object.prototype.hasOwnProperty.call(state, instance.sessionId)
+      ? state[instance.sessionId]
+      : []
+    const remaining = current.filter((item) => item.instanceId !== instanceId)
+    if (remaining.length > 0) {
+      return { ...state, [instance.sessionId]: remaining }
+    }
+    return Object.fromEntries(
+      Object.entries(state).filter(([sessionId]) => sessionId !== instance.sessionId)
+    )
+  })
+  if (lastFocusedInstanceId === instanceId) {
+    lastFocusedInstanceId = pickFallbackFocused()
+  }
+  syncLegacyToActive()
+  debugLog({
+    category: 'lifecycle',
+    direction: 'info',
+    name: 'stop',
+    summary: `停止小程序实例 (${instance.appId}) in session ${instance.sessionId}`,
+  })
+  return true
+}
+
+/** 停止指定会话中的某个 app 实例（幂等） */
+export const stopMiniAppInSession = (appId: string, sessionId: string): boolean => {
+  if (!sessionId || !appId) {
+    return false
+  }
+  return stopMiniAppInstance(instanceIdFor(sessionId, appId))
+}
+
+/** 停止指定会话中的全部实例，返回停止数量 */
+export const stopAllMiniAppsInSession = (sessionId: string): number => {
+  const list = getSessionInstances(sessionId)
+  let stopped = 0
+  for (const instance of list) {
+    if (stopMiniAppInstance(instance.instanceId)) {
+      stopped += 1
+    }
+  }
+  return stopped
+}
+
+/** 停止所有运行中的某个 app 实例（跨会话），返回停止数量 */
+export const stopInstancesByAppId = (appId: string): number => {
+  const targets = getRunningInstances().filter((item) => item.appId === appId)
+  let stopped = 0
+  for (const instance of targets) {
+    if (stopMiniAppInstance(instance.instanceId)) {
+      stopped += 1
+    }
+  }
+  return stopped
+}
+
+/** 停止所有运行中的实例（跨会话），返回停止数量 */
+export const stopAllMiniApps = (): number => {
+  const targets = getRunningInstances()
+  let stopped = 0
+  for (const instance of targets) {
+    if (stopMiniAppInstance(instance.instanceId)) {
+      stopped += 1
+    }
+  }
+  return stopped
+}
+
+/** 旧 UI 入口：打开小程序（在当前活跃会话中运行）；保留 options.keepPanel 语义 */
+export const openMiniApp = async (id: string, options?: { keepPanel?: boolean }): Promise<void> => {
+  let sessionId: string | null = activeSessionId
+  if (!sessionId) {
+    try {
+      const chatStore = await import('../chat/store.js')
+      sessionId = chatStore.useChatStore.getState().activeId
+    } catch {
+      sessionId = null
+    }
+  }
+  if (!sessionId) {
+    useMiniApp.setState({ notice: { text: '请先打开或创建一个会话', error: true } })
+    return
+  }
+  const result = await runMiniAppInSession(id, sessionId)
+  if (!result.ok) {
+    useMiniApp.setState({ notice: { text: result.message, error: true } })
     debugLog({
       category: 'lifecycle',
       direction: 'info',
       name: 'open',
       ok: false,
-      summary: `打开失败：小程序不存在或已被删除 (${id})`,
+      summary: `打开失败：${result.code} ${result.message} (${id})`,
     })
     return
   }
-  activeBridge.dispose()
-  useMiniApp.setState({
-    panelOpen: options?.keepPanel ?? true,
-    activeId: record.id,
-    record,
-    status: 'loading',
-    error: null,
-    title: record.title ?? '',
-    actions: record.actions ?? [],
-    state: null,
-  })
-  debugLog({
-    category: 'lifecycle',
-    direction: 'info',
-    name: 'open',
-    summary: `打开小程序「${record.name}」(${record.id})`,
-    payload: { id: record.id, name: record.name, bytes: record.originalBytes },
-  })
+  useMiniApp.setState({ panelOpen: options?.keepPanel ?? true })
 }
 
 export const reloadMiniApp = async (): Promise<void> => {
-  const id = useMiniApp.getState().activeId
-  if (id) {
-    debugLog({
-      category: 'lifecycle',
-      direction: 'info',
-      name: 'reload',
-      summary: `重新加载小程序 (${id})`,
-    })
-    await openMiniApp(id, { keepPanel: true })
+  const current = currentMirrorInstance()
+  if (!current) {
+    return
   }
-}
-
-export const closeMiniApp = () => {
-  const closingId = useMiniApp.getState().activeId
-  activeBridge.dispose()
-  if (closingId) {
-    debugLog({
-      category: 'lifecycle',
-      direction: 'info',
-      name: 'close',
-      summary: `关闭小程序 (${closingId})`,
-    })
-  }
-  useMiniApp.setState({
-    activeId: null,
-    record: null,
-    status: 'closed',
-    error: null,
-    title: '',
-    actions: [],
-    state: null,
+  const { appId, sessionId } = current
+  debugLog({
+    category: 'lifecycle',
+    direction: 'info',
+    name: 'reload',
+    summary: `重新加载小程序 (${appId}) in session ${sessionId}`,
   })
+  const panelOpen = useMiniApp.getState().panelOpen
+  stopMiniAppInstance(current.instanceId)
+  await runMiniAppInSession(appId, sessionId)
+  useMiniApp.setState({ panelOpen })
 }
 
-/** 宿主侧当前打开小程序的上下文（给 system prompt / 工具面用） */
+/** 旧 UI 入口：关闭当前活跃会话的当前实例（保留 session 其它实例与后台运行状态） */
+export const closeMiniApp = (): void => {
+  const current = currentMirrorInstance()
+  if (current) {
+    stopMiniAppInstance(current.instanceId)
+  } else {
+    syncLegacyFromInstance(null)
+  }
+}
+
+/** 宿主侧当前（活跃会话最近）小程序的上下文（给 system prompt / 旧工具面用） */
 export const getOpenMiniApp = () => {
-  const state = useMiniApp.getState()
-  if (!state.activeId || state.status === 'closed' || !state.record) {return null}
+  const instance = currentMirrorInstance()
+  if (!instance) {
+    return null
+  }
+  const internal = instanceInternals.get(instance.instanceId)
   return {
-    appId: state.activeId,
-    name: state.record.name,
-    title: state.title || state.record.title || state.record.name,
-    actions: state.actions,
-    state: state.state,
+    appId: instance.appId,
+    instanceId: instance.instanceId,
+    sessionId: instance.sessionId,
+    name: internal?.record.name ?? instance.appId,
+    title: instance.title || internal?.record?.title || internal?.record?.name || instance.appId,
+    actions: instance.actions,
+    state: instance.state,
   }
 }
 
 // ---------------------------------------------------------------------------
-// 桥：iframe ↔ 宿主
+// 桥：iframe ↔ 宿主（按实例路由）
 // ---------------------------------------------------------------------------
 
 type PendingTool = {
   resolve: (value: unknown) => void
   reject: (error: unknown) => void
   timer: ReturnType<typeof setTimeout>
+  instanceId: string
 }
 
 const pendingTools = new Map<string, PendingTool>()
 let toolSeq = 0
-let frameWindow: Window | null = null
 let hostChatInFlight = 0
 
-const postToFrame = (message: unknown) => {
+const postToInstance = (instanceId: string, message: unknown) => {
+  const frame = instanceInternals.get(instanceId)?.frame
+  if (!frame) {
+    return
+  }
   try {
-    frameWindow?.postMessage(message, '*')
+    frame.postMessage(message, '*')
   } catch {
     // frame 已卸载
   }
 }
 
-/** 小程序事件投递：宿主 → 当前打开的小程序 iframe（fde2e:miniapp:event） */
+// ---------------------------------------------------------------------------
+// 事件投递：someevents → 打开的小程序（按 appId 投递到所有运行实例）
+// ---------------------------------------------------------------------------
+
 export type MiniAppEventPayload = {
-  /** 订阅来源标识（miniapp:<appId>；v1 只有一个打开的小程序，直接投递到当前 frame） */
+  /** 订阅来源标识（miniapp:<appId>）；缺省投递到活跃会话的所有实例 */
   from?: string
   topic: string
   data: unknown
   seq: number
 }
 
-/** 记录哪些 miniapp:<appId> 来源曾订阅（用于诊断/未来多小程序路由） */
+/** 记录哪些 miniapp:<appId> 来源曾订阅（用于诊断/按 appId 路由） */
 const miniappFromTokens = new Set<string>()
 export const noteMiniAppFrom = (from: string) => {
   if (typeof from === 'string' && from.startsWith('miniapp:')) {
@@ -254,35 +602,51 @@ export const noteMiniAppFrom = (from: string) => {
 export const getSubscribedMiniAppTokens = (): string[] => [...miniappFromTokens]
 
 /**
- * 向打开的小程序投递 someevents 事件。未打开小程序时返回 false（事件丢弃但不报错）。
- * 边界（v1）：同一时刻仅一个打开的小程序，不按 appId 做多路路由；事件携带 from 供页面自判。
+ * 向运行中的小程序投递 someevents 事件（fde2e:miniapp:event）。
+ * - from=miniapp:<appId>：投递到所有会话中运行该 appId 的实例；
+ * - 无 from：投递到活跃会话的所有实例；
+ * - 没有匹配实例返回 false（事件丢弃但不报错）。
  */
 export const deliverMiniAppEvent = (event: MiniAppEventPayload): boolean => {
-  const state = useMiniApp.getState()
-  if (!frameWindow || !state.activeId || state.status === 'closed') {
+  const from = typeof event.from === 'string' ? event.from : ''
+  let targets: MiniAppInstance[] = []
+  if (from.startsWith('miniapp:')) {
+    const appId = from.slice('miniapp:'.length)
+    targets = getRunningInstances().filter((item) => item.appId === appId)
+  } else if (!from) {
+    targets = activeSessionId ? getSessionInstances(activeSessionId) : []
+  }
+  const message = {
+    type: MINIAPP_EVENT_MESSAGE,
+    ...(from ? { from } : {}),
+    topic: event.topic,
+    data: event.data,
+    seq: event.seq,
+  }
+  let delivered = 0
+  for (const instance of targets) {
+    if (!instanceInternals.get(instance.instanceId)?.frame) {
+      continue
+    }
+    postToInstance(instance.instanceId, message)
+    delivered += 1
+  }
+  if (delivered === 0) {
     debugLog({
       category: 'error',
       direction: 'in',
       name: 'event',
       ok: false,
-      summary: `事件未投递（小程序未打开）：${event.topic} #${event.seq}`,
+      summary: `事件未投递（无匹配实例）：${event.topic} #${event.seq}`,
     })
     return false
   }
-  const message = {
-    type: MINIAPP_EVENT_MESSAGE,
-    ...(event.from ? { from: event.from } : {}),
-    topic: event.topic,
-    data: event.data,
-    seq: event.seq,
-  }
-  postToFrame(message)
   debugLog({
     category: 'semantic',
     direction: 'in',
     name: 'event',
-    summary: `事件投递 ${event.topic} #${event.seq}（${event.from ?? 'miniapp'}）`,
-    payload: { topic: event.topic, seq: event.seq, from: event.from },
+    summary: `事件投递 ${event.topic} #${event.seq}（${from || 'active-session'} × ${delivered}）`,
+    payload: { topic: event.topic, seq: event.seq, from },
   })
   return true
 }
@@ -300,10 +664,49 @@ const debugLog = (
   return pushMiniAppDebugLog(entry)
 }
 
-/** 宿主调用 iframe 内工具（html_* 或 app:<action>） */
+export type RequestMiniAppToolOptions = {
+  /** 目标实例 id（最高优先级） */
+  instanceId?: string
+  /** 按 appId 解析目标（优先 opts.sessionId / 活跃会话；否则任一运行该 appId 的实例） */
+  appId?: string
+  /** 限定会话 */
+  sessionId?: string
+}
+
+/** 解析工具调用应发往的实例：显式 instanceId → appId → 会话最近实例 → 活跃会话最近实例 */
+const resolveTargetInstanceId = (opts: RequestMiniAppToolOptions): string | null => {
+  if (opts.instanceId) {
+    return instanceInternals.has(opts.instanceId) ? opts.instanceId : null
+  }
+  const sessionId = opts.sessionId ?? activeSessionId
+  if (opts.appId) {
+    const pool = getRunningInstances()
+    const candidates = pool.filter((item) => item.appId === opts.appId)
+    if (sessionId) {
+      const inSession = candidates.find((item) => item.sessionId === sessionId)
+      if (inSession) {return inSession.instanceId}
+    }
+    const focused = candidates.find((item) => item.instanceId === lastFocusedInstanceId)
+    if (focused) {return focused.instanceId}
+    return candidates[candidates.length - 1]?.instanceId ?? null
+  }
+  if (sessionId) {
+    const list = getSessionInstances(sessionId)
+    if (list.length > 0) {
+      return list[list.length - 1]?.instanceId ?? null
+    }
+  }
+  if (lastFocusedInstanceId && instanceInternals.has(lastFocusedInstanceId)) {
+    return lastFocusedInstanceId
+  }
+  return null
+}
+
+/** 宿主调用 iframe 内工具（html_* 或 app:<action>），按实例路由 */
 export const requestMiniAppTool = (
   name: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  opts: RequestMiniAppToolOptions = {}
 ): Promise<unknown> => {
   const startedAt = Date.now()
   const logging = debugEnabled()
@@ -332,7 +735,9 @@ export const requestMiniAppTool = (
       payload: { name, args },
     })
   }
-  if (!frameWindow) {
+  const instanceId = resolveTargetInstanceId(opts)
+  const frame = instanceId ? instanceInternals.get(instanceId)?.frame : null
+  if (!instanceId || !frame) {
     const error = new BridgeError('HTML_APP_UNAVAILABLE', '小程序未打开')
     logFailure(error, 0)
     return Promise.reject(error)
@@ -361,8 +766,8 @@ export const requestMiniAppTool = (
     pendingTools.set(requestId, { resolve, reject: (error: unknown) => {
       logFailure(error, Date.now() - startedAt)
       reject(error)
-    }, timer })
-    postToFrame({ type: MINIAPP_TOOL_MESSAGE, requestId, name, args })
+    }, timer, instanceId })
+    postToInstance(instanceId, { type: MINIAPP_TOOL_MESSAGE, requestId, name, args })
   }).then((result) => {
     if (logging) {
       pushMiniAppDebugLog({
@@ -379,30 +784,54 @@ export const requestMiniAppTool = (
   })
 }
 
-/** iframe 挂载后登记 contentWindow；卸载时调用 dispose */
-export const attachMiniAppFrame = (iframe: HTMLIFrameElement | null) => {
-  frameWindow = iframe ? iframe.contentWindow : null
-}
-
-/** 心跳式 ready 兜底：iframe 当前内容不重载时也标记 ready（onload 后调用） */
-export const markMiniAppLoaded = () => {
-  if (useMiniApp.getState().status === 'loading') {
-    useMiniApp.setState({ status: 'ready' })
+/**
+ * iframe 挂载后登记 contentWindow；卸载时调用 attachMiniAppFrame(instanceId, null)。
+ * 兼容旧 UI 的单参数调用：attachMiniAppFrame(iframe) 会绑定到当前镜像实例。
+ */
+export function attachMiniAppFrame(instanceId: string, iframe: HTMLIFrameElement | null): void
+export function attachMiniAppFrame(iframe: HTMLIFrameElement | null): void
+export function attachMiniAppFrame(
+  instanceIdOrIframe: string | HTMLIFrameElement | null,
+  iframe?: HTMLIFrameElement | null
+): void {
+  let instanceId: string | null
+  let targetFrame: HTMLIFrameElement | null
+  if (typeof instanceIdOrIframe === 'string') {
+    instanceId = instanceIdOrIframe
+    targetFrame = iframe ?? null
+  } else {
+    instanceId = currentMirrorInstance()?.instanceId ?? null
+    targetFrame = instanceIdOrIframe
+  }
+  if (!instanceId) {
+    return
+  }
+  const internal = instanceInternals.get(instanceId)
+  if (!internal) {
+    return
+  }
+  if (internal.frame) {
+    frameOwners.delete(internal.frame)
+    staleFrames.delete(internal.frame)
+  }
+  internal.frame = targetFrame ? targetFrame.contentWindow : null
+  if (internal.frame) {
+    frameOwners.set(internal.frame, instanceId)
+    staleFrames.delete(internal.frame)
   }
 }
 
-export class MiniAppBridge {
-  dispose() {
-    frameWindow = null
-    for (const pending of pendingTools.values()) {
-      clearTimeout(pending.timer)
-      pending.reject(new BridgeError('HTML_APP_STALE', '小程序已关闭或切换'))
-    }
-    pendingTools.clear()
+/** iframe onLoad 兜底：把 loading 实例标记 ready */
+export const markMiniAppLoaded = (instanceId?: string): void => {
+  const targetId = instanceId ?? currentMirrorInstance()?.instanceId
+  if (!targetId) {
+    return
+  }
+  const instance = getInstance(targetId)
+  if (instance?.status === 'loading') {
+    patchInstanceState(targetId, { status: 'ready' })
   }
 }
-
-export const activeBridge = new MiniAppBridge()
 
 // ---------------------------------------------------------------------------
 // host-call: FDE2E_HOST.call("chat", …)
@@ -411,10 +840,11 @@ export const activeBridge = new MiniAppBridge()
 const hostChatError = (code: string, detail?: string) =>
   detail ? `${code}: ${detail}` : code
 
-const handleHostCall = async (requestId: string, args: Record<string, unknown>) => {
+const handleHostCall = async (instanceId: string, requestId: string, args: Record<string, unknown>) => {
   const startedAt = Date.now()
   const respond = (ok: boolean, payload: { text?: string; error?: string }) => {
-    postToFrame(
+    postToInstance(
+      instanceId,
       ok
         ? { type: MINIAPP_HOST_RESULT_MESSAGE, requestId, ok: true, result: { text: payload.text ?? '' } }
         : { type: MINIAPP_HOST_RESULT_MESSAGE, requestId, ok: false, error: payload.error ?? 'CHAT_FAILED' }
@@ -517,16 +947,19 @@ const handleHostCall = async (requestId: string, args: Record<string, unknown>) 
 // WebMCP：iframe FDE2E_WEBMCP.listTools()/call(name,args) → 统一注册表
 // ---------------------------------------------------------------------------
 
-const sendWebMcpResult = (payload: {
-  requestId: string
-  ok: boolean
-  result?: unknown
-  error?: string
-  message?: string
-}) => {
+const sendWebMcpResult = (
+  instanceId: string,
+  payload: {
+    requestId: string
+    ok: boolean
+    result?: unknown
+    error?: string
+    message?: string
+  }
+) => {
   const built = buildWebMcpResultMessage(payload)
   if (!built) {
-    postToFrame({
+    postToInstance(instanceId, {
       type: MINIAPP_WEBMCP_RESULT_MESSAGE,
       requestId: payload.requestId,
       ok: false,
@@ -537,7 +970,7 @@ const sendWebMcpResult = (payload: {
   }
   const serialized = JSON.stringify(built)
   if (utf8ByteLength(serialized) > MINIAPP_WEBMCP_RESULT_MAX_BYTES) {
-    postToFrame({
+    postToInstance(instanceId, {
       type: MINIAPP_WEBMCP_RESULT_MESSAGE,
       requestId: payload.requestId,
       ok: false,
@@ -546,30 +979,33 @@ const sendWebMcpResult = (payload: {
     })
     return false
   }
-  postToFrame({ type: MINIAPP_WEBMCP_RESULT_MESSAGE, ...built })
+  postToInstance(instanceId, { type: MINIAPP_WEBMCP_RESULT_MESSAGE, ...built })
   return true
 }
 
-const handleWebMcpMessage = async (message: ReturnType<typeof parseWebMcpMessage>) => {
+const handleWebMcpMessage = async (
+  instanceId: string,
+  message: ReturnType<typeof parseWebMcpMessage>
+) => {
   if (!message) {
+    return
+  }
+  const internal = instanceInternals.get(instanceId)
+  if (!internal || !internal.frame) {
+    sendWebMcpResult(instanceId, {
+      requestId: message.requestId,
+      ok: false,
+      error: 'HTML_APP_UNAVAILABLE',
+      message: '小程序未打开',
+    })
     return
   }
   // 未知/不存在的工具统一稳定错误码（不依赖 registry 是否加载成功）
   if (message.op === 'call') {
     const name = message.name ?? ''
     const args = message.args ?? {}
-    const currentApp = useMiniApp.getState()
-    if (!frameWindow || !currentApp.activeId || currentApp.status === 'closed') {
-      sendWebMcpResult({
-        requestId: message.requestId,
-        ok: false,
-        error: 'HTML_APP_UNAVAILABLE',
-        message: '小程序未打开',
-      })
-      return
-    }
     if (utf8ByteLength(JSON.stringify(args)) > MINIAPP_WEBMCP_ARGS_MAX_BYTES) {
-      sendWebMcpResult({
+      sendWebMcpResult(instanceId, {
         requestId: message.requestId,
         ok: false,
         error: 'HTML_APP_TOO_LARGE',
@@ -581,7 +1017,7 @@ const handleWebMcpMessage = async (message: ReturnType<typeof parseWebMcpMessage
     try {
       registry = await import('../webmcp/registry.js')
     } catch {
-      sendWebMcpResult({
+      sendWebMcpResult(instanceId, {
         requestId: message.requestId,
         ok: false,
         error: 'WEBMCP_UNAVAILABLE',
@@ -590,7 +1026,7 @@ const handleWebMcpMessage = async (message: ReturnType<typeof parseWebMcpMessage
       return
     }
     if (!registry.getTool(name)) {
-      sendWebMcpResult({
+      sendWebMcpResult(instanceId, {
         requestId: message.requestId,
         ok: false,
         error: 'UNKNOWN_TOOL',
@@ -617,7 +1053,7 @@ const handleWebMcpMessage = async (message: ReturnType<typeof parseWebMcpMessage
             result = outcome.text
           }
         }
-        const ok = sendWebMcpResult({ requestId: message.requestId, ok: true, result })
+        const ok = sendWebMcpResult(instanceId, { requestId: message.requestId, ok: true, result })
         if (debugEnabled()) {
           pushMiniAppDebugLog({
             category: 'tool',
@@ -630,7 +1066,7 @@ const handleWebMcpMessage = async (message: ReturnType<typeof parseWebMcpMessage
           })
         }
       } else {
-        sendWebMcpResult({
+        sendWebMcpResult(instanceId, {
           requestId: message.requestId,
           ok: false,
           error: outcome.error ?? 'TOOL_ERROR',
@@ -651,7 +1087,7 @@ const handleWebMcpMessage = async (message: ReturnType<typeof parseWebMcpMessage
       const code = error && typeof error === 'object' && 'code' in error
         ? String((error as { code?: unknown }).code)
         : 'TOOL_ERROR'
-      sendWebMcpResult({
+      sendWebMcpResult(instanceId, {
         requestId: message.requestId,
         ok: false,
         error: code,
@@ -664,9 +1100,9 @@ const handleWebMcpMessage = async (message: ReturnType<typeof parseWebMcpMessage
     try {
       const registry = await import('../webmcp/registry.js')
       const tools = registry.getToolSummaries()
-      sendWebMcpResult({ requestId: message.requestId, ok: true, result: tools })
+      sendWebMcpResult(instanceId, { requestId: message.requestId, ok: true, result: tools })
     } catch (error) {
-      sendWebMcpResult({
+      sendWebMcpResult(instanceId, {
         requestId: message.requestId,
         ok: false,
         error: 'WEBMCP_UNAVAILABLE',
@@ -777,7 +1213,7 @@ export const triggerMiniAppPushChat = (text: string, system?: string): boolean =
 
 export const hasMiniAppPushChatListener = (): boolean => pushChatListener !== null
 
-/** 调试面板查询当前 active 状态 / 语义快照 */
+/** 调试面板查询当前 active 状态 / 语义快照（兼容旧 UI） */
 export const getMiniAppActiveSnapshot = () => {
   const state = useMiniApp.getState()
   return {
@@ -788,23 +1224,63 @@ export const getMiniAppActiveSnapshot = () => {
     error: state.error,
     actions: state.actions,
     state: state.state,
+    instances: state.instances,
   }
 }
 
 // ---------------------------------------------------------------------------
-// 全局 message 监听（只认当前 iframe 的 contentWindow）
+// 全局 message 监听（按 event.source 找到对应实例，只认已登记 iframe）
 // ---------------------------------------------------------------------------
 
 const onWindowMessage = (event: MessageEvent) => {
-  if (!frameWindow || event.source !== frameWindow) {
+  const source = event.source as Window | null
+  if (!source) {
     return
   }
   const data: unknown = event.data
   if (!data || typeof data !== 'object') {return}
-
   const messageType = typeof (data as { type?: unknown }).type === 'string'
     ? (data as { type: string }).type
     : ''
+  const mapped = frameOwners.get(source)
+  const resolvedInstanceId = mapped && instanceInternals.has(mapped) ? mapped : undefined
+  if (!resolvedInstanceId && staleFrames.has(source) && messageType === MINIAPP_WEBMCP_MESSAGE) {
+    // 已停止实例的残留 iframe：对 WebMCP 调用立即回稳定错误码（不让页面一直等超时）
+    const requestId = typeof (data as { requestId?: unknown }).requestId === 'string'
+      ? (data as { requestId: string }).requestId
+      : ''
+    if (requestId) {
+      try {
+        source.postMessage(
+          {
+            type: MINIAPP_WEBMCP_RESULT_MESSAGE,
+            requestId,
+            ok: false,
+            error: 'HTML_APP_UNAVAILABLE',
+            message: '小程序未打开',
+          },
+          '*'
+        )
+      } catch {
+        // frame 已卸载
+      }
+    }
+    return
+  }
+  if (!resolvedInstanceId) {
+    // 未登记/已停止实例的消息：保留协议错误日志（原有 WebMCP 协议错误可观测性）
+    if (messageType.startsWith('fde2e:miniapp:')) {
+      debugLog({
+        category: 'error',
+        direction: 'in',
+        name: 'message',
+        ok: false,
+        summary: `未知来源消息 ${messageType}，已忽略`,
+        payload: { requestId: (data as { requestId?: unknown }).requestId },
+      })
+    }
+    return
+  }
 
   const result = parseResultMessage(data)
   if (result) {
@@ -843,7 +1319,7 @@ const onWindowMessage = (event: MessageEvent) => {
 
   const webMcp = parseWebMcpMessage(data)
   if (webMcp) {
-    void handleWebMcpMessage(webMcp)
+    void handleWebMcpMessage(resolvedInstanceId, webMcp)
     return
   }
   if (messageType === MINIAPP_WEBMCP_MESSAGE) {
@@ -870,15 +1346,17 @@ const onWindowMessage = (event: MessageEvent) => {
       })
       return
     }
-    const current = useMiniApp.getState()
-    if (!current.activeId || !current.record) {return}
+    const instance = getInstance(resolvedInstanceId)
+    if (!instance) {return}
+    const internal = instanceInternals.get(resolvedInstanceId)
+    const appName = internal?.record.name ?? instance.appId
     if (debugEnabled()) {
       const actionNames = announcement.actions.map((action) => action.name).join(', ')
       pushMiniAppDebugLog({
         category: 'semantic',
         direction: 'in',
         name: announcement.kind,
-        summary: `${announcement.kind === 'ready' ? 'ready' : 'semantic'} · 标题「${announcement.title || current.title || current.record.name}」 · actions ${announcement.actions.length}${actionNames ? ` (${actionNames})` : ''} · state ${summarizeValue(announcement.state, 120)}`,
+        summary: `${announcement.kind === 'ready' ? 'ready' : 'semantic'} · 标题「${announcement.title || instance.title || appName}」 · actions ${announcement.actions.length}${actionNames ? ` (${actionNames})` : ''} · state ${summarizeValue(announcement.state, 120)}`,
         payload: {
           version: announcement.version,
           title: announcement.title,
@@ -887,20 +1365,27 @@ const onWindowMessage = (event: MessageEvent) => {
         },
       })
     }
-    useMiniApp.setState({
+    lastFocusedInstanceId = resolvedInstanceId
+    patchInstanceState(resolvedInstanceId, {
       status: 'ready',
       error: null,
-      title: announcement.title || current.title,
+      title: announcement.title || instance.title,
       actions: announcement.actions,
       state: announcement.state,
     })
-    void updateMiniAppMeta(current.activeId, {
+    if (internal) {
+      internal.record = {
+        ...internal.record,
+        title: announcement.title || internal.record.title,
+        actions: announcement.actions,
+      }
+    }
+    void updateMiniAppMeta(internal?.record.id ?? instance.appId, {
       title: announcement.title,
       actions: announcement.actions,
     }).then(() => {
-      // 刷新列表元信息（轻量）
       const meta = useMiniApp.getState().apps.map((item) =>
-        item.id === current.activeId
+        item.id === (internal?.record.id ?? instance.appId)
           ? {
               ...item,
               title: announcement.title || item.title,
@@ -915,7 +1400,7 @@ const onWindowMessage = (event: MessageEvent) => {
 
   const hostCall = parseHostCall(data)
   if (hostCall) {
-    void handleHostCall(hostCall.requestId, hostCall.args)
+    void handleHostCall(resolvedInstanceId, hostCall.requestId, hostCall.args)
     return
   }
   if (messageType === MINIAPP_HOST_CALL_MESSAGE) {
@@ -969,4 +1454,12 @@ export const wrapToolResultForModel = (value: unknown): { text: string; truncate
   return clampToolResult(marked)
 }
 
-export { parseResultMessage, parseAnnouncement, parseHostCall, parsePushChat, type RuntimeAction }
+export {
+  parseResultMessage,
+  parseAnnouncement,
+  parseHostCall,
+  parsePushChat,
+  type RuntimeAction,
+  type MiniAppRecord,
+  type MiniAppMeta,
+}

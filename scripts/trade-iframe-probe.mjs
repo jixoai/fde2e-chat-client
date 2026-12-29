@@ -218,14 +218,25 @@ vm.runInNewContext(runtime.MINIAPP_RUNTIME_SOURCE, sandbox, { filename: 'miniapp
 assert.equal(typeof iframeWindow.FDE2E_WEBMCP?.call, 'function')
 assert.equal(typeof iframeWindow.FDE2E_WEBMCP?.listTools, 'function')
 
-host.attachMiniAppFrame({ contentWindow: frameBridgeWindow })
-host.useMiniApp.setState({
-  activeId: 'html-probe',
-  status: 'ready',
-  record: { id: 'html-probe', name: 'probe', html: '', injectedHtml: '', originalHash: 'h', injectedHash: 'h', runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 },
-  actions: [],
-  state: null,
-})
+// 多实例：在当前活跃会话中运行一个 html-probe 实例（instanceId = `${session}::${appId}`）
+host.setActiveMiniAppSession('session-probe')
+const probeRecord = {
+  id: 'html-probe',
+  name: 'probe',
+  html: '',
+  injectedHtml: '',
+  originalHash: 'h',
+  injectedHash: 'h',
+  runtimeVersion: 2,
+  originalBytes: 1,
+  createdAt: 0,
+  updatedAt: 0,
+}
+const runResult = await host.runMiniAppInSession('html-probe', 'session-probe', { record: probeRecord })
+assert.equal(runResult.ok, true, JSON.stringify(runResult))
+const probeInstanceId = runResult.instanceId
+host.attachMiniAppFrame(probeInstanceId, { contentWindow: frameBridgeWindow })
+host.markMiniAppLoaded(probeInstanceId)
 
 // 1. listTools 经宿主注册表
 const toolsList = await Promise.race([
@@ -262,7 +273,7 @@ await assert.rejects(
 // 6. 事件投递：fde2e:miniapp:event 到达页面
 let onEventDetail = null
 iframeWindow.FDE2E_APP = { onEvent: (detail) => { onEventDetail = detail } }
-const delivered = host.deliverMiniAppEvent({ from: 'miniapp:trade-desk', topic: 'product:p1:orders', data: { type: 'order.paid', orderId: 'o1' }, seq: 7 })
+const delivered = host.deliverMiniAppEvent({ from: 'miniapp:html-probe', topic: 'product:p1:orders', data: { type: 'order.paid', orderId: 'o1' }, seq: 7 })
 assert.equal(delivered, true)
 await new Promise((r) => setTimeout(r, 10))
 const msgEvent = dispatchedEvents.find((e) => e.type === 'fde2e:miniapp:event')
@@ -272,23 +283,50 @@ assert.deepEqual(JSON.parse(JSON.stringify(msgEvent.data)), {
   topic: 'product:p1:orders',
   data: { type: 'order.paid', orderId: 'o1' },
   seq: 7,
-  from: 'miniapp:trade-desk',
+  from: 'miniapp:html-probe',
 })
 assert.deepEqual(JSON.parse(JSON.stringify(onEventDetail)), {
   type: 'fde2e:miniapp:event',
   topic: 'product:p1:orders',
   data: { type: 'order.paid', orderId: 'o1' },
   seq: 7,
-  from: 'miniapp:trade-desk',
+  from: 'miniapp:html-probe',
 })
 
-// 7. 未打开小程序时宿主拒绝调用（状态关闭但 frame 仍在，模拟关闭瞬间的残留调用）
-host.useMiniApp.setState({ activeId: null, status: 'closed', record: null })
+// 7. 停止实例后（残留 iframe 仍在）宿主拒绝调用：返回 HTML_APP_UNAVAILABLE
+host.stopMiniAppInstance(probeInstanceId)
 const closedResult = await iframeWindow.FDE2E_WEBMCP.call('probe_echo', { value: 1 }).then(
   () => ({ ok: true }),
   (error) => ({ ok: false, message: String(error.message) })
 )
 assert.equal(closedResult.ok, false)
 assert.match(closedResult.message, /HTML_APP_UNAVAILABLE/)
+assert.equal(host.getSessionRunningCount('session-probe'), 0, 'stopped instance removed')
 
-console.log('PROBE PASS: iframe FDE2E_WEBMCP listTools/call + event delivery + closed rejection ok')
+// 8. 每会话上限 4 + 幂等
+host.setActiveMiniAppSession('session-limit')
+const makeRecord = (id) => ({ id, name: id, html: '', injectedHtml: '', originalHash: id, injectedHash: id, runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 })
+const ids = []
+for (let i = 1; i <= 4; i += 1) {
+  const r = await host.runMiniAppInSession(`app-${i}`, 'session-limit', { record: makeRecord(`app-${i}`) })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  ids.push(r.instanceId)
+}
+const again = await host.runMiniAppInSession('app-1', 'session-limit', { record: makeRecord('app-1') })
+assert.equal(again.ok, true)
+assert.equal(again.instanceId, ids[0], 'same app in same session is idempotent')
+const fifth = await host.runMiniAppInSession('app-5', 'session-limit', { record: makeRecord('app-5') })
+assert.equal(fifth.ok, false)
+assert.equal(fifth.code, 'MINIAPP_LIMIT_REACHED')
+assert.match(fifth.message, /4/)
+assert.equal(host.getSessionRunningCount('session-limit'), 4)
+host.stopMiniAppInSession('app-2', 'session-limit')
+assert.equal(host.getSessionRunningCount('session-limit'), 3)
+const afterStop = await host.runMiniAppInSession('app-5', 'session-limit', { record: makeRecord('app-5') })
+assert.equal(afterStop.ok, true, 'slot freed after stop')
+assert.equal(host.getSessionRunningCount('session-limit'), 4)
+const stoppedAll = host.stopAllMiniAppsInSession('session-limit')
+assert.equal(stoppedAll, 4)
+assert.equal(host.getRunningInstances('session-limit').length, 0)
+
+console.log('PROBE PASS: iframe FDE2E_WEBMCP listTools/call + event delivery + closed rejection + 每会话上限 4/幂等 ok')

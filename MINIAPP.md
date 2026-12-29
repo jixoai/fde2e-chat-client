@@ -65,14 +65,65 @@ Always available (DOM-level):
 - `html_snapshot`, `html_click`, `html_type`, `html_key`, `html_scroll`,
   `html_wait`, `html_focus`
 
-When the open app declares `FDE2E_APP.listActions()`, the host also registers
-one tool per action named `app_<6-char app hash>_<action>`. Each action tool
-calls `FDE2E_APP.apply(action, args)` inside the iframe. Server-side
+When an open app in the active session declares `FDE2E_APP.listActions()`, the host
+also registers one tool per action named `app_<6-char app hash>_<action>` for each
+running instance (up to 4 per session). Each action tool calls
+`FDE2E_APP.apply(action, args)` inside that instance's iframe. Server-side
 `web_search_20250305` is added when the chat's smart-search toggle is on.
 
-The open app's name/title, action list and `getState()` snapshot (≤ 2000 chars)
-are injected into the system prompt so the model knows what it can drive. Tool
-results are marked untrusted and clamped to 8 KB.
+The active session's running apps (name/title, action list and `getState()` snapshot
+≤ 2000 chars) are injected into the system prompt so the model knows what it can drive.
+HTML/DOM tool results are marked untrusted and clamped to 8 KB.
+
+### Session runtime (multi-instance)
+
+- Apps run *per session*: `runMiniAppInSession(appId, sessionId)` creates an instance
+  (`instanceId = `${sessionId}::${appId}``, idempotent for the same app+session).
+  A session may run at most **4** apps (`MAX_MINIAPP_PER_SESSION = 4`); a 5th returns
+  `{ ok: false, code: 'MINIAPP_LIMIT_REACHED', message }`. Stopping an instance frees
+  the slot; each app in a session has its own sandboxed iframe and postMessage channel
+  (routed by `event.source`, so tools/events never cross instances).
+- Running an app in a session automatically puts that session into **background
+  running** (in-memory only, cleared on reload; pinned/closed via the sidebar menu or
+  the `session_set_background` tool). Sessions with conversation activity also join
+  background running for the current browser visit; the user can close a background
+  session without deleting it.
+- `deliverMiniAppEvent({ from: 'miniapp:<appId>', ... })` delivers `fde2e:miniapp:event`
+  to every running instance of that app across sessions; without `from` it goes to all
+  instances in the active session.
+- Legacy single-instance fields (`useMiniApp.activeId/record/status/...`) still mirror
+  the active session's most recent instance for old components.
+
+### Agent tools (WebMCP registry)
+
+All tools live in the unified registry (`getChatToolDefs()` feeds the AI loop and
+`window.FDE2E_WEBMCP.listTools()/call()` inside the iframe): `html_*`, `app_*`, `trade_*`,
+`someevents_*`, plus the agent runtime tools below (results are JSON strings clamped
+to 8 KB; `source: 'custom'` so they are not marked untrusted):
+
+- Mini-app manager: `miniapp_list`, `miniapp_get {id, includeHtml?}`,
+  `miniapp_create {html, name?, description?}`, `miniapp_update {id, name?, description?, html?}`
+  (metadata and/or source; source re-validated + re-injected, id kept), `miniapp_delete {id}`
+  (stops running instances first), `miniapp_run {id, sessionId?}` (defaults to the active
+  session; no active session → `NO_ACTIVE_SESSION`), `miniapp_stop {appId?, instanceId?, sessionId?}`,
+  `miniapp_list_running {sessionId?}`. Stable codes: `MINIAPP_NOT_FOUND`,
+  `MINIAPP_LIMIT_REACHED`, `NO_ACTIVE_SESSION`, `E_VALIDATION`, `E_INPUT_TOO_LARGE`.
+- Background sessions: `session_list {backgroundOnly?}`, `session_send_message {sessionId, text, fromSessionId?}`,
+  `session_stop {sessionId}`, `session_set_background {sessionId, background}`. Codes:
+  `SESSION_BUSY`, `SESSION_NOT_FOUND`.
+
+### Cross-session inbox (`session:inbox`)
+
+Every signed-in client keeps exactly one global event subscription
+`subid=session-inbox, from=session:inbox, topic=session:inbox` (created once, reused if
+already present, ignored on `409 E_SUBSCRIPTION_EXISTS`). `session_send_message`
+publishes `{ type: 'session.message', toSessionId, fromSessionId, text, messageId }` to
+`session:inbox` when the SSE stream is connected and always falls back to local routing
+with the same payload; delivery is deduplicated by `messageId`. The target session (loaded
+on demand) receives a `role=user` message with `name = session:<fromSessionId>` and body
+`[FROM session:<fromSessionId>]\n<text>`, which triggers a normal AI reply. A busy target
+returns `SESSION_BUSY` without interrupting its current turn. The global subscription also
+appears in the trade panel's Subscriptions tab (`from=session:inbox`).
 
 ## Message types (host ↔ iframe)
 
@@ -89,7 +140,8 @@ results are marked untrusted and clamped to 8 KB.
 Limits: tool args ≤ 32 KB, tool result ≤ 8 KB, tool timeout 6 s
 (`html_wait` 12 s), bridge message ≤ 64 KB, `pushChat` text ≤ 4 KB,
 host-call prompt ≤ 16 KB, system ≤ 4 KB, maxTokens 1..1024, host-call timeout 60 s,
-at most 2 concurrent host-call requests per app.
+at most 2 concurrent host-call requests per app; up to 4 running mini-apps per session
+(64 KB result cap for `FDE2E_WEBMCP.call`).
 
 ## Debug panel
 

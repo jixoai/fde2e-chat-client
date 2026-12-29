@@ -292,6 +292,7 @@ assert.equal(chat.getState().activeId, result.sessionId)
 {
   const mainWindow = globalThis.window
   // 把 host 的 window message 监听收到的事件源当作 frameWindow
+  let hostResult = null
   const frameWindow = {
     postMessage(message) {
       // host → iframe
@@ -300,8 +301,13 @@ assert.equal(chat.getState().activeId, result.sessionId)
       }
     },
   }
-  let hostResult = null
-  host.attachMiniAppFrame({ contentWindow: frameWindow })
+  // 多实例：在当前活跃会话中运行探针实例并挂载 iframe（instanceId = `${sessionId}::${appId}`）
+  host.setActiveMiniAppSession(chat.getState().activeId)
+  const runRes = await host.runMiniAppInSession('html-host', chat.getState().activeId, {
+    record: { id: 'html-host', name: 'host-probe', html: '', injectedHtml: '', originalHash: 'h', injectedHash: 'h', runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 },
+  })
+  assert.equal(runRes.ok, true, JSON.stringify(runRes))
+  host.attachMiniAppFrame(runRes.instanceId, { contentWindow: frameWindow })
   nextResponse = () => sseResponse(okFrames('宿主调用文本'))
   const fakeEvent = { type: 'message', source: frameWindow, data: { type: runtime.MINIAPP_HOST_CALL_MESSAGE, requestId: 'hc1', name: 'chat', args: { prompt: '宿主调用', maxTokens: 48 } } }
   mainWindow.dispatchEvent(fakeEvent)

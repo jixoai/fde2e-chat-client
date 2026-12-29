@@ -46,9 +46,17 @@ import {
 } from '../miniapp/host.js'
 import { buildToolErrorText } from '../miniapp/tools.js'
 import { executeTool, getChatToolDefs, registerTool } from '../webmcp/registry.js'
-import { useMiniApp } from '../miniapp/host.js'
+import {
+  getActiveMiniAppInstances,
+  getActiveMiniAppSessionId,
+  setActiveMiniAppSession,
+  useMiniApp,
+} from '../miniapp/host.js'
 import { registerTradeTools } from '../trade/tools.js'
 import { registerSomeEventsTools } from '../events/someevents.js'
+import { registerMiniAppManagerTools } from '../miniapp/managerTools.js'
+import { registerSessionTools } from './sessionTools.js'
+import { noteSessionActivity } from './backgroundSessions.js'
 import {
   toSessionSummary,
   type AssistantMessage,
@@ -618,6 +626,7 @@ export const sendMessage = (targetSessionId: string | null) => {
     ])
   }
   persist(sessionId)
+  noteSessionActivity(sessionId)
   clearSentDraft(targetSessionId)
   void streamReply(sessionId, reply, { history, question })
   return true
@@ -677,6 +686,7 @@ export const injectEventUserMessage = async (
     updatedAt: now,
   }))
   persist(sessionId)
+  noteSessionActivity(sessionId)
   void streamReply(sessionId, reply, { history, question })
   return { ok: true, sessionId, messageId: question.id, replyId: reply.id }
 }
@@ -913,11 +923,15 @@ const registerHtmlTools = () => {
 }
 
 const syncAppTools = () => {
-  const app = getOpenMiniApp()
-  const desired = new Map<string, { name: string; description: string }>()
-  if (app) {
-    for (const def of createSemanticToolDefinitions(app.appId, app.actions)) {
-      desired.set(def.name, { name: def.name, description: def.description })
+  // 活跃会话中的每个运行实例（最多 4 个）各自贡献 app_<token>_<action> 语义工具；
+  // 工具名由 appId 短哈希确定，执行时按 appId 解析到该实例（按实例路由，不串扰）。
+  const instances = getActiveMiniAppInstances()
+  const desired = new Map<string, { name: string; description: string; appId: string }>()
+  for (const instance of instances) {
+    for (const def of createSemanticToolDefinitions(instance.appId, instance.actions)) {
+      if (!desired.has(def.name)) {
+        desired.set(def.name, { name: def.name, description: def.description, appId: instance.appId })
+      }
     }
   }
   for (const [name, cleanup] of [...registeredAppTools]) {
@@ -936,15 +950,19 @@ const syncAppTools = () => {
       inputSchema: { type: 'object', properties: {}, additionalProperties: true },
       source: 'app',
       execute: async (args) => {
-        const current = getOpenMiniApp()
-        if (!current) {
+        const target = getActiveMiniAppInstances().find((item) => item.appId === def.appId)
+        if (!target) {
           throw new Error('HTML_APP_UNAVAILABLE')
         }
-        const action = actionForToolName(current.appId, current.actions, name)
+        const action = actionForToolName(target.appId, target.actions, name)
         if (action === null) {
           throw new Error('UNKNOWN_TOOL')
         }
-        return await requestMiniAppTool(`app:${action}`, args)
+        return await requestMiniAppTool(`app:${action}`, args, {
+          appId: target.appId,
+          sessionId: target.sessionId,
+          instanceId: target.instanceId,
+        })
       },
     })
     registeredAppTools.set(name, cleanup)
@@ -1082,13 +1100,23 @@ export const initToolRegistry = () => {
   registerHtmlTools()
   registerTradeTools()
   registerSomeEventsTools()
+  registerMiniAppManagerTools()
+  registerSessionTools()
   syncAppTools()
+  // 活跃会话变化时同步给小程序宿主（按会话多实例：getOpenMiniApp/默认工具目标/旧 UI 兼容字段）
+  setActiveMiniAppSession(useChatStore.getState().activeId)
+  useChatStore.subscribe((state) => {
+    setActiveMiniAppSession(state.activeId)
+  })
   useMiniApp.subscribe((state) => {
-    const signature = `${state.activeId ?? ''}|${state.status}|${state.actions.map((a) => a.name).join(',')}`
+    const active = getActiveMiniAppInstances()
+    const signature = `${getActiveMiniAppSessionId() ?? ''}|${active
+      .map((item) => `${item.instanceId}:${item.status}:${item.title}:${item.actions.map((a) => a.name).join(',')}`)
+      .join(';')}|${state.activeId ?? ''}|${state.status}`
     if (signature !== lastMiniAppSignature) {
       lastMiniAppSignature = signature
       syncAppTools()
-      if (state.status === 'closed' || state.status === 'loading') {
+      if (active.length === 0) {
         clearFrameTools()
       }
     }
@@ -1196,6 +1224,7 @@ const runRoundToolCalls = async (
  * tool_result 继续下一轮），流式增量按动画帧刷新内存，完成、失败或停止后落盘。
  */
 const streamReply = async (sessionId: string, initial: AssistantMessage, request: Request) => {
+  noteSessionActivity(sessionId)
   const controller = new AbortController()
   set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
   let reply = initial
@@ -1367,6 +1396,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       ),
     }))
     persist(sessionId)
+    noteSessionActivity(sessionId)
   }
 }
 
@@ -1575,6 +1605,7 @@ export const runHostChat = async (
     updatedAt: now,
   }))
   persist(sessionId)
+  noteSessionActivity(sessionId)
   trimSessionCache()
   const onExternalAbort = () => {
     getStreamController(sessionId)?.abort()

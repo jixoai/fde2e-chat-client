@@ -53,6 +53,7 @@ pnpm build
 - 流式回答、深度思考（含模型思考强度）、智能搜索与引用、停止/继续。
 - 附件粘贴、拖拽与选择（图片/文本内联）；Markdown、代码高亮、KaTeX、Mermaid。
 - 简体中文与英文、浅色/深色主题、移动端布局、输入框行内模型选择器、小程序面板与调试抽屉、顶部 fde2e LOGO、历史导入导出。
+- 智能体运行时：AI 工具可管理本地小程序（`miniapp_list/get/create/update/delete/run/stop/list_running`，仅存 IndexedDB）、每会话最多同时运行 4 个小程序、管理「后台运行」会话（`session_list/send_message/stop/set_background`，仅本页生命周期、侧栏置顶展示；会话中运行小程序或有对话即自动加入，用户可手动关闭）。跨会话消息通过单一全局订阅 `session:inbox` 路由注入。
 
 ## 数据
 
