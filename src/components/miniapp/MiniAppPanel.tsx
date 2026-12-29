@@ -326,11 +326,8 @@ const MiniAppList = ({ activeSessionId }: { activeSessionId: string | null }) =>
   }, [loaded])
 
   const runInActiveSession = async (appId: string): Promise<boolean> => {
-    if (!activeSessionId) {
-      setMiniAppNotice({ text: t('miniAppSelectSessionFirst'), error: true })
-      return false
-    }
-    const result = await runMiniAppInSession(appId, activeSessionId)
+    // 无活跃会话也直接运行：core 会在无活跃会话时自动新建会话并设为 active
+    const result = await runMiniAppInSession(appId, activeSessionId ?? '')
     if (!result.ok) {
       setMiniAppNotice({ text: result.message, error: true })
       return false
@@ -348,8 +345,8 @@ const MiniAppList = ({ activeSessionId }: { activeSessionId: string | null }) =>
         setMiniAppNotice({ text: result.message, error: true })
         continue
       }
-      if (result.id && activeSessionId) {
-        const runResult = await runMiniAppInSession(result.id, activeSessionId)
+      if (result.id) {
+        const runResult = await runMiniAppInSession(result.id, activeSessionId ?? '')
         if (!runResult.ok) {
           setMiniAppNotice({ text: runResult.message, error: true })
         }

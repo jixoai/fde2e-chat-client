@@ -22,6 +22,7 @@ import {
   type HiveOidcCallbackResult,
 } from '../services/hive.js'
 import { setMiniAppPanelOpen, stopAllMiniApps, useMiniApp } from '../services/miniapp/host.js'
+import { resetBackgroundSessions } from '../services/chat/backgroundSessions.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
 import { closeSearchPanel } from '../components/search/searchPanelState.js'
 import { SessionView } from '../components/session/SessionView.js'
@@ -107,11 +108,12 @@ export const App = () => {
 
   // 搜索结果面板只属于当前会话
   useEffect(closeSearchPanel, [activeId])
-  // 回到 Hive 登录引导时收起小程序面板并停止运行实例，避免未登录状态下残留在右侧
+  // 回到 Hive 登录引导时收起小程序面板、停止运行实例并重置后台运行集合，避免未登录状态下残留在右侧
   useEffect(() => {
     if (showHiveGate) {
       setMiniAppPanelOpen(false)
       stopAllMiniApps()
+      resetBackgroundSessions()
     }
   }, [showHiveGate])
   // 移动端选中会话、切换布局后收起抽屉
