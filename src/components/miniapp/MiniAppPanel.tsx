@@ -17,6 +17,7 @@ import {
   setMiniAppPanelOpen,
   stopMiniAppInstance,
   stopMiniAppInSession,
+  syncInstanceRecord,
   useMiniApp,
   type MiniAppInstance,
 } from '../../services/miniapp/host.js'
@@ -442,6 +443,8 @@ const MiniAppList = ({ activeSessionId }: { activeSessionId: string | null }) =>
       return
     }
     setEditingId(null)
+    // 同步运行中实例 record（名称/描述/注入内容），再刷新列表
+    syncInstanceRecord(result.record.id, result.record)
     await loadMiniApps()
     setMiniAppNotice({ text: t('miniAppSavedMeta') })
   }
