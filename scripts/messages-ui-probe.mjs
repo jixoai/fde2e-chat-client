@@ -119,7 +119,15 @@ const requiredTestIds = [
   'account-qr',
   'account-qr-svg',
   'account-qr-not-registered',
+  'account-qr-offline-toggle',
+  'account-qr-offline',
+  'account-qr-frame',
+  'account-qr-frame-svg',
   'account-qr-pager',
+  'account-qr-part',
+  'account-copy-fingerprint',
+  'account-copy-full-payload',
+  'account-key-fingerprint',
 ]
 for (const id of requiredTestIds) {
   assert.ok(uiHaystack.includes(`"${id}"`), `UI 缺少 data-testid: ${id}`)
@@ -216,6 +224,31 @@ assert.ok(accountUi.includes('data-testid="account-copy-id"'), '账户弹窗应�
 assert.ok(accountDialog.includes('IdentityQrBlock'), 'HiveAccountDialog 应挂载 IdentityQrBlock')
 // qrcode-generator 被引用（本地渲染）
 assert.ok(readDm('contactQr.ts').includes("import qrcode from 'qrcode-generator'"), 'contactQr 应引用 qrcode-generator')
+// 紧凑二维码载荷（单张 QR）：fde2e-contact-link（仅 accountId/username/keyFingerprint，公钥由目录取回）
+assert.ok(
+  readDm('contactQr.ts').includes("COMPACT_CONTACT_LINK_KIND = 'fde2e-contact-link'"),
+  'contactQr 应定义紧凑载荷 kind=fde2e-contact-link'
+)
+assert.ok(
+  readDm('contactQr.ts').includes('parseCompactContactLink') &&
+    readDm('contactQr.ts').includes('encodeCompactContactLink'),
+  'contactQr 应提供紧凑载荷 encode/parse'
+)
+const identityQrSrc = readDm('IdentityQr.tsx')
+assert.ok(identityQrSrc.includes('encodeCompactContactLink'), '账户二维码应默认使用紧凑载荷')
+assert.ok(identityQrSrc.includes("renderQrSvg(compactPayload, 'M')"), '紧凑载荷应以高容错 M 级单张渲染')
+assert.ok(identityQrSrc.includes('data-qr-mode="compact"'), '默认单张二维码应标记 data-qr-mode=compact')
+assert.ok(identityQrSrc.includes('dmMyQrOfflineShow'), '完整载荷应折叠为离线兜底入口')
+// 加好友：紧凑载荷 → getMessageKey 取公钥 → 指纹校验 → 组装完整卡片再 addContact
+const addDialogSrc = readDm('AddContactDialog.tsx')
+assert.ok(addDialogSrc.includes('getMessageKey'), '加好友应通过公钥目录取回公钥')
+assert.ok(
+  addDialogSrc.includes('entry.keyFingerprint !== link.keyFingerprint'),
+  '加好友应校验紧凑载荷指纹与目录公钥指纹一致'
+)
+assert.ok(addDialogSrc.includes('FingerprintMismatchError'), '指纹不一致应显式报错')
+assert.ok(addDialogSrc.includes('parseCompactContactLink'), '加好友应识别紧凑载荷')
+assert.ok(addDialogSrc.includes('assembleContactQrFrames'), '加好友应保留多段分帧兜底')
 // 能力门：面板/组件不使用 accountType 身份枚举
 assert.ok(!/accountType\s*===/.test(allDmUi), 'UI 不应使用 accountType 身份枚举')
 // E2EE_LOCKED 自动打开解锁对话框
@@ -313,6 +346,36 @@ const payloadB = dmContacts.encodeContactQr(cardB)
 assert.ok(payloadB.length > 2900, `真实身份载荷应超过单 QR 容量（实际 ${payloadB.length} 字符）`)
 assert.equal(contactQr.canEncodeQr(payloadB), false, '完整载荷不可塞进单 QR')
 
+// 紧凑载荷（单张 QR）：仅 accountId/username/keyFingerprint
+const compactB = contactQr.encodeCompactContactLink({
+  accountId: B_ID,
+  username: 'bob',
+  keyFingerprint: keyB.keyFingerprint,
+})
+assert.ok(compactB.length < 250, `紧凑载荷应约 150 字符（实际 ${compactB.length}）`)
+assert.ok(contactQr.canEncodeQr(compactB), '紧凑载荷应可单张 QR 编码')
+for (const ec of ['L', 'M', 'Q', 'H']) {
+  const svg = contactQr.renderQrSvg(compactB, ec)
+  assert.ok(svg.startsWith('<svg') && svg.includes('<path d="M'), `紧凑载荷应可按 ${ec} 级渲染 SVG`)
+}
+const compactParsed = contactQr.parseCompactContactLink(compactB)
+assert.ok(compactParsed, '紧凑载荷应可解析')
+assert.equal(compactParsed.accountId, B_ID)
+assert.equal(compactParsed.username, 'bob')
+assert.equal(compactParsed.keyFingerprint, keyB.keyFingerprint)
+assert.equal(compactParsed.kind, 'fde2e-contact-link')
+assert.equal(contactQr.parseCompactContactLink('{bad json'), null, '非法 JSON 紧凑载荷应拒绝')
+assert.equal(
+  contactQr.parseCompactContactLink({ ...compactParsed, keyFingerprint: 'short' }),
+  null,
+  '指纹长度非 22 的紧凑载荷应拒绝'
+)
+assert.equal(
+  contactQr.parseCompactContactLink({ ...compactParsed, kind: 'fde2e-contact' }),
+  null,
+  '非紧凑 kind 不应被 parseCompactContactLink 接受'
+)
+// 完整载荷仍保留多段分帧兜底
 const frames = contactQr.splitContactQrPayload(payloadB)
 assert.ok(frames.length >= 2, `应拆为多帧（实际 ${frames.length} 帧）`)
 for (const [index, frame] of frames.entries()) {
@@ -854,22 +917,41 @@ try {
   await waitFor(`document.querySelector('[data-testid="dm-locked"]')`, 8_000, 'dm-locked')
   shotFiles.push(await screenshot('01-desktop-empty-locked'))
 
-  // 2) 二维码粘贴加好友（B 的多段帧逐帧粘贴 → 汇总重组）
+  // 2) 紧凑二维码（单张 QR）粘贴加好友：查公钥目录 + 指纹校验后添加（B）
   await clickTestId('dm-add-contact')
   await waitFor(`document.querySelector('[data-testid="dm-add-qr-input"]')`, 6_000, 'add qr input')
-  for (const [index, frame] of frames.entries()) {
-    await setNativeValue('dm-add-qr-input', frame)
-    await clickTestId('dm-add-qr-submit')
-    if (index < frames.length - 1) {
-      await waitFor(`document.querySelector('[data-testid="dm-add-qr-frame-hint"]')`, 4_000, 'qr frame hint')
-    }
-  }
+  await setNativeValue('dm-add-qr-input', compactB)
+  await clickTestId('dm-add-qr-submit')
   await waitFor(
     `document.querySelector('[data-testid="dm-thread-item"][data-contact-id="${B_ID}"]')`,
     8_000,
-    'B thread item after QR add'
+    'B thread item after compact QR add'
   )
   await waitFor(`!document.querySelector('[data-testid="dm-add-qr-input"]')`, 4_000, 'add dialog closed')
+  // 2b) 紧凑载荷指纹不匹配 → 显式报错（不静默）；随后仍可用离线分帧兜底添加
+  const badCompactC = contactQr.encodeCompactContactLink({
+    accountId: C_ID,
+    username: 'carol',
+    keyFingerprint: 'AAAAAAAAAAAAAAAAAAAAAA',
+  })
+  await clickTestId('dm-add-contact')
+  await waitFor(`document.querySelector('[data-testid="dm-add-qr-input"]')`, 6_000, 'add qr input mismatch')
+  await setNativeValue('dm-add-qr-input', badCompactC)
+  await clickTestId('dm-add-qr-submit')
+  await waitFor(`document.querySelector('[data-testid="dm-add-error"]')`, 6_000, 'fingerprint mismatch error')
+  const mismatchText = await evaluate(
+    `document.querySelector('[data-testid="dm-add-error"]').textContent`
+  )
+  assert.ok(
+    mismatchText.includes('指纹') && mismatchText.includes('不一致'),
+    `指纹不一致应显示错误（实际: ${mismatchText}）`
+  )
+  assert.ok(
+    await evaluate(`Boolean(document.querySelector('[data-testid="dm-add-qr-input"]'))`),
+    '指纹不一致时不应关闭弹窗'
+  )
+  await clickTestId('dm-add-cancel')
+  await waitFor(`!document.querySelector('[data-testid="dm-add-qr-input"]')`, 4_000, 'add dialog closed mismatch')
 
   // 3) ID / 用户名加好友（C）
   await clickTestId('dm-add-contact')
@@ -1152,23 +1234,34 @@ try {
   await waitFor(`document.querySelector('[data-testid="account-qr-svg"] svg')`, 8_000, 'account-qr-svg rendered')
   const accountIdText = await evaluate(`document.querySelector('[data-testid="account-id"]').textContent`)
   assert.equal(accountIdText, A_ID, '账户 ID 应展示当前账号')
-  const partTotal = Number(
-    await evaluate(`document.querySelector('[data-testid="account-qr-svg"]').getAttribute('data-part-total')`)
+  // 默认：单张紧凑二维码（无分页大图）
+  const qrMode = await evaluate(
+    `document.querySelector('[data-testid="account-qr-svg"]').getAttribute('data-qr-mode')`
   )
-  assert.ok(partTotal >= 2, `真实身份载荷应分多段展示（实际 ${partTotal} 段）`)
+  assert.equal(qrMode, 'compact', '账户二维码默认应为单张紧凑模式')
+  assert.ok(
+    !(await evaluate(`Boolean(document.querySelector('[data-testid="account-qr-pager"]'))`)),
+    '默认单张二维码不应展示分页器'
+  )
+  const expectedCompactA = contactQr.encodeCompactContactLink({
+    accountId: A_ID,
+    username: 'alice',
+    keyFingerprint: keyA.keyFingerprint,
+  })
   const payloadLen = Number(
     await evaluate(`document.querySelector('[data-testid="account-qr-svg"]').getAttribute('data-payload-length')`)
   )
-  assert.equal(payloadLen, dmContacts.encodeContactQr({
-    v: 1,
-    kind: 'fde2e-contact',
-    accountId: A_ID,
-    username: 'alice',
-    displayName: 'Alice',
-    publicKeyEnc: keyA.publicKeyEnc,
-    publicKeySign: keyA.publicKeySign,
-    keyFingerprint: keyA.keyFingerprint,
-  }).length, 'payload 长度应与本地生成一致')
+  assert.equal(payloadLen, expectedCompactA.length, '紧凑载荷长度应与本地生成一致')
+  assert.ok(payloadLen < 250, `紧凑载荷应约 150 字符（实际 ${payloadLen}）`)
+  assert.equal(
+    await evaluate(`document.querySelector('[data-testid="account-key-fingerprint"]').textContent`),
+    keyA.keyFingerprint,
+    '二维码下方应显示公钥指纹'
+  )
+  assert.ok(
+    await evaluate(`Boolean(document.querySelector('[data-testid="account-copy-fingerprint"]'))`),
+    '应有复制指纹按钮'
+  )
   shotFiles.push(await screenshot('05-desktop-account-qr'))
   // 截取二维码区域（用于 Vision 解码校验）
   const qrRect = await evaluate(`(() => {
@@ -1182,13 +1275,22 @@ try {
     width: qrRect.width + 8,
     height: qrRect.height + 8,
   })
-  // 翻页
+  // 离线兜底：展开完整载荷（多段分帧仍保留）
+  await clickTestId('account-qr-offline-toggle')
+  await waitFor(`document.querySelector('[data-testid="account-qr-frame-svg"] svg')`, 6_000, 'offline frame svg')
+  const partTotal = Number(
+    await evaluate(`document.querySelector('[data-testid="account-qr-frame-svg"]').getAttribute('data-part-total')`)
+  )
+  assert.ok(partTotal >= 2, `离线完整载荷应分多段展示（实际 ${partTotal} 段）`)
   await clickTestId('account-qr-next')
   await waitFor(
     `document.querySelector('[data-testid="account-qr-part"]').textContent.includes('2/${partTotal}')`,
     4_000,
     'qr pager next'
   )
+  shotFiles.push(await screenshot('09-account-offline-payload'))
+  await clickTestId('account-qr-offline-toggle')
+  await waitFor(`!document.querySelector('[data-testid="account-qr-frame-svg"]')`, 4_000, 'offline payload collapsed')
   // 二维码内容解码校验（可选：本机 Swift + Vision；不可用则跳过）
   let decodedQr = null
   if (existsSync('/usr/bin/swift')) {
@@ -1230,10 +1332,12 @@ exit(3)
     }
   }
   if (decodedQr) {
-    const frame = contactQr.parseContactQrFrame(decodedQr)
-    assert.ok(frame, '截图二维码应可解码为 confact frame')
-    assert.equal(frame.total, partTotal, '解码帧 total 应与页面段数一致')
-    assert.equal(frame.keyFingerprint, keyA.keyFingerprint, '解码帧指纹应为当前账号')
+    const compact = contactQr.parseCompactContactLink(decodedQr)
+    assert.ok(compact, `截图二维码应可解码为紧凑载荷（实际: ${decodedQr.slice(0, 120)}）`)
+    assert.equal(compact.kind, 'fde2e-contact-link')
+    assert.equal(compact.accountId, A_ID, '解码内容应含当前账号 ID')
+    assert.equal(compact.username, 'alice', '解码内容应含用户名')
+    assert.equal(compact.keyFingerprint, keyA.keyFingerprint, '解码内容应含当前账号指纹')
   } else {
     console.log('WARN: Vision 二维码解码不可用，跳过截图解码校验')
   }

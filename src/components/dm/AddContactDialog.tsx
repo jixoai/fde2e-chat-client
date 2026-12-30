@@ -1,13 +1,23 @@
 import clsx from 'clsx'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import { addContact, parseContactQr, type DmContact } from '../../services/dm/index.js'
+import {
+  addContact,
+  encodeContactQr,
+  getMessageKey,
+  parseContactQr,
+  type DmContact,
+} from '../../services/dm/index.js'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { showToast } from '../base/toastState.js'
 import { dmAddErrorText } from './dmFormat.js'
 import { closeAddContact, useDmUiState } from './dmUiState.js'
-import { assembleContactQrFrames, parseContactQrFrame } from './contactQr.js'
+import {
+  assembleContactQrFrames,
+  parseCompactContactLink,
+  parseContactQrFrame,
+} from './contactQr.js'
 import styles from './Messages.module.css'
 
 type AddTab = 'qr' | 'id'
@@ -21,6 +31,15 @@ type QrFrameState = {
 const isBarcodeDetectorAvailable = (): boolean =>
   typeof window !== 'undefined' &&
   typeof (window as unknown as { BarcodeDetector?: unknown }).BarcodeDetector === 'function'
+
+/** 加好友本地错误：紧凑载荷指纹与服务器公钥目录不一致（防中间人/过期密钥） */
+class FingerprintMismatchError extends Error {
+  readonly code = 'FINGERPRINT_MISMATCH'
+  constructor() {
+    super('二维码指纹与服务器上的公钥指纹不一致')
+    this.name = 'FingerprintMismatchError'
+  }
+}
 
 /** 添加联系人弹窗：粘贴身份二维码内容 / 输入账号 ID 或用户名（可选摄像头扫码） */
 export const AddContactDialog = () => {
@@ -73,6 +92,10 @@ export const AddContactDialog = () => {
   }
 
   const showError = (err: unknown) => {
+    if (err instanceof FingerprintMismatchError) {
+      setError(t('dmAddErrorFingerprintMismatch'))
+      return
+    }
     setError(dmAddErrorText(err, idText.trim() || qrText.trim()))
   }
 
@@ -82,6 +105,30 @@ export const AddContactDialog = () => {
     framesRef.current = null
     showToast(t('dmAddSuccess', { name: contact.displayName || contact.username }))
     closeAddContact()
+  }
+
+  /** 紧凑载荷（fde2e-contact-link）：从公钥目录取回公钥，校验指纹一致后组装完整 v1 载荷再添加 */
+  const addByCompactLink = async (compactText: string): Promise<DmContact> => {
+    const link = parseCompactContactLink(compactText)
+    if (!link) {
+      throw new Error('紧凑载荷不合法')
+    }
+    const entry = await getMessageKey(link.accountId)
+    if (entry.keyFingerprint !== link.keyFingerprint) {
+      throw new FingerprintMismatchError()
+    }
+    const fullCard = {
+      v: 1 as const,
+      kind: 'fde2e-contact' as const,
+      accountId: entry.accountId || link.accountId,
+      username: link.username || entry.username,
+      publicKeyEnc: entry.kemPublicKey,
+      publicKeySign: entry.signPublicKey,
+      keyFingerprint: entry.keyFingerprint,
+    }
+    // 先按服务层同一规则校验完整载荷（指纹/公钥形状），再组装传给 addContact
+    parseContactQr(fullCard)
+    return addContact({ qr: encodeContactQr(fullCard) })
   }
 
   const addByQr = async (text: string) => {
@@ -96,7 +143,13 @@ export const AddContactDialog = () => {
     setBusy(true)
     setError(null)
     try {
-      // 先按 v1 身份载荷解析；若为分帧载荷则累积后再解析
+      // 1) 紧凑载荷（单张二维码默认）：查公钥目录 + 指纹校验
+      if (parseCompactContactLink(trimmed)) {
+        const contact = await addByCompactLink(trimmed)
+        finishAdded(contact)
+        return
+      }
+      // 2) 离线兜底：分帧载荷累积重组为完整 v1 载荷
       const frame = parseContactQrFrame(trimmed)
       let payload = trimmed
       if (frame) {

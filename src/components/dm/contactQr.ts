@@ -1,15 +1,20 @@
 /**
- * 身份二维码帧拆分/重组与本地渲染（纯函数，无 React）。
+ * 身份二维码载荷工具与本地渲染（纯函数，无 React）。
  *
- * v1 contact card 载荷含两个抗量子公钥（ML-KEM-768 1184B + ML-DSA-65 1952B，base64url 后
- * 约 4180 字符），完整 JSON 约 4.3KB，超过 QR 版本 40-L 单码 2953 字节上限，因此按固定
- * 字符数拆成多帧；每帧为一小段 JSON，携带 keyFingerprint / index / total 以便扫码端重组。
- * 若载荷本身能装进单码（如测试用短载荷），则直接编码原文，不做分帧。
+ * 默认的「紧凑二维码」载荷只含 `{v:1, kind:'fde2e-contact-link', accountId, username,
+ * keyFingerprint}`（约 150 字符）：公钥本身在 Hive `GET /api/chat/message-keys/{accountId}`
+ * 公钥目录（服务端只存公开信息），扫码方取回公钥后用 keyFingerprint 校验，单张 QR 高容错即可。
+ *
+ * 完整 v1 contact card 载荷含两个抗量子公钥（ML-KEM-768 1184B + ML-DSA-65 1952B，base64url 后
+ * 约 4180 字符），完整 JSON 约 4.3KB，超过 QR 版本 40-L 单码 2953 字节上限；作为离线兜底
+ * 保留多段分帧（splitContactQrPayload），扫码端可累积重组。
  */
 import qrcode from 'qrcode-generator'
 
 export const CONTACT_QR_FRAME_KIND = 'fde2e-contact-frame'
 export const CONTACT_QR_CHUNK_CHARS = 1000
+export const COMPACT_CONTACT_LINK_KIND = 'fde2e-contact-link'
+export const FULL_CONTACT_CARD_KIND = 'fde2e-contact'
 
 export type ContactQrFrame = {
   v: 1
@@ -18,6 +23,15 @@ export type ContactQrFrame = {
   index: number
   total: number
   data: string
+}
+
+/** 紧凑身份二维码载荷：单张 QR（公钥由扫码方从 directory 取回并校验指纹）。 */
+export type CompactContactLink = {
+  v: 1
+  kind: typeof COMPACT_CONTACT_LINK_KIND
+  accountId: string
+  username: string
+  keyFingerprint: string
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -35,13 +49,66 @@ export const canEncodeQr = (text: string): boolean => {
   }
 }
 
-/** 本地渲染 SVG（cellSize=4，白底；scalable 由 CSS 自适应宽度）。 */
-export const renderQrSvg = (text: string): string => {
-  const qr = qrcode(0, 'L')
+/** 本地渲染 SVG（cellSize=4，白底；scalable 由 CSS 自适应宽度）。level 缺省 'L'（完整载荷用）。 */
+export const renderQrSvg = (text: string, level: 'L' | 'M' | 'Q' | 'H' = 'L'): string => {
+  const qr = qrcode(0, level)
   qr.addData(text)
   qr.make()
   return qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true })
 }
+
+/** 构造紧凑载荷字符串（accountId / username / keyFingerprint 三项均必填）。 */
+export const encodeCompactContactLink = (input: {
+  accountId: string
+  username: string
+  keyFingerprint: string
+}): string => {
+  const link: CompactContactLink = {
+    v: 1,
+    kind: COMPACT_CONTACT_LINK_KIND,
+    accountId: input.accountId.trim(),
+    username: input.username.trim(),
+    keyFingerprint: input.keyFingerprint.trim(),
+  }
+  return JSON.stringify(link)
+}
+
+/** 解析紧凑载荷（对象或 JSON 字符串）；非紧凑载荷/字段非法返回 null。 */
+export const parseCompactContactLink = (value: unknown): CompactContactLink | null => {
+  let record: unknown = value
+  if (typeof value === 'string') {
+    try {
+      record = JSON.parse(value)
+    } catch {
+      return null
+    }
+  }
+  if (!isRecord(record)) {
+    return null
+  }
+  const { v, kind, accountId, username, keyFingerprint } = record
+  if (v !== 1 || kind !== COMPACT_CONTACT_LINK_KIND) {
+    return null
+  }
+  if (typeof accountId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(accountId.trim())) {
+    return null
+  }
+  if (typeof username !== 'string' || username.trim().length === 0 || username.length > 128) {
+    return null
+  }
+  if (typeof keyFingerprint !== 'string' || keyFingerprint.length !== 22) {
+    return null
+  }
+  return {
+    v: 1,
+    kind: COMPACT_CONTACT_LINK_KIND,
+    accountId: accountId.trim(),
+    username: username.trim(),
+    keyFingerprint,
+  }
+}
+
+export const isCompactContactLink = (value: unknown): boolean => parseCompactContactLink(value) !== null
 
 const readFingerprint = (payload: string): string => {
   try {
