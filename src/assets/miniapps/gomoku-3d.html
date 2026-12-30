@@ -1674,6 +1674,13 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
       playPlaceSound();
     }
     render({ animateIndex: index });
+    /* 事件通知：人类落子（run:false）+ 终局（kind:'result'，run:true）；AI 工具落子由 AI 回合卡片承担，不重复发事件 */
+    if (actor !== "ai") {
+      emitHumanMoveEvent(move);
+    }
+    if (state.status !== "playing") {
+      emitResultEvent(move);
+    }
     return {
       ok: true,
       move: { row: row, col: col, index: index, color: color, label: move.label, actor: move.actor },
@@ -1784,6 +1791,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     state.aiError = null;
     render();
     playWinSound(winner === "b" ? "win" : "lose");
+    emitResultEvent(null);
     return { ok: true, winner: winner, result: "resign" };
   }
 
@@ -1802,6 +1810,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     state.aiError = null;
     render();
     playDrawSound();
+    emitResultEvent(null);
     return { ok: true, result: "draw" };
   }
 
@@ -2143,6 +2152,74 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     }
   }
 
+  function currentInstanceId() {
+    try {
+      var host = window.FDE2E_HOST;
+      return host && typeof host.instanceId === "string" ? host.instanceId : "";
+    } catch (error) {
+      return "";
+    }
+  }
+
+  /* 通知失败（HOST_UNAVAILABLE/CHAT_BUSY 等）绝不阻塞游戏或抛未处理 rejection */
+  function gameNotify(notice, options) {
+    if (!hostNotifyAvailable()) return;
+    try {
+      var instanceId = currentInstanceId();
+      var payload = instanceId && !notice.instanceId ? Object.assign({ instanceId: instanceId }, notice) : notice;
+      var request = window.FDE2E_HOST.notify(payload, options);
+      if (request && typeof request.catch === "function") request.catch(function () {});
+    } catch (error) {
+      /* ignore */
+    }
+  }
+
+  function gameResultLabel() {
+    if (state.status === "draw") return "和棋";
+    if (state.status === "won") return colorName(state.winner) + "胜 · " + lineDirectionLabel(state.winningLine);
+    if (state.status === "resigned") return colorName(state.winner) + "胜 · 认输";
+    return "对局结束";
+  }
+
+  /* 人类落子事件通知（run:false 仅写卡片+通知，不触发模型行动；AI 行动由 AI 回合通知卡片承担） */
+  function emitHumanMoveEvent(move) {
+    if (state.mode !== "ai") return;
+    if (!move) return;
+    var side = colorName(move.color);
+    var shortDesc = side + " " + move.label + "（" + move.row + "," + move.col + "）· 第 " + state.history.length + " 手";
+    var description = shortDesc + "；当前棋盘（B=黑，W=白，.=空）：\n" + buildBoardRowsText(state.cells);
+    gameNotify({
+      app: "gomoku-3d",
+      name: side + "落子",
+      shortDescription: shortDesc,
+      description: description,
+      text: shortDesc,
+      kind: "move"
+    }, { run: false });
+  }
+
+  /* 终局结果通知（kind:'result'，run:true 让智能体可做收尾总结；失败/忙时静默忽略） */
+  function emitResultEvent(move) {
+    if (state.mode !== "ai") return;
+    if (state.status === "playing") return;
+    var label = gameResultLabel();
+    var moves = state.history.length;
+    var last = move || state.lastMove || null;
+    var lastText = last ? "；末手 " + colorName(last.color) + " " + last.label + "（" + last.row + "," + last.col + "）" : "";
+    var shortDesc = label + (last ? " · 末手 " + last.label : "");
+    if (state.status === "draw") lastText = "";
+    var description = label + "；共 " + moves + " 手" + lastText + "；终局棋盘（B=黑，W=白，.=空）：\n" + buildBoardRowsText(state.cells);
+    gameNotify({
+      app: "gomoku-3d",
+      name: label,
+      shortDescription: shortDesc,
+      description: description,
+      text: shortDesc,
+      command: "棋局已结束（" + label + "）。请用一句话总结本局或给出复盘建议，不要再调用 place/undo 等改变棋局的工具。",
+      kind: "result"
+    }, { run: state.mode === "ai" });
+  }
+
   function buildBoardRowsText(cells) {
     var lines = [];
     for (var row = 0; row < SIZE; row += 1) {
@@ -2164,6 +2241,8 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
       "棋盘（B=黑，W=白，.=空）：",
       buildBoardRowsText(state.cells)
     ];
+    var instanceId = currentInstanceId();
+    if (instanceId) base.push("调用工具时带 instanceId=" + instanceId + "（当前实例 UUID，多实例并发时精确路由）。");
     if (state.lastMove) base.push("对手最后一手：row=" + state.lastMove.row + ", col=" + state.lastMove.col + "（" + state.lastMove.label + "）。");
     var empty = [];
     for (var i = 0; i < CELLS; i += 1) if (state.cells[i] === null) empty.push(i);
@@ -2211,8 +2290,11 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     try {
       request = window.FDE2E_HOST.notify({
         app: "gomoku-3d",
-        title: "五子棋 · 3D",
-        text: "白方智能体（AI）思考中",
+        ...(currentInstanceId() ? { instanceId: currentInstanceId() } : {}),
+        name: "白方落子",
+        shortDescription: "轮到白方落子 · 第 " + (state.history.length + 1) + " 手",
+        description: "轮到白方落子（白方为智能体（AI），请调用 place 工具落子）；当前棋盘（B=黑，W=白，.=空）：\n" + buildBoardRowsText(state.cells),
+        text: "轮到白方落子 · 第 " + (state.history.length + 1) + " 手",
         kind: "move",
         command: buildAiNoticeCommand()
       });
@@ -3102,15 +3184,15 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
   window.FDE2E_GAME = {
     listActions: function () {
       return [
-        { name: "place", description: "在五子棋棋盘落一子（args: row 0–14 自上而下，col 0–14 自左而右；黑先，横竖斜连续五子即胜）。" },
-        { name: "undo", description: "悔棋：撤销最近一步；人机模式会撤回到你的回合（通常撤回对手与你各一子）。" },
-        { name: "reset", description: "重开一局：清空棋盘与记录，黑方先行，保留当前对手与棋力设置。" },
-        { name: "new_game", description: "同 reset：开始全新一局。" },
-        { name: "resign", description: "认输：人机模式下你执黑认输；双人模式下当前行棋方认输。" },
-        { name: "draw", description: "和棋：双方同意，本局立即判和。" },
-        { name: "set_mode", description: "设置白方对手：args.mode 为 human（人类）/ local（机器人）/ ai（智能体（AI），需宿主支持）。" },
-        { name: "set_tier", description: "设置机器人棋力：args.tier 为 easy（入门）/ normal（进阶）/ hard（大师）。" },
-        { name: "analyze", description: "只读演算：默认当前棋盘（或 args.cells 指定 15×15 数组/225 字符字符串，args.side 指定 b/w），返回双方威胁、自己成五/必防点（winNow/mustBlock）与推荐落点 topN；不改变棋盘，不触发智能体（AI）。" }
+        { name: "place", title: "落子", shortDescription: "在棋盘落一子 {row,col}", description: "在五子棋棋盘落一子（args: row 0–14 自上而下，col 0–14 自左而右；黑先，横竖斜连续五子即胜）。" },
+        { name: "undo", title: "悔棋", shortDescription: "撤销最近一步", description: "悔棋：撤销最近一步；人机模式会撤回到你的回合（通常撤回对手与你各一子）。" },
+        { name: "reset", title: "新局", shortDescription: "清空棋盘重新开始", description: "重开一局：清空棋盘与记录，黑方先行，保留当前对手与棋力设置。" },
+        { name: "new_game", title: "新局", shortDescription: "同 reset 开始全新一局", description: "同 reset：开始全新一局。" },
+        { name: "resign", title: "认输", shortDescription: "当前方认输", description: "认输：人机模式下你执黑认输；双人模式下当前行棋方认输。" },
+        { name: "draw", title: "和棋", shortDescription: "双方同意判和", description: "和棋：双方同意，本局立即判和。" },
+        { name: "set_mode", title: "对手", shortDescription: "设置白方对手 human/local/ai", description: "设置白方对手：args.mode 为 human（人类）/ local（机器人）/ ai（智能体（AI），需宿主支持）。" },
+        { name: "set_tier", title: "棋力", shortDescription: "设置机器人棋力", description: "设置机器人棋力：args.tier 为 easy（入门）/ normal（进阶）/ hard（大师）。" },
+        { name: "analyze", title: "演算", shortDescription: "只读演算：威胁/推荐落点", description: "只读演算：默认当前棋盘（或 args.cells 指定 15×15 数组/225 字符字符串，args.side 指定 b/w），返回双方威胁、自己成五/必防点（winNow/mustBlock）与推荐落点 topN；不改变棋盘，不触发智能体（AI）。" }
       ];
     },
     getState: function () { return currentSnapshot(); },

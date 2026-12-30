@@ -6260,6 +6260,52 @@ html[data-game="guandan"] .top-right {
       return false;
     }
   }
+  function currentInstanceId() {
+    try {
+      const host = window.FDE2E_HOST;
+      return host && typeof host.instanceId === "string" ? host.instanceId : "";
+    } catch {
+      return "";
+    }
+  }
+  /* 通知失败（HOST_UNAVAILABLE/CHAT_BUSY 等）绝不阻塞牌局或抛未处理 rejection */
+  function gameNotify(notice, options) {
+    if (!hostNotifyAvailable()) return;
+    try {
+      const id = currentInstanceId();
+      const payload = id && !notice.instanceId ? { instanceId: id, ...notice } : notice;
+      const request = window.FDE2E_HOST.notify(payload, options);
+      if (request && typeof request.catch === "function") request.catch(() => {});
+    } catch {
+      /* ignore */
+    }
+  }
+  function emitHumanEvent(notice) {
+    if (![1, 2, 3].some((seat) => state.engines[seat] === "ai")) return;
+    gameNotify({ app: "guandan-3d", ...notice }, { run: false });
+  }
+  function emitResultNotice(game) {
+    if (![1, 2, 3].some((seat) => state.engines[seat] === "ai")) return;
+    if (!game || !game.result) return;
+    const result = game.result;
+    const winningTeam = result.winningTeam;
+    const matchWinner = result.matchWinner;
+    const teamLabel = (team) => (team === 0 ? "我方" : "对方");
+    const name = matchWinner !== null ? teamLabel(matchWinner) + "获胜 · 打 A 过关" : teamLabel(winningTeam) + "获胜";
+    const order = (result.finishOrder || []).map((seat) => seatName(seat)).join(" > ");
+    const levels = "级数 " + (result.teamLevelsBefore || []).join("/") + " → " + (result.teamLevelsAfter || []).join("/");
+    const shortDesc = name + " · 升 " + result.upgrade + " 级 · 第 " + (game.dealNumber + 1) + " 局";
+    const desc = name + "（名次：" + order + "；" + levels + "；本局升 " + result.upgrade + " 级；级牌 " + rankLabel(game.levelRank) + "）";
+    gameNotify({
+      app: "guandan-3d",
+      name,
+      shortDescription: shortDesc,
+      description: desc,
+      text: shortDesc,
+      command: "本局已结束（" + name + "）。请用一句话总结本局或给出复盘建议，不要再调用 play/pass/tribute/return 等改变牌局的工具。",
+      kind: "result"
+    }, { run: true });
+  }
   function byteLen(text) {
     try { return new TextEncoder().encode(text).length; } catch { return text.length * 2; }
   }
@@ -6684,34 +6730,50 @@ html[data-game="guandan"] .top-right {
     return [
       {
         name: "play",
-        description: "按手牌 id 出牌：args.cards 为手牌 id 数组（如 d0-S7），须组成合法牌型且压过上一手（首出需为任意合法牌型）。轮到人类时由人类出牌；轮到智能体（AI）且本回合已发出通知时，为当前智能体（AI）座位出牌（同一回合幂等，重复调用返回 busy）。可选 args.seat 指定座位。"
+        title: "出牌",
+        shortDescription: "按手牌 id 出牌 {cards}",
+        description: "按手牌 id 出牌：args.cards 为手牌 id 数组（如 d0-S7），须组成合法牌型且压过上一手（首出需为任意合法牌型）。轮到人类时由人类出牌；轮到智能体（AI）且本回合已发出通知时，为当前智能体（AI）座位出牌（同一回合幂等，重复调用返回 busy）。可选 args.seat 指定座位；可选 args.instanceId（运行实例 UUID）精确路由。"
       },
       {
         name: "pass",
-        description: "选择不出：已有上一手时可用；首家必须出牌。轮到人类或智能体（AI）（本回合通知后）均按当前行牌座位执行；智能体（AI）回合同一动作幂等。"
+        title: "不出",
+        shortDescription: "选择不出",
+        description: "选择不出：已有上一手时可用；首家必须出牌。轮到人类或智能体（AI）（本回合通知后）均按当前行牌座位执行；智能体（AI）回合同一动作幂等。可选 args.instanceId（运行实例 UUID）精确路由。"
       },
       {
         name: "tribute",
-        description: "进贡：args.cardId 为自己一张手牌 id；必须是非逢人配中权重最高的牌。轮到人类或智能体（AI）（本回合通知后）均按当前进贡座位执行；智能体（AI）回合同一动作幂等。"
+        title: "进贡",
+        shortDescription: "进贡最大牌 {cardId}",
+        description: "进贡：args.cardId 为自己一张手牌 id；必须是非逢人配中权重最高的牌。轮到人类或智能体（AI）（本回合通知后）均按当前进贡座位执行；智能体（AI）回合同一动作幂等。可选 args.instanceId（运行实例 UUID）精确路由。"
       },
       {
         name: "return",
-        description: "还贡：args.cardId 为自己一张手牌 id；优先为 10 以下的非逢人配牌（无此牌时为最低权重牌）。轮到人类或智能体（AI）（本回合通知后）均按当前还贡座位执行；智能体（AI）回合同一动作幂等。"
+        title: "还贡",
+        shortDescription: "还贡一张牌 {cardId}",
+        description: "还贡：args.cardId 为自己一张手牌 id；优先为 10 以下的非逢人配牌（无此牌时为最低权重牌）。轮到人类或智能体（AI）（本回合通知后）均按当前还贡座位执行；智能体（AI）回合同一动作幂等。可选 args.instanceId（运行实例 UUID）精确路由。"
       },
       {
         name: "next_deal",
+        title: "下一局",
+        shortDescription: "本局结束后开始下一局",
         description: "本局结束后开始下一局：按上局名次建立进贡/还贡并重新发牌，保留双方级数；打 A 过关、比赛已结束时不可用。"
       },
       {
         name: "restart",
+        title: "重开",
+        shortDescription: "重新开始整场比赛",
         description: "重新开始整场比赛：双方级数回到 2、级牌为 2、重新发牌；可选 args.seed（整数）复现牌局。"
       },
       {
         name: "suggest",
+        title: "建议",
+        shortDescription: "只读建议（高亮建议牌）",
         description: "只读建议：按机器人口径给出当前轮到人类的动作（进贡 / 还贡 / 一手牌 / 不出），不改变牌局状态，并在界面高亮建议牌。"
       },
       {
         name: "analyze",
+        title: "演算",
+        shortDescription: "只读演算：合法动作/最佳建议",
         description: "只读演算：返回当前轮到者（或 args.seat 指定座位）的合法动作/最佳建议（组合+label）与各座位手牌数量提示；不改变牌局状态、不高亮、不触发智能体（AI）。"
       }
     ];
@@ -6833,7 +6895,7 @@ html[data-game="guandan"] .top-right {
     if (seat !== HUMAN) markAiTurnApplied();
     const combo = result.state.lastPlay ? result.state.lastPlay.combo : null;
     commit(result.state, {
-      play: { seat, ids: raw, comboKind: combo ? combo.kind : "", cards, rects: sourceRects }
+      play: { seat, ids: raw, comboKind: combo ? combo.kind : "", comboLabel: combo ? comboLabel(combo) : "", cards, rects: sourceRects }
     });
     return {
       ok: true,
@@ -7174,6 +7236,29 @@ html[data-game="guandan"] .top-right {
       clearToast();
       audio.play(next.result && next.result.winningTeam === 0 ? "win" : "lose");
     }
+    /* 事件通知：人类每次出牌/不出/进贡/还贡（run:false 仅写卡片）+ 终局（kind:'result'；AI 行动由 AI 回合卡片承担） */
+    if (meta.play && meta.play.seat === HUMAN) {
+      const labels = (meta.play.cards || []).map((card) => card.label).join(" ");
+      const shortDesc = "你出牌 " + (meta.play.ids || []).length + " 张" + (meta.play.comboLabel ? " · " + meta.play.comboLabel : "");
+      const desc = shortDesc + (labels ? "（" + labels + "）" : "") + "；余牌 " + next.hands[HUMAN].length + " 张；各家手数 " + next.hands.map((hand) => hand.length).join("/");
+      emitHumanEvent({ name: "你出牌", shortDescription: shortDesc, description: desc, text: shortDesc, kind: "move" });
+    }
+    if (meta.pass && meta.pass.seat === HUMAN) {
+      const shortDesc = "你选择不出";
+      const holder = next.lastPlay ? seatName(next.lastPlay.seat) : "";
+      emitHumanEvent({ name: "你不出", shortDescription: shortDesc, description: shortDesc + (holder ? "；当前上一手来自 " + holder : "") + "；余牌 " + next.hands[HUMAN].length + " 张", text: shortDesc, kind: "move" });
+    }
+    if (meta.tribute && meta.tribute.seat === HUMAN) {
+      const shortDesc = "你进贡 " + meta.tribute.cardId;
+      emitHumanEvent({ name: "你进贡", shortDescription: shortDesc, description: shortDesc + "；当前阶段：" + next.phase, text: shortDesc, kind: "move" });
+    }
+    if (meta.return && meta.return.seat === HUMAN) {
+      const shortDesc = "你还贡 " + meta.return.cardId;
+      emitHumanEvent({ name: "你还贡", shortDescription: shortDesc, description: shortDesc + "；当前阶段：" + next.phase, text: shortDesc, kind: "move" });
+    }
+    if (next.phase === "finished" && (!previous || previous.phase !== "finished")) {
+      emitResultNotice(next);
+    }
     renderAll();
     void animatePlay(previous, next, meta);
     void animateTransfers(transfers);
@@ -7379,6 +7464,7 @@ html[data-game="guandan"] .top-right {
     }
     const head = [
       "请调用本小程序的语义工具出牌（工具列表里的 app_*_play/app_*_pass/app_*_tribute/app_*_return），不要只输出文本 JSON。",
+      currentInstanceId() ? "调用工具时带 instanceId=" + currentInstanceId() + "（当前实例 UUID，多实例并发时精确路由）。" : "",
       "你是掼蛋单机牌局的智能体（AI）玩家，当前座位 seat=" + actor + "（" + seatName(actor) + "），" + actionHint + "。",
       "当前局面 JSON（含你的手牌 id、合法动作与各家手数 handCounts）："
     ].join("\n");
@@ -7409,13 +7495,14 @@ html[data-game="guandan"] .top-right {
   }
   async function requestNotifyAction(game, actor) {
     const command = buildAiNoticeCommand(game, actor);
-    await window.FDE2E_HOST.notify({
-      app: "guandan-3d",
-      title: "掼蛋 · 3D",
-      text: seatName(actor) + " 智能体（AI）思考中",
-      kind: "move",
-      command
-    });
+    const phaseName = game.phase === "tribute" ? "进贡" : game.phase === "returning" ? "还贡" : "出牌";
+    const name = seatName(actor) + phaseName;
+    const shortDesc = "轮到" + seatName(actor) + phaseName + " · 手牌 " + game.hands[actor].length + " 张 · 级牌 " + rankLabel(game.levelRank);
+    const desc = shortDesc + "（" + seatName(actor) + "为智能体（AI），请调用 " + (game.phase === "tribute" ? "tribute" : game.phase === "returning" ? "return" : "play/pass") + " 语义工具）；各座位手牌 " + game.hands.map((hand, seat) => seatName(seat) + " " + hand.length + " 张").join("、") + (game.lastPlay ? "；上一手 " + seatName(game.lastPlay.seat) + " " + comboLabel(game.lastPlay.combo) : "");
+    const payload = { app: "guandan-3d", name, shortDescription: shortDesc, description: desc, text: shortDesc, kind: "move", command };
+    const id = currentInstanceId();
+    if (id) payload.instanceId = id;
+    await window.FDE2E_HOST.notify(payload);
   }
   function runLocalAi(actor, snapshot) {
     if (snapshot !== state.game) return;
