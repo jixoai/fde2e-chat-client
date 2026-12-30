@@ -731,15 +731,20 @@ background.closeBackgroundSession(S1)
   host.attachMiniAppFrame(ra.instanceId, { contentWindow: frameA })
   host.attachMiniAppFrame(rb.instanceId, { contentWindow: frameB })
   // 逐个执行语义工具（异步发送，立即检查各自 frame 收到）；结果 resolve 由模拟 result 返回
+  // （attach 时会先 post fde2e:miniapp:identity 身份消息，断言只看 fde2e:miniapp:tool）
+  frameA.posted.length = 0
+  frameB.posted.length = 0
   const pA = registry.executeTool(toolA[0], {})
   const pB = registry.executeTool(toolA[1], {})
   await new Promise((r) => setTimeout(r, 20))
-  assert.equal(frameA.posted.length + frameB.posted.length, 2, 'both semantic tools dispatched')
+  const toolPostsA = frameA.posted.filter((m) => m.type === 'fde2e:miniapp:tool')
+  const toolPostsB = frameB.posted.filter((m) => m.type === 'fde2e:miniapp:tool')
+  assert.equal(toolPostsA.length + toolPostsB.length, 2, 'both semantic tools dispatched')
   // 各自应到达正确实例：两个 frame 各收到 1 个（非都发往最后实例）
-  assert.equal(frameA.posted.length, 1, 'tool A routed to its own instance')
-  assert.equal(frameB.posted.length, 1, 'tool B routed to its own instance')
+  assert.equal(toolPostsA.length, 1, 'tool A routed to its own instance')
+  assert.equal(toolPostsB.length, 1, 'tool B routed to its own instance')
   // 模拟结果（按 requestId 匹配所属实例）
-  for (const [frame, posted] of [[frameA, frameA.posted[0]], [frameB, frameB.posted[0]]]) {
+  for (const [frame, posted] of [[frameA, toolPostsA[0]], [frameB, toolPostsB[0]]]) {
     hostWindow.dispatchEvent({
       type: 'message',
       source: frame,
@@ -977,6 +982,8 @@ background.closeBackgroundSession(S1)
   // 聚焦 A → html_snapshot 应发到 A（而非最后创建的 B）
   host.focusMiniAppInstance(rA.instanceId)
   assert.equal(host.getOpenMiniApp()?.instanceId, rA.instanceId)
+  frameA.posted.length = 0
+  frameB.posted.length = 0
   const snapP = registry.executeTool('html_snapshot', {})
   await new Promise((r) => setTimeout(r, 20))
   assert.equal(frameA.posted.length, 1, 'html_snapshot routed to focused instance A')

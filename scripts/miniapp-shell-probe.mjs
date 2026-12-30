@@ -600,7 +600,11 @@ const HTML_EDIT = `<!doctype html>
   assert.equal(noInstance.json.error, 'HTML_APP_UNAVAILABLE')
   const unknownInstance = await execute('miniapp_screenshot', { instanceId: 'nope::app' })
   assert.equal(unknownInstance.outcome.ok, false)
-  assert.equal(unknownInstance.json.error, 'HTML_APP_UNAVAILABLE')
+  assert.equal(unknownInstance.json.error, 'TARGET_NOT_FOUND', 'unknown instanceId → TARGET_NOT_FOUND')
+  // UUID 形状且未知 → 同样 TARGET_NOT_FOUND
+  const unknownUuid = await execute('miniapp_screenshot', { instanceId: '00000000-0000-4000-8000-000000000000' })
+  assert.equal(unknownUuid.outcome.ok, false)
+  assert.equal(unknownUuid.json.error, 'TARGET_NOT_FOUND', 'unknown UUID → TARGET_NOT_FOUND')
 
   // withToolImages → executeTool outcome.images
   const { withToolImages } = registry
@@ -802,9 +806,12 @@ const HTML_EDIT = `<!doctype html>
   await host.waitForInstanceReady(runReload.instanceId, 1000)
   assert.ok(Date.now() - tReady < 100, 'waitForInstanceReady resolves immediately without DOM frame host')
   // 请求工具仍走同步路径（立即 postMessage，既有探针时序不变）
+  // attach 时会先 post fde2e:miniapp:identity 身份消息；这里只看工具请求
   const toolP = host.requestMiniAppTool('html_snapshot', {}, { instanceId: runReload.instanceId })
-  assert.equal(fakeFrame.posted.length, 1, 'ready instance posts tool synchronously')
-  const req = fakeFrame.posted[0]
+  const toolMsgs = fakeFrame.posted.filter((m) => m.type === 'fde2e:miniapp:tool')
+  assert.equal(toolMsgs.length, 1, 'ready instance posts tool synchronously')
+  assert.ok(fakeFrame.posted.some((m) => m.type === 'fde2e:miniapp:identity' && m.instanceId === runReload.instanceId), 'identity message posted on attach')
+  const req = toolMsgs[0]
   chatStore.useChatStore.setState({})
   // 回结果收尾（避免 6s 超时挂起）
   hostWindow.dispatchEvent({ type: 'message', source: fakeFrame, data: { type: 'fde2e:miniapp:result', requestId: req.requestId, ok: true, result: { title: 'x' } } })

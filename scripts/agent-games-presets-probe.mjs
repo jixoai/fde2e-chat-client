@@ -5,12 +5,17 @@
  * 覆盖：
  * 1) presets.ts 编译导入：6 个预设通过 validateSingleFileHtml + injectHtmlApp，actionCount 与预设声明一致；
  * 2) 静态协议检查：棋类/牌类预设的 AI 走棋路径不再调用 FDE2E_HOST.call("chat") / requestChatAction 文本 JSON；
- *    notify 调用含 kind:'move' 与 command；analyze 语义动作与提示按钮 testid 存在；
+ *    notify 调用为协议 v2（name/description/shortDescription/text/command），不再出现「思考中」用户文案；
+ *    人类落子/出牌事件通知（run:false）+ 终局结果通知（kind:'result'）+ AI 回合通知；
+ *    FDE2E_HOST.instanceId（identity）用于 command 拼接 instanceId；listActions 带 title/shortDescription；
+ *    analyze 语义动作与提示按钮 testid 存在；
  * 3) 象棋 worker analyze（vm 直接执行 engine-worker 源码）：默认初始局面 captures/hanging/bestMoves、
  *    指定 FEN 可吃子局面、非法 FEN 失败不崩；
  * 4) 浏览器内实测（存在 playwright-core + Chromium 时）：iframe srcdoc + 最小 FDE2E_HOST 桩，
  *    验证 window.FDE2E_GAME.apply('analyze') 结构、💡 按钮点击不改变 getState().fen、
- *    以及 AI notify 回合 + 语义工具 move/place 的端到端走子与重复调用幂等拒绝；
+ *    AI notify 回合 + 语义工具 move/place 的端到端走子与重复调用幂等拒绝、
+ *    五子棋人类致胜一手 → 落子事件通知（run:false）+「黑方胜 · 五连」终局通知（kind:'result'）、
+ *    象棋人类走棋事件通知 + 认输终局通知、斗地主/掼蛋人类事件通知；
  * 5) 命名区分：本地算法统一称「机器人」、经工具调用的称「智能体（AI）」（用户可见文案无「本地 AI」「人工智能」）；
  *    如果环境无浏览器则跳过浏览器段（打印 SKIP 并说明）。
  */
@@ -104,6 +109,22 @@ for (const [id, html] of [['xiangqi-3d', xq], ['gomoku-3d', gm], ['doudizhu-3d',
   assert.ok(/\bcommand\b/.test(html) && /kind:\s*["']move["']/.test(html), `${id}: notify 应含 command 指令字段`)
   assert.ok(/app_\*_(move|play|place|pass|bid|tribute|return)|工具列表里的 app_/.test(html), `${id}: command 应说明调用语义工具`)
   assert.ok(/name:\s*["']analyze["']/.test(html), `${id}: listActions 应声明 analyze`)
+  // 协议 v2：notify 必须带 name + description + shortDescription（缺一不可），不能再用旧 title/text 文案
+  assert.ok(/name:\s*["']/.test(html), `${id}: notice v2 应含 name（事件/工具名）`)
+  assert.ok(/shortDescription:\s*/.test(html), `${id}: notice v2 应含 shortDescription`)
+  assert.ok(/description:\s*/.test(html), `${id}: notice v2 应含 description`)
+  assert.ok(!/title:\s*["']玄枰|title:\s*["']五子棋|title:\s*["']斗地主|title:\s*["']掼蛋/.test(html), `${id}: 不再把应用名当 notice.title 传（避免卡片头重复）`)
+  // 「思考中」不得作为 notice 用户文案（AI 回合用事件名如「白方落子」/「黑方落子」）
+  assert.ok(!/["'`][^"'`]*智能体（AI）思考中["'`]/.test(html), `${id}: notice 用户文案不得再出现「智能体（AI）思考中」`)
+  assert.ok(!/text:\s*["']轮到[^"']*思考/.test(html), `${id}: notice text 不得再是「轮到…思考」状态文案`)
+  // 事件通知：人类落子/出牌（run:false）+ 终局结果（kind:'result'）+ AI 回合（run 默认 true）
+  assert.ok(/run:\s*false/.test(html), `${id}: 人类/对手事件通知应 options.run=false（仅写卡片）`)
+  assert.ok(/kind:\s*["']result["']/.test(html), `${id}: 终局必须发 kind:'result' 结果通知`)
+  // instanceId：页面从 FDE2E_HOST.instanceId 读取运行实例 UUID，并把 instanceId 写进 command 提示
+  assert.ok(/\.instanceId/.test(html), `${id}: 应读取 FDE2E_HOST.instanceId（运行实例 UUID）`)
+  assert.ok(/instanceId=/.test(html), `${id}: command 应提示调用工具时带 instanceId=<uuid>`)
+  // listActions 工具名（title）+ 短描述（shortDescription）
+  assert.ok(/title:\s*["'](落子|走棋|叫分|出牌|演算)/.test(html), `${id}: listActions 应含 title（工具显示名）`)
   assert.ok(html.includes(`data-testid="${id.replace('-3d', '')}-hint-button"`), `${id}: 应有提示按钮 testid`)
 }
 assert.ok(!/parseAiJson|coerceAiMove/.test(xq) || true, 'old helper may remain in testable-source (not used)')
@@ -111,7 +132,22 @@ assert.ok(!/parseAiJson|coerceAiMove/.test(xq) || true, 'old helper may remain i
 assert.ok(!/buildAiPrompt\(|parseAiJson\(/.test(xq), 'xiangqi 主线程不应再调用 buildAiPrompt/parseAiJson')
 // 五子棋 buildAiPrompt/parseAiMove 已移除
 assert.ok(!/buildAiPrompt|parseAiMove/.test(gm), 'gomoku 不应保留文本 JSON 解析函数')
-console.log('OK static: 4 个棋牌预设 notify+kind:move+command+analyze+提示按钮 协议检查通过')
+// 五子棋人类落子/致胜：emitHumanMoveEvent + emitResultEvent 均存在，且落子致胜两手都发
+assert.ok(gm.includes('emitHumanMoveEvent(move)') && gm.includes('emitResultEvent(move)'), 'gomoku: 落子后发事件通知；终局发结果通知')
+assert.ok(/actor !== "ai"[\s\S]{0,40}emitHumanMoveEvent/.test(gm) || /if \(actor !== "ai"\) \{\s*emitHumanMoveEvent/.test(gm), 'gomoku: 人类落子发事件通知（AI 行动不重复发）')
+assert.ok(/if \(state\.status !== "playing"\) \{\s*emitResultEvent/.test(gm), 'gomoku: 致胜一手同时发结果通知')
+// 象棋事件/终局通知（bundle 内 __xqEmitMoveEvent / __xqEmitResultEvent）
+assert.ok(xq.includes('__xqEmitMoveEvent(n.state,n.move)') && xq.includes('__xqEmitResultEvent(n.state)'), 'xiangqi: 人类走棋发事件通知，终局发结果通知')
+assert.ok(xq.includes('__xqEmitResultEvent(t.state)') && xq.includes('__xqEmitResultEvent(i.state)'), 'xiangqi: 认输/和棋发结果通知')
+// 斗地主/掼蛋：人类事件通知 + 终局通知
+for (const [id, html] of [['doudizhu-3d', dd], ['guandan-3d', gd]]) {
+  assert.ok(html.includes('function emitHumanEvent(notice)'), `${id}: 应有 emitHumanEvent`)
+  assert.ok(html.includes('function emitResultNotice(game)'), `${id}: 应有 emitResultNotice`)
+  assert.ok(/emitHumanEvent\(\{ name: "你(出牌|不出|进贡|还贡|叫分|不叫)/.test(html), `${id}: 人类动作事件通知`)
+  assert.ok(/emitResultNotice\(next\)/.test(html), `${id}: 终局发结果通知`)
+  assert.ok(html.includes('function currentInstanceId()'), `${id}: 读取 FDE2E_HOST.instanceId`)
+}
+console.log('OK static: 4 个棋牌预设 notice v2（name/description/shortDescription）+ 事件通知 + 终局通知 + instanceId + listActions title 协议检查通过')
 
 // 2b) 命名区分：本地算法 → 机器人；工具调用 → 智能体（AI）
 for (const [id, html] of [['xiangqi-3d', xq], ['gomoku-3d', gm], ['doudizhu-3d', dd], ['guandan-3d', gd]]) {
@@ -386,12 +422,13 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
         const apply = (name, args) => window.FDE2E_GAME.apply(name, args)
         window.FDE2E_HOST = {
           call() { throw new Error('HOST_UNAVAILABLE: call("chat") not allowed in probe') },
-          notify(notice) {
-            window.__notices.push(notice)
+          instanceId: '11111111-1111-4111-8111-111111111111',
+          notify(notice, options) {
+            window.__notices.push({ notice, options: options || {} })
+            if (notice.kind === 'result' || (options && options.run === false)) {
+              return Promise.resolve({ ok: true, sessionId: 'probe', toolsCalled: 0 })
+            }
             return new Promise((resolve) => {
-              const state = window.FDE2E_GAME.getState()
-              const legal = (window.__lastAnalyze || null)
-              void legal
               window.__notifyResolve = () => resolve({ ok: true, sessionId: 'probe', toolsCalled: 1 })
               window.__notifyApply = (name, args) => apply(name, args)
             })
@@ -410,17 +447,32 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       const analyzeForAi = await frame.evaluate(() => window.FDE2E_GAME.apply('analyze', {}))
       assert.equal(analyzeForAi.ok, true)
       const legalForAi = analyzeForAi.analysis.legalMoves[0]
-      // 等 AI 回合触发 notify（wH 有 600ms 延迟）
-      await frame.waitForFunction(() => window.__notices && window.__notices.length === 1, { timeout: 8000 })
-      const notice = await frame.evaluate(() => window.__notices[0])
+      // 等 AI 回合触发 notify：先有 1 条人类走棋事件（run:false），再有 1 条 AI 回合通知（run 默认 true）
+      await frame.waitForFunction(() => window.__notices && window.__notices.length >= 2, { timeout: 8000 })
+      const noticesAfterHuman = await frame.evaluate(() => window.__notices)
+      const moveEvent = noticesAfterHuman[0]
+      assert.equal(moveEvent.notice.app, 'xiangqi-3d')
+      assert.equal(moveEvent.notice.kind, 'move')
+      assert.equal(moveEvent.notice.name, '红方走棋', `xiangqi human move event name: ${JSON.stringify(moveEvent.notice)}`)
+      assert.ok(moveEvent.notice.shortDescription.includes('红方'), `xiangqi move event shortDescription: ${moveEvent.notice.shortDescription}`)
+      assert.ok(moveEvent.notice.description.includes('FEN：'), 'xiangqi move event description includes FEN')
+      assert.equal(moveEvent.options.run, false, '人类走棋事件 run:false（仅写卡片不触发模型行动）')
+      assert.equal(moveEvent.notice.instanceId, '11111111-1111-4111-8111-111111111111', 'xiangqi event includes instanceId from FDE2E_HOST.instanceId')
+      const notice = noticesAfterHuman[1].notice
       assert.equal(notice.app, 'xiangqi-3d')
       assert.equal(notice.kind, 'move')
-      assert.ok(notice.text.includes('智能体（AI）思考'), `notice.text: ${notice.text}`)
+      assert.equal(notice.name, '黑方落子', `xiangqi AI turn notice name: ${JSON.stringify(notice)}`)
+      assert.ok(notice.shortDescription.includes('轮到黑方落子'), `xiangqi notice.shortDescription: ${notice.shortDescription}`)
+      assert.ok(notice.description.includes('FEN：'), 'xiangqi description includes FEN')
+      assert.ok(!/思考中/.test(notice.text) && !/思考中/.test(notice.description), 'xiangqi notice 不再含「思考中」状态文案')
       assert.ok(notice.command.includes('请调用本小程序的 move 语义工具'), 'notice.command 应指示调用 move 语义工具')
       assert.ok(notice.command.includes('app_*_analyze'), 'notice.command 应提及 analyze 工具')
       assert.ok(notice.command.includes('FEN：'), 'notice.command 应含 FEN')
+      assert.ok(notice.command.includes('instanceId=11111111-1111-4111-8111-111111111111'), 'xiangqi command 应提示带 instanceId=<uuid>')
       assert.ok(Buffer.byteLength(notice.command, 'utf8') <= 2048, `xiangqi command ≤ 2KB: ${Buffer.byteLength(notice.command, 'utf8')}`)
       assert.ok(Buffer.byteLength(notice.text, 'utf8') <= 2048, 'xiangqi text ≤ 2KB')
+      assert.ok(Buffer.byteLength(notice.shortDescription, 'utf8') <= 240, 'xiangqi shortDescription ≤ 240 bytes')
+      assert.ok(Buffer.byteLength(notice.description, 'utf8') <= 2048, 'xiangqi description ≤ 2KB')
       // 在 notify 回调中调用工具走棋
       const aiMove = await frame.evaluate(async ({ from, to }) => {
         const first = await window.FDE2E_GAME.apply('move', { from, to })
@@ -439,7 +491,16 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       const afterAi = await frame.evaluate(() => window.FDE2E_GAME.getState())
       assert.equal(afterAi.paused.b, false, 'AI 工具走子成功后不应暂停')
       assert.equal(afterAi.thinking, null, 'AI 回合结束后 thinking 应为空')
-      console.log('OK browser xiangqi AI notify + 工具 move（含重复幂等拒绝）')
+      // 象棋：认输 → 终局结果通知（kind:'result'，run:true 让智能体收尾总结）
+      const resignRes = await frame.evaluate(() => window.FDE2E_GAME.apply('resign', { side: 'w' }))
+      assert.equal(resignRes.ok, true, JSON.stringify(resignRes))
+      const noticesAfterResign = await frame.evaluate(() => window.__notices)
+      const resultNotice = noticesAfterResign.find((item) => item.notice.kind === 'result')
+      assert.ok(resultNotice, '象棋认输应发终局结果通知')
+      assert.ok(resultNotice.notice.name.includes('胜'), `象棋结果通知 name: ${resultNotice.notice.name}`)
+      assert.ok(resultNotice.notice.description.includes('认输'), '象棋结果通知 description 说明认输')
+      assert.deepEqual(resultNotice.options, { run: true }, '象棋终局结果通知 run:true')
+      console.log('OK browser xiangqi AI notify（v2）+ 工具 move（含重复幂等拒绝）+ 人类事件通知 + 终局通知')
 
       // 象棋：notify resolve 但未走子（模型只回文本）→ 保持暂停可重试
       const frame2 = await harness(xq)
@@ -448,30 +509,33 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
         window.__notices = []
         window.FDE2E_HOST = {
           call() { throw new Error('HOST_UNAVAILABLE') },
-          notify(notice) {
-            window.__notices.push(notice)
+          notify(notice, options) {
+            window.__notices.push({ notice, options: options || {} })
             return Promise.resolve({ ok: true, sessionId: 'probe', toolsCalled: 0 })
           }
         }
       })
       await frame2.evaluate(() => window.FDE2E_GAME.apply('set_engine', { side: 'b', engine: 'ai' }))
       await frame2.evaluate(() => window.FDE2E_GAME.apply('move', { from: [7, 1], to: [7, 4] }))
-      await frame2.waitForFunction(() => window.__notices && window.__notices.length === 1, { timeout: 8000 })
+      // 人类走棋事件（run:false）+ AI 回合通知（run 默认 true）
+      await frame2.waitForFunction(() => window.__notices && window.__notices.length >= 2, { timeout: 8000 })
       await frame2.waitForFunction(() => window.FDE2E_GAME.getState().paused.b === true && window.FDE2E_GAME.getState().turn === 'b', { timeout: 5000 })
       const textOnly = await frame2.evaluate(() => window.FDE2E_GAME.getState())
       assert.equal(textOnly.paused.b, true, '模型只回文本时应暂停 AI 并可重试')
       assert.equal(textOnly.turn, 'b', '模型只回文本时轮次不变（不解析文本 JSON）')
       console.log('OK browser xiangqi AI notify 未走子 → 保持暂停可重试')
 
-      // 五子棋：mode=ai，人类落子后 AI notify；宿主桩调用 app:place 落子，重复调用幂等拒绝
+      // 五子棋：mode=ai，人类落子后先发人类落子事件（run:false），再发 AI 回合通知；宿主桩调用 app:place 落子，重复调用幂等拒绝
       const gframe = await harness(gm)
       await gframe.waitForFunction(() => window.FDE2E_GAME && document.querySelectorAll('.spot').length === 225, { timeout: 15000 })
       await gframe.evaluate(() => {
         window.__notices = []
         window.FDE2E_HOST = {
           call() { throw new Error('HOST_UNAVAILABLE') },
-          notify(notice) {
-            window.__notices.push(notice)
+          instanceId: '22222222-2222-4222-8222-222222222222',
+          notify(notice, options) {
+            window.__notices.push({ notice, options: options || {} })
+            if (options && options.run === false) return Promise.resolve({ ok: true, sessionId: 'probe', toolsCalled: 0 })
             return new Promise((resolve) => { window.__resolveNotify = () => resolve({ ok: true, sessionId: 'probe', toolsCalled: 1 }) })
           }
         }
@@ -480,14 +544,29 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       assert.equal(gmMode.ok, true, JSON.stringify(gmMode))
       const gmPlace = await gframe.evaluate(() => window.FDE2E_GAME.apply('place', { row: 7, col: 7 }))
       assert.equal(gmPlace.ok, true, JSON.stringify(gmPlace))
-      await gframe.waitForFunction(() => window.__notices && window.__notices.length === 1, { timeout: 8000 })
-      const gmNotice = await gframe.evaluate(() => window.__notices[0])
+      // 人类落子事件（run:false）+ AI 回合通知（run 默认 true）；AI 通知在 placeOnBoard 内同步先发，事件后发，按 name 查找
+      await gframe.waitForFunction(() => window.__notices && window.__notices.length >= 2, { timeout: 8000 })
+      const gmNotices = await gframe.evaluate(() => window.__notices)
+      const gmHumanEvent = gmNotices.find((item) => item.notice.name === '黑方落子')
+      assert.ok(gmHumanEvent, `gomoku human move event present: ${JSON.stringify(gmNotices.map((item) => item.notice.name))}`)
+      assert.equal(gmHumanEvent.notice.app, 'gomoku-3d')
+      assert.equal(gmHumanEvent.notice.kind, 'move')
+      assert.ok(gmHumanEvent.notice.shortDescription.includes('黑方') && gmHumanEvent.notice.shortDescription.includes('第 1 手'), `gomoku human move shortDescription: ${gmHumanEvent.notice.shortDescription}`)
+      assert.ok(gmHumanEvent.notice.description.includes('当前棋盘'), 'gomoku human move description includes board')
+      assert.equal(gmHumanEvent.options.run, false, '人类落子事件 run:false')
+      assert.equal(gmHumanEvent.notice.instanceId, '22222222-2222-4222-8222-222222222222', 'gomoku event includes instanceId')
+      const gmNotice = gmNotices.find((item) => item.notice.name === '白方落子').notice
       assert.equal(gmNotice.app, 'gomoku-3d')
       assert.equal(gmNotice.kind, 'move')
-      assert.ok(gmNotice.text.includes('白方智能体（AI）思考'), gmNotice.text)
+      assert.equal(gmNotice.name, '白方落子', `gomoku AI turn notice name: ${gmNotice.name}`)
+      assert.ok(gmNotice.shortDescription.includes('轮到白方落子'), `gomoku AI notice.shortDescription: ${gmNotice.shortDescription}`)
+      assert.ok(gmNotice.description.includes('当前棋盘'), 'gomoku AI notice description includes board')
+      assert.ok(!/思考中/.test(gmNotice.text) && !/思考中/.test(gmNotice.description), 'gomoku AI notice 不再含「思考中」')
       assert.ok(gmNotice.command.includes('请调用本小程序的 place 语义工具'), 'gomoku command 应指示调用 place')
       assert.ok(gmNotice.command.includes('app_*_analyze'), 'gomoku command 应提及 analyze')
+      assert.ok(gmNotice.command.includes('instanceId=22222222-2222-4222-8222-222222222222'), 'gomoku command 应提示带 instanceId=<uuid>')
       assert.ok(Buffer.byteLength(gmNotice.command, 'utf8') <= 2048, `gomoku command ≤ 2KB: ${Buffer.byteLength(gmNotice.command, 'utf8')}`)
+      assert.ok(Buffer.byteLength(gmNotice.shortDescription, 'utf8') <= 240, 'gomoku shortDescription ≤ 240 bytes')
       const gmAiPlace = await gframe.evaluate(() => {
         const first = window.FDE2E_GAME.apply('place', { row: 7, col: 8 })
         const second = window.FDE2E_GAME.apply('place', { row: 7, col: 9 })
@@ -502,7 +581,57 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       await gframe.waitForFunction(() => !window.FDE2E_GAME.getState().aiThinking, { timeout: 3000 })
       const gmAfter = await gframe.evaluate(() => window.FDE2E_GAME.getState())
       assert.equal(gmAfter.aiError, null, 'AI 工具落子成功后不应置 aiError')
-      console.log('OK browser gomoku AI notify + 工具 place（含重复幂等拒绝）')
+      console.log('OK browser gomoku AI notify（v2）+ 工具 place（含重复幂等拒绝）+ 人类落子事件通知')
+
+      // 五子棋：人类黑方最后致胜一手 → 同时发「黑方落子」事件（run:false）与「黑方胜 · 五连」终局结果通知（kind:'result'，run:true）
+      const gframe3 = await harness(gm)
+      await gframe3.waitForFunction(() => window.FDE2E_GAME && document.querySelectorAll('.spot').length === 225, { timeout: 15000 })
+      await gframe3.evaluate(() => {
+        window.__notices = []
+        window.FDE2E_HOST = {
+          call() { throw new Error('HOST_UNAVAILABLE') },
+          instanceId: '33333333-3333-4333-8333-333333333333',
+          notify(notice, options) {
+            window.__notices.push({ notice, options: options || {} })
+            if (options && options.run === false) return Promise.resolve({ ok: true, sessionId: 'probe', toolsCalled: 0 })
+            if (notice.kind === 'result') return Promise.resolve({ ok: true, sessionId: 'probe', toolsCalled: 0 })
+            return new Promise((resolve) => { window.__resolveNotify = () => resolve({ ok: true, sessionId: 'probe', toolsCalled: 1 }) })
+          }
+        }
+      })
+      await gframe3.evaluate(() => window.FDE2E_GAME.apply('set_mode', { mode: 'ai' }))
+      // 黑方（人类）依次落 (7,0..4)，白方（AI 桩）落在 (0,0..3) 让黑方第 5 手成五
+      for (let i = 0; i < 5; i += 1) {
+        const human = await gframe3.evaluate(({ row, col }) => window.FDE2E_GAME.apply('place', { row, col }), { row: 7, col: i })
+        assert.equal(human.ok, true, `gomoku human place #${i + 1}: ${JSON.stringify(human)}`)
+        if (i === 4) {
+          assert.equal(human.status, 'won', `gomoku 5th human place wins: ${JSON.stringify(human)}`)
+          assert.equal(human.winner, 'b', 'winner is black (human)')
+          break
+        }
+        const ai = await gframe3.evaluate(({ row, col }) => {
+          const r = window.FDE2E_GAME.apply('place', { row, col })
+          window.__resolveNotify && window.__resolveNotify()
+          window.__resolveNotify = null
+          return r
+        }, { row: 0, col: i })
+        assert.equal(ai.ok, true, `gomoku AI stub place #${i + 1}: ${JSON.stringify(ai)}`)
+        await gframe3.waitForFunction(() => !window.FDE2E_GAME.getState().aiThinking, { timeout: 5000 })
+      }
+      const gmAll = await gframe3.evaluate(() => window.__notices)
+      const winningMoveEvent = gmAll.filter((item) => item.notice.name === '黑方落子' && item.notice.shortDescription.includes('第 9 手'))
+      assert.ok(winningMoveEvent.length >= 1, `五子棋致胜一手发「黑方落子」事件: ${JSON.stringify(gmAll.map((item) => item.notice.name))}`)
+      assert.equal(winningMoveEvent[0].options.run, false, '致胜一手落子事件 run:false')
+      assert.ok(winningMoveEvent[0].notice.description.includes('当前棋盘'), '致胜一手事件 description 含终局棋盘')
+      const gmResult = gmAll.find((item) => item.notice.kind === 'result')
+      assert.ok(gmResult, '五子棋终局必须发 kind:result 通知')
+      assert.ok(gmResult.notice.name.includes('黑方胜 · '), `五子棋终局 name 如「黑方胜 · 横向五连」: ${gmResult.notice.name}`)
+      assert.ok(gmResult.notice.shortDescription.includes('黑方胜'), `五子棋终局 shortDescription: ${gmResult.notice.shortDescription}`)
+      assert.ok(gmResult.notice.description.includes('共 9 手'), `五子棋终局 description 含手数: ${gmResult.notice.description.slice(0, 80)}`)
+      assert.equal(gmResult.notice.kind, 'result')
+      assert.deepEqual(gmResult.options, { run: true }, '终局结果通知 run:true 让智能体收尾总结')
+      assert.ok(gmResult.notice.command.includes('请不要') || gmResult.notice.command.includes('不要再调用'), '终局 command 指示收尾总结不再落子')
+      console.log('OK browser gomoku 人类致胜一手 → 落子事件（run:false）+ 终局结果通知（kind:result，run:true）')
 
       // 斗地主 AI 回合工具出牌端到端（宿主桩在 notify 内调用 app:bid/play/pass，重复调用幂等拒绝）
       const dframe2 = await harness(dd)
@@ -511,8 +640,11 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
         window.__notices = []
         window.FDE2E_HOST = {
           call() { throw new Error('HOST_UNAVAILABLE') },
-          notify(notice) {
-            window.__notices.push(notice)
+          instanceId: '44444444-4444-4444-8444-444444444444',
+          notify(notice, options) {
+            window.__notices.push({ notice, options: options || {} })
+            if (options && options.run === false) return Promise.resolve({ ok: true, sessionId: 'probe', toolsCalled: 0 })
+            if (notice.kind === 'result') return Promise.resolve({ ok: true, sessionId: 'probe', toolsCalled: 0 })
             return new Promise((resolve) => {
               const seat = Number((notice.command.match(/seat=(\d+)/) || [])[1])
               const { phase } = window.FDE2E_GAME.getState()
@@ -548,6 +680,18 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       const ddHumanBid = await dframe2.evaluate(() => window.FDE2E_GAME.apply('bid', { value: 0 }))
       assert.equal(ddHumanBid.ok, true, JSON.stringify(ddHumanBid))
       await dframe2.waitForFunction(() => (window.__aiResults || []).filter((r) => r.phase === 'bidding').length >= 2, { timeout: 12000 })
+      // 人类叫分事件通知（run:false）
+      const dd2HumanNotices = await dframe2.evaluate(() => window.__notices.filter((item) => item.notice.name === '你不叫'))
+      assert.ok(dd2HumanNotices.length >= 1, 'doudizhu 人类叫分事件通知')
+      assert.equal(dd2HumanNotices[0].options.run, false, 'doudizhu 人类事件 run:false')
+      assert.ok(dd2HumanNotices[0].notice.description.includes('叫分'), 'doudizhu 人类事件 description')
+      // AI 回合通知为协议 v2（name/description/shortDescription，无「思考中」）
+      const dd2AiNotice = await dframe2.evaluate(() => window.__notices.find((item) => item.options.run !== false && item.notice.kind === 'move'))
+      assert.ok(dd2AiNotice, 'doudizhu AI 回合通知')
+      assert.ok(/叫分|出牌/.test(dd2AiNotice.notice.name), `doudizhu AI notice name: ${dd2AiNotice.notice.name}`)
+      assert.ok(dd2AiNotice.notice.description.includes('各座位手牌'), 'doudizhu AI notice description')
+      assert.ok(!/思考中/.test(dd2AiNotice.notice.text), 'doudizhu AI notice 不再含「思考中」')
+      assert.ok(dd2AiNotice.notice.command.includes('instanceId=44444444-4444-4444-8444-444444444444'), 'doudizhu command 应提示 instanceId')
       const ddAI = (await dframe2.evaluate(() => window.__aiResults)).filter((r) => r.phase === 'bidding')
       assert.ok(ddAI.length >= 2, `至少两名 AI 完成叫分: ${ddAI.length}`)
       for (const item of ddAI) {
@@ -567,8 +711,11 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
         window.__aiResults = []
         window.FDE2E_HOST = {
           call() { throw new Error('HOST_UNAVAILABLE') },
-          notify(notice) {
-            window.__notices.push(notice)
+          instanceId: '55555555-5555-4555-8555-555555555555',
+          notify(notice, options) {
+            window.__notices.push({ notice, options: options || {} })
+            if (options && options.run === false) return Promise.resolve({ ok: true, sessionId: 'probe', toolsCalled: 0 })
+            if (notice.kind === 'result') return Promise.resolve({ ok: true, sessionId: 'probe', toolsCalled: 0 })
             return new Promise((resolve) => {
               const seat = Number((notice.command.match(/seat=(\d+)/) || [])[1])
               const { phase } = window.FDE2E_GAME.getState()
@@ -614,6 +761,17 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       })
       assert.equal(gdHumanAction.ok, true, JSON.stringify(gdHumanAction))
       await gdf2.waitForFunction(() => (window.__aiResults || []).length >= 1, { timeout: 12000 })
+      // 人类动作事件通知（run:false）+ AI 回合通知（v2 无「思考中」）
+      const gd2HumanEvent = await gdf2.evaluate(() => window.__notices.find((item) => ['你出牌', '你不出', '你进贡', '你还贡'].includes(item.notice.name)))
+      assert.ok(gd2HumanEvent, 'guandan 人类动作事件通知')
+      assert.equal(gd2HumanEvent.options.run, false, 'guandan 人类事件 run:false')
+      assert.equal(gd2HumanEvent.notice.instanceId, '55555555-5555-4555-8555-555555555555', 'guandan 人类事件带 instanceId')
+      const gd2AiNotice = await gdf2.evaluate(() => window.__notices.find((item) => item.options.run !== false && item.notice.kind === 'move'))
+      assert.ok(gd2AiNotice, 'guandan AI 回合通知')
+      assert.ok(/进贡|还贡|出牌/.test(gd2AiNotice.notice.name), `guandan AI notice name: ${gd2AiNotice.notice.name}`)
+      assert.ok(gd2AiNotice.notice.description.includes('各座位手牌'), 'guandan AI notice description')
+      assert.ok(!/思考中/.test(gd2AiNotice.notice.text), 'guandan AI notice 不再含「思考中」')
+      assert.ok(gd2AiNotice.notice.command.includes('instanceId=55555555-5555-4555-8555-555555555555'), 'guandan command 应提示 instanceId')
       const gdAI = await gdf2.evaluate(() => window.__aiResults)
       assert.ok(gdAI.length >= 1, 'guandan AI 应至少完成一次动作')
       for (const item of gdAI) {
@@ -630,8 +788,9 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
         window.__notices = []
         window.FDE2E_HOST = {
           call() { throw new Error('HOST_UNAVAILABLE') },
-          notify(notice) {
-            window.__notices.push(notice)
+          instanceId: '66666666-6666-4666-8666-666666666666',
+          notify(notice, options) {
+            window.__notices.push({ notice, options: options || {} })
             return Promise.resolve({ ok: true, sessionId: 'probe', toolsCalled: 0 })
           }
         }
@@ -650,13 +809,23 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       assert.equal(ddBid.ok, true, JSON.stringify(ddBid))
       // 等待 AI 通知出现（可能轮到 1 或 2 号 AI；通知会连续触发直到轮到人类）
       await dframe.waitForFunction(() => window.__notices && window.__notices.length >= 1, { timeout: 10000 })
-      const ddNotice = await dframe.evaluate(() => window.__notices[0])
+      await dframe.waitForFunction(() => window.__notices.some((item) => item.options.run !== false && item.notice.kind === 'move'), { timeout: 8000 }).catch(() => {})
+      const ddAiTurn = await dframe.evaluate(() => window.__notices.find((item) => item.options.run !== false && item.notice.kind === 'move'))
+      assert.ok(ddAiTurn, `doudizhu AI 回合通知: ${JSON.stringify(await dframe.evaluate(() => window.__notices.map((n) => ({ name: n.notice.name, kind: n.notice.kind, run: n.options.run }))))}`)
+      const ddNotice = ddAiTurn.notice
       assert.equal(ddNotice.app, 'doudizhu-3d')
       assert.equal(ddNotice.kind, 'move')
-      assert.ok(ddNotice.text.includes('（AI）思考中'), ddNotice.text)
+      assert.ok(/叫分|出牌/.test(ddNotice.name), `doudizhu AI notice name: ${ddNotice.name}`)
+      assert.ok(ddNotice.shortDescription.includes('轮到'), `doudizhu AI notice.shortDescription: ${ddNotice.shortDescription}`)
+      assert.ok(ddNotice.description.includes('各座位手牌'), 'doudizhu AI notice description')
+      assert.ok(!/思考中/.test(ddNotice.text), `doudizhu notice.text 不再含「思考中」: ${ddNotice.text}`)
       assert.ok(ddNotice.command.includes('app_*_bid') && ddNotice.command.includes('app_*_play') && ddNotice.command.includes('app_*_pass'), 'doudizhu command 应指示 bid/play/pass 工具')
       assert.ok(ddNotice.command.includes('不要只输出文本 JSON'), 'doudizhu command 应要求走工具')
+      assert.ok(ddNotice.command.includes('instanceId=66666666-6666-4666-8666-666666666666'), 'doudizhu command 应提示 instanceId')
       assert.ok(Buffer.byteLength(ddNotice.command, 'utf8') <= 2048, `doudizhu command ≤ 2KB: ${Buffer.byteLength(ddNotice.command, 'utf8')}`)
+      // 人类叫分事件也发了（run:false）
+      const ddHumanEvent = await dframe.evaluate(() => window.__notices.find((item) => item.notice.name === '你不叫'))
+      assert.ok(ddHumanEvent && ddHumanEvent.options.run === false, 'doudizhu 人类叫分事件通知 run:false')
       // 等待 AI 因未走子而进入可重试错误（pendingAiError 反映在 engine-error 可见）
       await dframe.waitForFunction(() => {
         const el = document.getElementById('engine-error')
@@ -676,8 +845,9 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
         window.__notices = []
         window.FDE2E_HOST = {
           call() { throw new Error('HOST_UNAVAILABLE') },
-          notify(notice) {
-            window.__notices.push(notice)
+          instanceId: '77777777-7777-4777-8777-777777777777',
+          notify(notice, options) {
+            window.__notices.push({ notice, options: options || {} })
             return Promise.resolve({ ok: true, sessionId: 'probe', toolsCalled: 0 })
           }
         }
@@ -701,13 +871,22 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       else if (gdSuggestion.action === 'return') gdApply = await gdframe.evaluate((cardId) => window.FDE2E_GAME.apply('return', { cardId }), gdSuggestion.cardId)
       assert.equal(gdApply.ok, true, `guandan 人类动作应成功: ${JSON.stringify(gdApply)}`)
       await gdframe.waitForFunction(() => window.__notices && window.__notices.length >= 1, { timeout: 10000 })
-      const gdNotice = await gdframe.evaluate(() => window.__notices[0])
+      await gdframe.waitForFunction(() => window.__notices.some((item) => item.options.run !== false && item.notice.kind === 'move'), { timeout: 8000 }).catch(() => {})
+      const gdAiTurn = await gdframe.evaluate(() => window.__notices.find((item) => item.options.run !== false && item.notice.kind === 'move'))
+      assert.ok(gdAiTurn, `guandan AI 回合通知: ${JSON.stringify(await gdframe.evaluate(() => ({ notices: window.__notices.map((n) => ({ name: n.notice.name, kind: n.notice.kind, run: n.options.run })), phase: window.FDE2E_GAME.getState().phase, turn: window.FDE2E_GAME.getState().turn })))}`)
+      const gdNotice = gdAiTurn.notice
       assert.equal(gdNotice.app, 'guandan-3d')
       assert.equal(gdNotice.kind, 'move')
-      assert.ok(gdNotice.text.includes('（AI）思考中'), gdNotice.text)
+      assert.ok(/进贡|还贡|出牌/.test(gdNotice.name), `guandan AI notice name: ${gdNotice.name}`)
+      assert.ok(gdNotice.shortDescription.includes('轮到'), `guandan AI notice.shortDescription: ${gdNotice.shortDescription}`)
+      assert.ok(gdNotice.description.includes('各座位手牌'), 'guandan AI notice description')
+      assert.ok(!/思考中/.test(gdNotice.text), `guandan notice.text 不再含「思考中」: ${gdNotice.text}`)
       assert.ok(gdNotice.command.includes('app_*_play') && gdNotice.command.includes('app_*_pass') && gdNotice.command.includes('app_*_tribute') && gdNotice.command.includes('app_*_return'), 'guandan command 应指示 play/pass/tribute/return 工具')
       assert.ok(gdNotice.command.includes('不要只输出文本 JSON'), 'guandan command 应要求走工具')
+      assert.ok(gdNotice.command.includes('instanceId=77777777-7777-4777-8777-777777777777'), 'guandan command 应提示 instanceId')
       assert.ok(Buffer.byteLength(gdNotice.command, 'utf8') <= 2048, `guandan command ≤ 2KB: ${Buffer.byteLength(gdNotice.command, 'utf8')}`)
+      const gdHumanEvent = await gdframe.evaluate(() => window.__notices.find((item) => item.notice.name === '你出牌' || item.notice.name === '你不出' || item.notice.name === '你进贡' || item.notice.name === '你还贡'))
+      assert.ok(gdHumanEvent && gdHumanEvent.options.run === false, 'guandan 人类动作事件通知 run:false')
       console.log('OK browser guandan AI notify（结构/command）')
     }
 

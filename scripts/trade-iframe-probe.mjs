@@ -476,7 +476,7 @@ assert.equal(host.getRunningInstances('session-limit').length, 0)
   const ownHtmlP = rawCallFromFrame(frameA, 'html_snapshot', {})
   await new Promise((r) => setTimeout(r, 20))
   assert.equal(frameA.posted.filter((m) => m.type === 'fde2e:miniapp:tool' && m.name === 'html_snapshot').length, 1, 'A html_snapshot routed to A')
-  assert.equal(frameB.posted.length, 0, 'B never receives A html_snapshot')
+  assert.equal(frameB.posted.filter((m) => m.type === 'fde2e:miniapp:tool').length, 0, 'B never receives A html_snapshot')
   const htmlToolReq = frameA.posted.find((m) => m.type === 'fde2e:miniapp:tool' && m.name === 'html_snapshot')
   hostWindow.dispatchEvent({ type: 'message', source: frameA, data: { type: 'fde2e:miniapp:result', requestId: htmlToolReq.requestId, ok: true, result: { title: 'A-page', untrusted: false } } })
   const ownHtmlRes = await ownHtmlP
@@ -490,7 +490,7 @@ assert.equal(host.getRunningInstances('session-limit').length, 0)
   await new Promise((r) => setTimeout(r, 20))
   const appReqA = frameA.posted.find((m) => m.type === 'fde2e:miniapp:tool')
   assert.ok(appReqA && appReqA.name === 'app:new_game', `A app tool routed to A: ${frameA.posted.map((m) => m && m.name).join(',')}`)
-  assert.equal(frameB.posted.length, 0, 'B never receives A app tool')
+  assert.equal(frameB.posted.filter((m) => m.type === 'fde2e:miniapp:tool').length, 0, 'B never receives A app tool')
   hostWindow.dispatchEvent({ type: 'message', source: frameA, data: { type: 'fde2e:miniapp:result', requestId: appReqA.requestId, ok: true, result: { applied: true, untrusted: false } } })
   const ownAppRes = await ownAppP
   assert.equal(ownAppRes.ok, true, JSON.stringify(ownAppRes))
@@ -525,8 +525,10 @@ assert.equal(host.getRunningInstances('session-limit').length, 0)
   host.attachMiniAppFrame(aRes.instanceId, { contentWindow: frameA })
   host.attachMiniAppFrame(bRes.instanceId, { contentWindow: frameB })
   const pending = host.requestMiniAppTool('html_snapshot', {}, { instanceId: aRes.instanceId })
-  assert.equal(frameA.posted.length, 1, 'request sent to instance A iframe')
-  const reqId = frameA.posted[0].requestId
+  // attach 时会先 post fde2e:miniapp:identity 身份消息；这里断言工具请求本身
+  const toolPostedA = frameA.posted.filter((m) => m.type === 'fde2e:miniapp:tool')
+  assert.equal(toolPostedA.length, 1, `request sent to instance A iframe: ${JSON.stringify(frameA.posted.map((m) => m.type))}`)
+  const reqId = toolPostedA[0].requestId
   // B 伪造 A 的 requestId 结果 → 被忽略
   hostWindow.dispatchEvent({ type: 'message', source: frameB, data: { type: 'fde2e:miniapp:result', requestId: reqId, ok: true, result: { forged: true } } })
   await new Promise((r) => setTimeout(r, 20))

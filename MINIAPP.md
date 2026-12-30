@@ -53,70 +53,103 @@ const { text } = await window.FDE2E_HOST.call("chat", {
 // streaming an AI reply. Ignored while a turn is already streaming/busy.
 window.FDE2E_HOST.pushChat("来自小程序的消息", { system: "可选" });
 
-// Structured notice card (preferred for games / AI turns):
-// - `title` / `text` are shown to the user (card header + body);
+// Structured notice card v2 (preferred for games / AI turns / game events):
+// - `name` (required, ≤120 bytes) is the event/tool name, e.g. "黑方落子";
+// - `description` (required, ≤2048 bytes) is the full description (accordion + model context);
+// - `shortDescription` (optional, ≤240 bytes) is the short card text (preferred over `text`);
+// - `text` (optional, ≤2048 bytes) is a short-text fallback (derived: shortDescription || text || description);
 // - `command` is an instruction for the model only and is NEVER rendered to the user;
 // - `kind` is one of info | move | result | hint | error (default info);
-// - `app` is optional (the host always normalizes it to the calling instance's appId).
+// - `app` / `instanceId` are optional (host always normalizes app to the calling instance's appId,
+//   and binds instanceId to the calling instance's UUID — a page-supplied other UUID is ignored).
 // By default the notice also triggers a normal model turn in the instance's session
 // (that turn sees the session's running-instance app_<token>_* semantic tools, including
-// analyze/move); pass options.run=false to only append the card. Resolves after the
-// turn settles with { ok: true, sessionId, toolsCalled } (toolsCalled = number of
-// tool_use blocks in the assistant reply), or rejects with a stable error code:
+// analyze/move); pass options.run=false to only append the card (game events: human moves).
+// Resolves after the turn settles with { ok: true, sessionId, toolsCalled } (toolsCalled = number
+// of tool_use blocks in the assistant reply), or rejects with a stable error code:
 // CHAT_FAILED (invalid payload/normalization or model failure), CHAT_BUSY (session is
 // streaming), RATE_LIMITED, HOST_TIMEOUT, HOST_UNAVAILABLE, API_KEY_FAILED,
 // INSUFFICIENT_POINTS, HTML_APP_STALE (instance stopped while pending).
 const { sessionId, toolsCalled } = await window.FDE2E_HOST.notify(
   {
-    title: "玄枰",
-    text: "轮到智能体思考",
-    command: "请调用 app_<token>_move 工具走棋（先用 app_<token>_analyze 演算）",
+    name: "黑方落子",
+    description: "黑方炮二平五（[7,1]->[7,4]）· 第 1 手；局面 FEN rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1",
+    shortDescription: "黑方 炮二平五 · 第 1 手",
+    command: "请调用 app_<token>_move 工具走棋（带 instanceId=<uuid>；先用 app_<token>_analyze 演算）",
     kind: "move",
   },
   { run: true }
 );
+
+// Running-instance UUID (host posts fde2e:miniapp:identity on attach/ready):
+const instanceId = window.FDE2E_HOST.instanceId; // e.g. "2b1e6c4a-…" (empty until identity arrives)
 ```
 
-### Notice cards: `FDE2E_HOST.notify` (AI game turns)
+### Notice cards: `FDE2E_HOST.notify` (AI game turns + game events, protocol v2)
 
 Built-in game presets no longer drive AI moves by parsing text JSON from
-`FDE2E_HOST.call("chat")`. Instead the page sends a structured notice:
+`FDE2E_HOST.call("chat")`. Instead the page sends a structured notice (protocol v2):
 
 ```js
 // Host validates and writes a user-visible notice card into the instance's session,
-// projects `[FROM app:<appName>] <text>` (+ `[指令] <command>` when command is set) to
-// the model, runs one model tool-loop turn, then resolves.
+// projects `[FROM app:<appName>] <name>｜<description>` (+ `[实例] <instanceId>` when present,
+// + `[指令] <command>` when command is set) to the model, runs one model tool-loop turn, then resolves.
 const res = await window.FDE2E_HOST.notify({
   app: "xiangqi-3d",             // preset id (host normalizes to the calling instance)
-  title: "玄枰 · 3D 中国象棋",     // card title
-  text: "轮到黑方智能体（AI）思考", // user-visible text (required, ≤ 2 KB)
+  name: "黑方落子",               // event/tool name (required, non-empty, ≤ 120 bytes)
+  description: "…FEN + board…",  // full description (required, non-empty, ≤ 2048 bytes)
+  shortDescription: "轮到黑方落子 · 第 1 手", // optional short card text (≤ 240 bytes), preferred on the card
+  text: "轮到黑方落子 · 第 1 手", // optional fallback short text (≤ 2048 bytes)
   kind: "move",                  // info | move | result | hint | error
-  command: "请调用本小程序的 move 语义工具（…app_*_move…）走棋；…", // model-only, ≤ 2 KB, never rendered on the card
-}, { run: true });               // run=false writes the card without a model turn
+  command: "请调用本小程序的 move 语义工具（…app_*_move…，带 instanceId=<uuid>）走棋；…", // model-only, ≤ 2KB, never rendered on the card
+}, { run: true });               // run=false writes the card without a model turn (used for human-move events)
 // resolves { ok: true, sessionId, toolsCalled } or rejects with a stable code prefix:
 // HOST_UNAVAILABLE / HOST_TIMEOUT / CHAT_BUSY / CHAT_FAILED / HOST_STALE / API_KEY_FAILED / ...
 ```
 
+Event notifications (protocol v2) per preset:
+- **Human/opponent move or play**: each human move/play emits a `kind:'move'` event notice
+  (`name` = event, e.g. 「黑方落子」「红方走棋」「你出牌」「你进贡」, `shortDescription` = notation,
+  `description` = notation + board/FEN/hand facts) with `options.run=false` (card only, never
+  triggers a model turn). AI actions are covered by their own AI-turn card — no duplicate event.
+- **Game result**: every finished game (win / draw / resign / deal end) emits a `kind:'result'`
+  notice (`name` like 「黑方胜 · 横向五连」「黑方胜 · 将死」「和棋 · 双方同意」「地主胜」「我方获胜」,
+  `shortDescription` + `description` summary, `command` asking for a wrap-up, `options.run=true`
+  so the agent can summarize; per-instance queue keeps it ordered after any in-flight AI turn).
+  In Gomoku a winning human move emits **both** the 「黑方落子」 event (`run:false`) and the
+  「黑方胜 · 横向五连」 result notice (`kind:'result'`, `run:true`).
+- **AI turn**: `name` is a turn event (「黑方落子」/「白方落子」/「阿策出牌」…), never an internal
+  "思考中" status; `shortDescription` is the short turn fact; `description` is the full board/FEN/
+  hand facts; `command` is the tool instruction (includes `instanceId=<uuid>`).
+
 The model responds by calling the instance's semantic tools (`app_<token>_move`,
 `app_<token>_place`, `app_<token>_bid|play|pass|tribute|return`, and the read-only
-`app_<token>_analyze`). Each preset's AI turn applies **at most one** legal tool action
-(repeat/late calls are rejected as `busy` / `MOVE_ALREADY_APPLIED`); if the model only
-replies with text, the turn stays pending and the user can retry. The legacy
-`call("chat")` / `pushChat` APIs remain available for non-game pages.
+`app_<token>_analyze`), optionally with `instanceId` for exact routing. Each preset's AI turn
+applies **at most one** legal tool action (repeat/late calls are rejected as
+`busy` / `MOVE_ALREADY_APPLIED`); if the model only replies with text, the turn stays pending
+and the user can retry. The legacy `call("chat")` / `pushChat` APIs remain available for
+non-game pages.
 
 ## Built-in game presets
 
 All game presets stay single-file (≤ 4 MB, no external URLs) and pass
-`validateSingleFileHtml` + `injectHtmlApp`.
+`validateSingleFileHtml` + `injectHtmlApp`. `listActions()` entries may carry
+`title` (tool display name, e.g. 「落子」「走棋」「出牌」) and `shortDescription`
+(short tool/card text); the host renders `app_*` tool descriptions as
+`<title>：<description>（<shortDescription>）`.
 
 | Preset | Semantic actions (count) | AI turn | `analyze` + 💡 hint |
 | --- | --- | --- | --- |
-| `xiangqi-3d` (玄枰 · 3D 中国象棋) | `new_game`, `move`, `set_engine`, `load_fen`, `undo`, `resign`, `draw`, `flip`, `analyze` (9) | `notify({kind:'move', command: FEN + board + legal moves + tool instructions})`; model calls `move` | worker-side `analyze {fen?}` → `legalMoves`, `captures`, `hanging`, `threats`, `inCheck`, `status`, `bestMoves` (top 5 local scoring, 1-ply lookahead). Button `data-testid="xiangqi-hint-button"` + panel `xiangqi-hint-panel` |
-| `gomoku-3d` (五子棋 · 3D) | `place`, `undo`, `reset`, `new_game`, `resign`, `draw`, `set_mode`, `set_tier`, `analyze` (9) | `notify({kind:'move', command: 15×15 board + coordinates + empty points + tool instructions})`; model calls `place` | local `analyze {cells?, side?}` → `winNow`, `mustBlock`, `threats`, `bestPoints`/`recommended` top 8/3. Button `data-testid="gomoku-hint-button"` + tip bar `gomoku-hint-panel` + board highlight |
-| `doudizhu-3d` (斗地主 · 3D) | `bid`, `play`, `pass`, `suggest`, `restart`, `analyze` (6) | `notify({kind:'move', command: seat + phase + hand ids + legalActions + tool instructions})`; model calls `bid`/`play`/`pass` (seat-aware) | read-only `analyze {seat?}` → `legalActions`, `suggestion`, `handCounts`, `humanTurn`. Hint button keeps `suggest` highlight, `data-testid="doudizhu-hint-button"` |
-| `guandan-3d` (掼蛋 · 3D) | `play`, `pass`, `tribute`, `return`, `next_deal`, `restart`, `suggest`, `analyze` (8) | `notify({kind:'move', command: seat + phase + hand ids + candidates/legalPlays + tool instructions})`; model calls `play`/`pass`/`tribute`/`return` (seat-aware) | read-only `analyze {seat?}` → `legalActions`, `suggestion`, `handCounts`. Hint button keeps `suggest`, `data-testid="guandan-hint-button"` |
+| `xiangqi-3d` (玄枰 · 3D 中国象棋) | `new_game`, `move`, `set_engine`, `load_fen`, `undo`, `resign`, `draw`, `flip`, `analyze` (9) | `notify({kind:'move', name:'黑方落子', shortDescription, description, command: FEN + board + legal moves + tool instructions + instanceId})`; model calls `move`; human moves emit `红方走棋`（`run:false`）; resign/draw/checkmate emit `kind:'result'` | worker-side `analyze {fen?}` → `legalMoves`, `captures`, `hanging`, `threats`, `inCheck`, `status`, `bestMoves` (top 5 local scoring, 1-ply lookahead). Button `data-testid="xiangqi-hint-button"` + panel `xiangqi-hint-panel` |
+| `gomoku-3d` (五子棋 · 3D) | `place`, `undo`, `reset`, `new_game`, `resign`, `draw`, `set_mode`, `set_tier`, `analyze` (9) | `notify({kind:'move', name:'白方落子', shortDescription, description, command: 15×15 board + coordinates + empty points + tool instructions + instanceId})`; model calls `place`; human moves emit `黑方落子`（`run:false`）; win/draw/resign emit `kind:'result'`（`黑方胜 · 横向五连` etc., `run:true`） | local `analyze {cells?, side?}` → `winNow`, `mustBlock`, `threats`, `bestPoints`/`recommended` top 8/3. Button `data-testid="gomoku-hint-button"` + tip bar `gomoku-hint-panel` + board highlight |
+| `doudizhu-3d` (斗地主 · 3D) | `bid`, `play`, `pass`, `suggest`, `restart`, `analyze` (6) | `notify({kind:'move', name:'青岚叫分|青岚出牌', shortDescription, description, command: seat + phase + hand ids + legalActions + tool instructions + instanceId})`; model calls `bid`/`play`/`pass` (seat-aware); human bid/play/pass emit events（`run:false`）; deal end emits `kind:'result'`（`地主胜`/`农民胜`） | read-only `analyze {seat?}` → `legalActions`, `suggestion`, `handCounts`, `humanTurn`. Hint button keeps `suggest` highlight, `data-testid="doudizhu-hint-button"` |
+| `guandan-3d` (掼蛋 · 3D) | `play`, `pass`, `tribute`, `return`, `next_deal`, `restart`, `suggest`, `analyze` (8) | `notify({kind:'move', name:'阿策出牌|阿策进贡|阿策还贡', shortDescription, description, command: seat + phase + hand ids + candidates/legalPlays + tool instructions + instanceId})`; model calls `play`/`pass`/`tribute`/`return` (seat-aware); human actions emit events（`run:false`）; deal end emits `kind:'result'`（`我方获胜`/`对方获胜`/`打 A 过关`） | read-only `analyze {seat?}` → `legalActions`, `suggestion`, `handCounts`. Hint button keeps `suggest`, `data-testid="guandan-hint-button"` |
 | `dice-3d` (摇骰子 · 3D) | `roll`, `set_count`, `reset`, `new_game` (4) | none (no host AI) | none |
 | `math-3d` (加法练习 · 3D) | `solve`, `clear`, `reset`, `set_mode`, `next` (5) | none (no host AI) | none |
+
+Game presets read `FDE2E_HOST.instanceId` (running-instance UUID) and include
+`instanceId=<uuid>` in their `command`; `notify` payloads carry `instanceId` when available
+(the host also binds it to the calling instance regardless).
 
 `analyze` is always read-only: it returns structured data (and does not mutate board/cards
 or trigger the AI). The 💡 buttons call `FDE2E_GAME.apply('analyze')`, display readable
@@ -172,11 +205,28 @@ HTML/DOM tool results are marked untrusted and clamped to 8 KB.
 ### Session runtime (multi-instance)
 
 - Apps run *per session*: `runMiniAppInSession(appId, sessionId)` creates an instance
-  (`instanceId = `${sessionId}::${appId}``, idempotent for the same app+session).
-  A session may run at most **4** apps (`MAX_MINIAPP_PER_SESSION = 4`); a 5th returns
-  `{ ok: false, code: 'MINIAPP_LIMIT_REACHED', message }`. Stopping an instance frees
-  the slot; each app in a session has its own sandboxed iframe and postMessage channel
-  (routed by `event.source`, so tools/events never cross instances).
+  with a stable **UUID** `instanceId` (generated once per `(sessionId, appId)` via
+  `crypto.randomUUID()` / random-hex fallback; not the old `sessionId::appId` composite).
+  Re-running the same app in the same session is idempotent and returns the same UUID;
+  a different session (or re-run after stop) gets a fresh UUID. A session may run at most **4**
+  apps (`MAX_MINIAPP_PER_SESSION = 4`); a 5th returns `{ ok: false, code: 'MINIAPP_LIMIT_REACHED',
+  message }`. Stopping an instance frees the slot and clears its UUID mapping; each app in a
+  session has its own sandboxed iframe and postMessage channel (routed by `event.source`, so
+  tools/events never cross instances).
+- **Instance identity**: when a frame is attached and when the runtime announces `ready`, the
+  host posts `{ type: 'fde2e:miniapp:identity', instanceId }` to the iframe; the runtime stores
+  `window.__FDE2E_INSTANCE_ID__` and exposes `FDE2E_HOST.instanceId` (empty until received) for
+  pages that want to put the UUID into a `notify` command.
+- **Explicit instance routing**: `notify` binds `instanceId` to the calling instance's UUID
+  (a page-supplied different `instanceId` is ignored; external AI/tool calls into
+  `runMiniAppNotice` may pass an explicit `instanceId`). Semantic tools `app_*`, DOM tools
+  `html_*` and `miniapp_screenshot` accept an optional `instanceId` argument: when given it is
+  routed strictly to that UUID and an unknown UUID returns `TARGET_NOT_FOUND` (no fallback).
+  `instanceId` is stripped from the arguments forwarded to the page's `apply`/DOM handlers.
+  `miniapp_run` returns `{ok, sessionId, instanceId(UUID), appId, name}`; `miniapp_list_running`
+  and `miniapp_stop` use the UUID. The system prompt lists `实例 UUID：<uuid>` per instance and
+  asks the model to pass `instanceId=<uuid>` when several instances run concurrently; notice
+  projections add an `[实例] <uuid>` line and commands embed `instanceId=<uuid>`.
 - Running an app in a session automatically puts that session into **background
   running** (in-memory only, cleared on reload; pinned/closed via the sidebar menu or
   the `session_set_background` tool). Sessions with conversation activity also join
@@ -306,13 +356,12 @@ removed (`someevents_unsub` returns `FORBIDDEN` for `session-inbox`).
 | `fde2e:miniapp:result` | iframe → host | `{ requestId, ok, result?, error? }` |
 | `fde2e:miniapp:ready` | iframe → host | runtime/app ready (host waits before first tool) |
 | `fde2e:miniapp:semantic` | iframe → host | action/state changed |
-| `fde2e:miniapp:notice` | iframe → host | `{ requestId, notice: { app?, title?, text, command?, kind? }, options?: { run? } }` (host validates & renders card; model sees `[FROM app:<appName>] <text>` + `[指令] <command>`) |
+| `fde2e:miniapp:notice` | iframe → host | `{ requestId, notice: { app?, instanceId?, name, description, shortDescription?, text?, command?, kind? }, options?: { run? } }` (v2; host validates & renders card; model sees `[FROM app:<appName>] <name>｜<description>` + `[实例] <instanceId>` + `[指令] <command>`) |
 | `fde2e:miniapp:notice-result` | host → iframe | `{ requestId, ok, result?: { sessionId, toolsCalled }, error? }` (`FDE2E_HOST.notify` resolves/rejects) |
+| `fde2e:miniapp:identity` | host → iframe | `{ instanceId }` (running-instance UUID; runtime sets `FDE2E_HOST.instanceId`) |
 | `fde2e:miniapp:host-call` | iframe → host | `{ requestId, name: "chat", args: { prompt, system?, maxTokens? } }` (runs in the active chat session) |
 | `fde2e:miniapp:host-result` | host → iframe | `{ requestId, ok, result?: { text }, error? }` |
 | `fde2e:miniapp:push-chat` | iframe → host | `{ text, options?: { system? } }` |
-| `fde2e:miniapp:notice` | iframe → host | `{ requestId, notice: { app?, title, text, command?, kind? }, options?: { run?: boolean } }` |
-| `fde2e:miniapp:notice-result` | host → iframe | `{ requestId, ok, result?: { sessionId, toolsCalled }, error? }` |
 | `fde2e:miniapp:env` | iframe → host / host → iframe | `{ env: { width, height, orientation, device }, seq? }` (updates + device/container hint) |
 | `fde2e:miniapp:screenshot` | host → iframe | `{ requestId, selector?, source }` (SnapDOM IIFE source for the iframe) |
 | `fde2e:miniapp:screenshot-result` | iframe → host | `{ requestId, ok, dataUrl?, width?, height?, bytes?, error? }` (≤6MB) |
@@ -323,51 +372,69 @@ host-call prompt ≤ 16 KB, system ≤ 4 KB, maxTokens 1..1024, host-call timeou
 at most 2 concurrent host-call requests per app; up to 4 running mini-apps per session
 (64 KB result cap for `FDE2E_WEBMCP.call`; screenshot result up to 6 MB on its own
 message type). `miniapp_read_lines` caps at 400 lines / 64 KB per call; edits cap
-`new`/`content` at 1 MB; `miniapp_replace` range mode caps 2000 lines. Notice payload limits: `text` non-empty
-≤ 2048 bytes, `title` ≤ 120 bytes, `command` ≤ 2048 bytes, `app` ≤ 64 bytes, `kind`
-∈ `info|move|result|hint|error`; invalid notices are dropped and answered with
-`{ ok: false, error: 'CHAT_FAILED' }` (never written to the session); timeout 60 s;
-at most 4 in-flight notices per iframe (`RATE_LIMITED`), and notices from the same
-instance are queued/serialized so two turns never race on one session.
+`new`/`content` at 1 MB; `miniapp_replace` range mode caps 2000 lines. Notice v2 payload limits:
+`name` required non-empty ≤ 120 bytes, `description` required non-empty ≤ 2048 bytes,
+`shortDescription` optional ≤ 240 bytes, `text` optional ≤ 2048 bytes (derived =
+`shortDescription || text || description`), `command` ≤ 2048 bytes, `app` / `instanceId` ≤ 64 bytes,
+`kind` ∈ `info|move|result|hint|error`; invalid notices (including legacy `title`/`text`-only
+shapes) are dropped and answered with `{ ok: false, error: 'CHAT_FAILED' }` (never written to the
+session); timeout 60 s; at most 4 in-flight notices per iframe (`RATE_LIMITED`), and notices from
+the same instance are queued/serialized so two turns never race on one session.
 
-## Structured notices (`fde2e:miniapp:notice`)
+## Structured notices (`fde2e:miniapp:notice`, protocol v2)
 
 1. `FDE2E_HOST.notify(notice, options?)` validates the payload (runtime + host both
-   validate `parseNoticeMessage`: requestId syntax, field types, UTF-8 byte caps, kind
-   enum, message ≤ 64 KB) and sends `fde2e:miniapp:notice`. The host normalizes
-   `app` to the calling instance's `appId` and stores `appName = record.name`.
+   validate `parseNoticeMessage`: requestId syntax, `name`/`description` required non-empty and
+   byte caps, optional `shortDescription`/`text`/`command`/`app`/`instanceId`, kind enum,
+   message ≤ 64 KB; derives `text = shortDescription || text || description`) and sends
+   `fde2e:miniapp:notice`. The host normalizes `app` to the calling instance's `appId`, stores
+   `appName = record.name`, and binds `instanceId` to the calling instance's UUID (ignoring any
+   other value from the page). Alpha zero-compat: the old `{title, text}` notice shape is rejected.
 2. The host appends a `role:'user'` message to the instance's owner session (not the
    global active session, when they differ) with:
-   - `content`: `[FROM app:<appName>] <text>` (plus `
-[指令] <command>` when `command`
-     is present) — this is the model projection (`toRequestMessages`/`toUserParam`);
+   - `content`: `[FROM app:<appName>] <name>｜<description 或 text>` + `\n[实例] <instanceId>`
+     (when present) + `\n[指令] <command>` (when `command` is present) — this is the model
+     projection (`toRequestMessages`/`toUserParam`; historical notices with only `title`/`text`
+     are projected with those as name/description);
    - `name`: `app:<appName>` (compatible with existing event-tag/source semantics);
-   - `notice`: `{ app, appName, title?, text, command?, kind }` — persisted in the
-     session JSON in IndexedDB with no schema migration.
+   - `notice`: `{ app, appName, instanceId?, name, description, shortDescription?, text, command?, kind }`
+     — persisted in the session JSON in IndexedDB with no schema migration.
 3. Model turn (`options.run !== false`): the host runs the normal streaming reply
    pipeline (`streamReply` with tool loop) in that instance's session. `buildTools`
    and `miniAppSystemContext` are resolved per session: that session's running
    instances contribute their `app_<token>_<action>` semantic tools (including
-   `analyze` / `move`) and `html_*`; sessions without instances get neither. Tool
-   execution routes `app_*` by `ctx.sessionId` → the session's instance (so background
-   sessions work, not only the active one), with `html_*` also routed to that session.
-   `toolsCalled` in `notice-result` is the count of `tool_use` blocks in the settled
-   assistant reply. A busy session returns `CHAT_BUSY` without appending; gateway
-   errors map as host-call (`HOST_TIMEOUT/API_KEY_FAILED/INSUFFICIENT_POINTS/
-   RATE_LIMITED/CHAT_FAILED/HOST_UNAVAILABLE`). `options.run=false` appends and
-   persists the card only and resolves `{ ok: true, toolsCalled: 0 }` immediately.
-   If the gateway is not configured, the card is still written and the result is
-   `{ ok: false, error: 'HOST_UNAVAILABLE' }`. Stopping the instance aborts any
-   pending notice turn and replies `HTML_APP_STALE` (including late messages from the
-   stale iframe).
+   `analyze` / `move`, with an optional `instanceId` input property) and `html_*` (also with
+   optional `instanceId`); sessions without instances get neither. Tool execution routes
+   `app_*`/`html_*` by explicit `args.instanceId` when given (strict, unknown UUID →
+   `TARGET_NOT_FOUND`), else by `ctx.sessionId` → the session's instance (so background
+   sessions work, not only the active one). `toolsCalled` in `notice-result` is the count of
+   `tool_use` blocks in the settled assistant reply. A busy session returns `CHAT_BUSY` without
+   appending; gateway errors map as host-call (`HOST_TIMEOUT/API_KEY_FAILED/INSUFFICIENT_POINTS/
+   RATE_LIMITED/CHAT_FAILED/HOST_UNAVAILABLE`). `options.run=false` appends and persists the
+   card only and resolves `{ ok: true, toolsCalled: 0 }` immediately. If the gateway is not
+   configured, the card is still written and the result is `{ ok: false, error: 'HOST_UNAVAILABLE' }`.
+   Stopping the instance aborts any pending notice turn and replies `HTML_APP_STALE` (including
+   late messages from the stale iframe).
 4. UI: `UserMessage` renders `message.notice` as `MiniAppNoticeCard`
-   (`data-testid="miniapp-notice-card"`, `data-kind`, `data-app`): app name + title +
-   kind icon in the header, body text only (`notice.text`); `notice.command` is never
-   rendered; clicking focuses the still-running instance in that session and opens
-   the panel (no-op when unavailable). The legacy `事件 · <name>` tag is suppressed
+   (`data-testid="miniapp-notice-card"`, `data-kind`, `data-app`, `data-app-name`,
+   `data-notice-name`, `data-instance-id`, `data-clickable`): header = app icon + app name
+   (small) + event `name` (bold; the event name is hidden when it equals the app name so the
+   header never repeats the same label twice) + kind icon; main text line displays
+   `shortDescription || text || description` (`miniapp-notice-short`, also mirrored in the
+   legacy `miniapp-notice-text` testid) and is an accordion toggle (`miniapp-notice-toggle`
+   with `aria-expanded`) that expands/collapses the full `description`
+   (`miniapp-notice-description`, only rendered when expanded) using a chevron icon; clicking
+   the toggle calls `stopPropagation` so it does not focus the instance. Clicking the whole
+   card (or Enter/Space on it) focuses the still-running instance and opens the panel,
+   resolving by `notice.instanceId` UUID first and falling back to `appId` within the session
+   for legacy records; when no matching instance runs, `data-clickable=0` and the card is
+   inert. `notice.command` is never rendered. The legacy `事件 · <name>` tag is suppressed
    for notice messages because the card header carries the source.
 5. Model projection guard (`reply.ts`): a notice message with empty `content` is
-   assembled from `notice.text` (+ `[指令] notice.command`) instead of being dropped.
+   assembled from the v2 notice fields (`[FROM app:<appName>] <name>｜<description>` +
+   `[实例]` + `[指令]`) instead of being dropped; legacy records fall back to `title`/`text`.
+6. i18n keys: `miniAppNoticeAriaLabel`, `miniAppNoticeAriaLabelWithName`,
+   `miniAppNoticeExpand`, `miniAppNoticeCollapse` (zh/en synced).
 
 ## Host shell: iframe keepalive, mobile shell, DPR compensation
 

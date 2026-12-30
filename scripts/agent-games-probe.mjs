@@ -2,18 +2,23 @@
  * Agent games 探针（Node，无浏览器；rspack node bundle + 内存 idb/db mock）：
  *   node scripts/agent-games-probe.mjs
  *
- * 覆盖（宿主层 + 协议 + 卡片数据 + 工具路由；不依赖预设 HTML 的实际 AI 行为）：
- * 1) runtime：FDE2E_HOST.notify 合法 → post fde2e:miniapp:notice（归一 kind/options.run）→ notice-result 解析
- *    {ok, sessionId, toolsCalled}；非法（缺 text/非字符串/超 2KB/kind 非法/非对象）→ 拒绝（CHAT_FAILED）；
- * 2) bridge：parseNoticeMessage / parseNoticeResult / buildNoticeResultMessage；
- * 3) host：notify 写入 UserMessage.notice（app=实例 appId、appName=record.name、name='app:<appName>'），
- *    content 投影含 `[FROM app:<appName>] <text>` 与 `[指令] <command>`，持久化到 db；
- *    模型请求体 user 文本含同样投影；卡片数据 notice.text 不含 command；run=false 不触发模型回合；
- * 4) 工具：AI notice 回合（含后台运行会话）请求体工具包含该会话实例的 app_<token>_move/analyze；
- *    模型 tool_use 调用 move → 路由到该会话实例 iframe 并 apply；toolsCalled>0；
- *    无实例会话不暴露 html_ 与 app_ 工具；重复调用幂等由预设负责（宿主保证按实例路由）；
+ * 覆盖（宿主层 + 协议 v2 + 卡片数据 + 工具路由 + 运行实例 UUID；不依赖预设 HTML 的实际 AI 行为）：
+ * 1) runtime v6：FDE2E_HOST.notify(notice, options?) notice v2 {name, description, shortDescription?, text?, command?, kind?, app?, instanceId?}
+ *    → post fde2e:miniapp:notice（归一 kind/options.run/派生 text）→ notice-result 解析 {ok, sessionId, toolsCalled}；
+ *    非法（缺 name/description/非字符串/超字节上限/kind 非法/非对象）→ 拒绝（CHAT_FAILED）；
+ *    fde2e:miniapp:identity → FDE2E_HOST.instanceId 返回 UUID；
+ * 2) bridge：parseNoticeMessage(v2) / parseNoticeResult / buildNoticeResultMessage / parseAnnouncement(title/shortDescription)；
+ * 3) host：notify 写入 UserMessage.notice v2（app/instanceId/appName/name/description/shortDescription/text/command/kind），
+ *    content 投影 `[FROM app:<appName>] <name>｜<description>` + `[实例] <uuid>` + `[指令] <command>`；持久化到 db；
+ *    notice.instanceId 强制绑定调用实例 UUID（页面传其它 UUID 忽略）；run=false 不触发模型回合；
+ * 4) 工具：AI notice 回合（含后台运行会话）请求体工具包含该会话实例的 app_<token>_move/analyze（inputSchema 含 instanceId）；
+ *    模型 tool_use 调用 move → 路由到该会话实例 iframe 并 apply；toolsCalled>0；args.instanceId 不传给页面 apply；
+ *    未知 UUID → TARGET_NOT_FOUND；带 UUID 的 app_* / html_* 严格路由（多实例隔离）；
  * 5) 会话忙 → CHAT_BUSY（不写入）；实例 stop → pending notice 回 HTML_APP_STALE + abort；
- * 6) 卡片：MiniAppNoticeCard 组件源码/ testid / 不渲染 command / UserMessage notice 分支 / i18n keys 同步。
+ * 6) 运行实例 UUID：同会话同 app 幂等复用同一 UUID；不同会话不同 UUID；系统提示含 `实例 UUID：`；
+ *    miniapp_list_running 返回 UUID；miniapp_run 返回 appId/name；
+ * 7) 卡片：MiniAppNoticeCard 组件源码/ testid / 手风琴（aria-expanded + stopPropagation）/ 整卡聚焦（UUID 优先）/
+ *    不渲染 command / name===appName 去重 / UserMessage notice 分支 / i18n keys 同步。
  */
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
@@ -243,21 +248,32 @@ const deliverToIframe = (data) => {
   iframeWindow.dispatchEvent({ type: 'message', source: iframeWindow.parent, data })
 }
 {
-  // 合法：post notice，收到 notice-result 后 resolve {ok, sessionId, toolsCalled}
+  // 合法：post notice v2，收到 notice-result 后 resolve {ok, sessionId, toolsCalled}
   postedToHost.length = 0
   const pending = iframeWindow.FDE2E_HOST.notify(
-    { title: '玄枰', text: '轮到智能体思考', command: '调用 app_xxx_move 工具走棋', kind: 'move', app: 'xiangqi-3d' },
+    {
+      name: '黑方走棋',
+      description: '黑方炮二平五（[7,1]->[7,4]），第 1 手；局面 FEN：rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1',
+      shortDescription: '黑方 炮二平五 · 第 1 手',
+      command: '调用 app_xxx_move 工具走棋',
+      kind: 'move',
+      app: 'xiangqi-3d',
+      instanceId: '11111111-1111-4111-8111-111111111111',
+    },
     { run: true }
   )
   assert.equal(postedToHost.length, 1, 'one notice message posted')
   const msg = postedToHost[0]
   assert.equal(msg.type, 'fde2e:miniapp:notice')
   assert.match(msg.requestId, /^n\d+-/)
-  assert.equal(msg.notice.text, '轮到智能体思考')
+  assert.equal(msg.notice.name, '黑方走棋')
+  assert.ok(msg.notice.description.includes('炮二平五'), 'notice.description kept')
+  assert.equal(msg.notice.shortDescription, '黑方 炮二平五 · 第 1 手')
+  assert.equal(msg.notice.text, '黑方 炮二平五 · 第 1 手', 'text derived from shortDescription')
   assert.equal(msg.notice.command, '调用 app_xxx_move 工具走棋')
   assert.equal(msg.notice.kind, 'move')
-  assert.equal(msg.notice.title, '玄枰')
   assert.equal(msg.notice.app, 'xiangqi-3d')
+  assert.equal(msg.notice.instanceId, '11111111-1111-4111-8111-111111111111')
   assert.equal(msg.options.run, true)
   // 宿主回 ok
   deliverToIframe({
@@ -269,26 +285,43 @@ const deliverToIframe = (data) => {
   const res = await pending
   assert.deepEqual(JSON.parse(JSON.stringify(res)), { ok: true, sessionId: 's-1', toolsCalled: 2 })
 
-  // kind 缺省 info；options 缺省 run=true；command/app 缺省不出现
+  // 最小合法 notice：name+description 必填；kind 缺省 info；options 缺省 run=true；command/app/instanceId 缺省不出现；text 兜底 = description
   postedToHost.length = 0
-  const p2 = iframeWindow.FDE2E_HOST.notify({ text: '简单通知' })
+  const p2 = iframeWindow.FDE2E_HOST.notify({ name: '简单通知', description: '完整描述' })
   assert.equal(postedToHost[0].notice.kind, 'info')
+  assert.equal(postedToHost[0].notice.name, '简单通知')
+  assert.equal(postedToHost[0].notice.description, '完整描述')
+  assert.equal(postedToHost[0].notice.text, '完整描述', 'text fallback = description')
+  assert.equal('shortDescription' in postedToHost[0].notice, false)
   assert.equal('command' in postedToHost[0].notice, false)
   assert.equal('app' in postedToHost[0].notice, false)
+  assert.equal('instanceId' in postedToHost[0].notice, false)
   assert.equal(postedToHost[0].options.run, true)
   deliverToIframe({ type: 'fde2e:miniapp:notice-result', requestId: postedToHost[0].requestId, ok: true, result: { sessionId: '', toolsCalled: 0 } })
   await p2
 
+  // shortDescription 优先于 text；无 shortDescription 时 text 优先于 description
+  postedToHost.length = 0
+  const p2b = iframeWindow.FDE2E_HOST.notify({ name: 'T', description: '完整描述', shortDescription: '短文案', text: '兜底 text' })
+  assert.equal(postedToHost[0].notice.text, '短文案', 'shortDescription wins over text')
+  deliverToIframe({ type: 'fde2e:miniapp:notice-result', requestId: postedToHost[0].requestId, ok: true, result: { sessionId: '', toolsCalled: 0 } })
+  await p2b
+  postedToHost.length = 0
+  const p2c = iframeWindow.FDE2E_HOST.notify({ name: 'T', description: '完整描述', text: '兜底 text' })
+  assert.equal(postedToHost[0].notice.text, '兜底 text', 'text wins over description')
+  deliverToIframe({ type: 'fde2e:miniapp:notice-result', requestId: postedToHost[0].requestId, ok: true, result: { sessionId: '', toolsCalled: 0 } })
+  await p2c
+
   // run=false
   postedToHost.length = 0
-  const p3 = iframeWindow.FDE2E_HOST.notify({ text: '只写卡片', kind: 'hint' }, { run: false })
+  const p3 = iframeWindow.FDE2E_HOST.notify({ name: '提示', description: '只写卡片描述', shortDescription: '只写卡片', kind: 'hint' }, { run: false })
   assert.equal(postedToHost[0].options.run, false)
   deliverToIframe({ type: 'fde2e:miniapp:notice-result', requestId: postedToHost[0].requestId, ok: true, result: { sessionId: 's', toolsCalled: 0 } })
   await p3
 
   // 宿主回错误 → reject 稳定错误码
   postedToHost.length = 0
-  const pErr = iframeWindow.FDE2E_HOST.notify({ text: '忙' })
+  const pErr = iframeWindow.FDE2E_HOST.notify({ name: '忙', description: '忙时通知' })
   deliverToIframe({ type: 'fde2e:miniapp:notice-result', requestId: postedToHost[0].requestId, ok: false, error: 'CHAT_BUSY' })
   await assert.rejects(() => pErr, /CHAT_BUSY/)
 
@@ -298,17 +331,27 @@ const deliverToIframe = (data) => {
     'text',
     [],
     {},
-    { text: '' },
-    { text: '   ' },
-    { text: 123 },
-    { text: 'x'.repeat(2049) },
-    { text: 'ok', title: 5 },
-    { text: 'ok', title: '标'.repeat(41) }, // 123 bytes > 120
-    { text: 'ok', command: 7 },
-    { text: 'ok', command: 'x'.repeat(2049) },
-    { text: 'ok', app: 1 },
-    { text: 'ok', app: 'a'.repeat(65) },
-    { text: 'ok', kind: 'win' },
+    { name: '只有名字' },
+    { description: '只有描述' },
+    { name: '', description: 'x' },
+    { name: '   ', description: 'x' },
+    { name: 123, description: 'x' },
+    { name: 'x', description: '' },
+    { name: 'x', description: '   ' },
+    { name: 'x', description: 123 },
+    { name: '名'.repeat(41), description: 'x' }, // 123 bytes > 120
+    { name: 'ok', description: '描'.repeat(683) }, // 2049 bytes > 2048
+    { name: 'ok', description: 'x', shortDescription: 5 },
+    { name: 'ok', description: 'x', shortDescription: '短'.repeat(81) }, // 243 bytes > 240
+    { name: 'ok', description: 'x', text: 5 },
+    { name: 'ok', description: 'x', text: 'x'.repeat(2049) },
+    { name: 'ok', description: 'x', command: 7 },
+    { name: 'ok', description: 'x', command: 'x'.repeat(2049) },
+    { name: 'ok', description: 'x', app: 1 },
+    { name: 'ok', description: 'x', app: 'a'.repeat(65) },
+    { name: 'ok', description: 'x', instanceId: 1 },
+    { name: 'ok', description: 'x', instanceId: 'i'.repeat(65) },
+    { name: 'ok', description: 'x', kind: 'win' },
   ]
   for (const bad of badCases) {
     postedToHost.length = 0
@@ -316,78 +359,125 @@ const deliverToIframe = (data) => {
     assert.equal(postedToHost.length, 0, 'invalid notice does not post')
   }
   postedToHost.length = 0
-  await assert.rejects(() => iframeWindow.FDE2E_HOST.notify({ text: 'ok' }, { run: 'yes' }), /CHAT_FAILED/)
+  await assert.rejects(() => iframeWindow.FDE2E_HOST.notify({ name: 'ok', description: 'x' }, { run: 'yes' }), /CHAT_FAILED/)
   assert.equal(postedToHost.length, 0)
-  // 多字节 text 边界：2048 字节内通过，2049 拒绝
+  // 多字节边界：name 120 字节内通过、超 1 字节拒绝；description 2048 字节内通过、2049 拒绝
   postedToHost.length = 0
-  const boundaryOk = iframeWindow.FDE2E_HOST.notify({ text: '汉'.repeat(682) + 'a' }) // 2046+1=2047 bytes
+  const boundaryOk = iframeWindow.FDE2E_HOST.notify({ name: '名'.repeat(40), description: '汉'.repeat(682) + 'a' }) // 120 + 2047 bytes
   assert.equal(postedToHost.length, 1)
   deliverToIframe({ type: 'fde2e:miniapp:notice-result', requestId: postedToHost[0].requestId, ok: true, result: {} })
   await boundaryOk
   postedToHost.length = 0
-  await assert.rejects(() => iframeWindow.FDE2E_HOST.notify({ text: '汉'.repeat(683) }), /CHAT_FAILED/) // 2049 bytes
+  await assert.rejects(() => iframeWindow.FDE2E_HOST.notify({ name: '汉'.repeat(41), description: 'x' }), /CHAT_FAILED/) // 123 bytes name
+  await assert.rejects(() => iframeWindow.FDE2E_HOST.notify({ name: 'ok', description: '汉'.repeat(683) }), /CHAT_FAILED/) // 2049 bytes description
   assert.equal(postedToHost.length, 0)
 
   // 并发上限：4 in-flight 后第 5 个 RATE_LIMITED
   postedToHost.length = 0
   const inflight = []
   for (let i = 0; i < 4; i += 1) {
-    inflight.push(iframeWindow.FDE2E_HOST.notify({ text: `并发 ${i}` }, { run: false }))
+    inflight.push(iframeWindow.FDE2E_HOST.notify({ name: `并发 ${i}`, description: `并发描述 ${i}` }, { run: false }))
   }
   assert.equal(postedToHost.length, 4)
-  await assert.rejects(() => iframeWindow.FDE2E_HOST.notify({ text: '第五个' }, { run: false }), /RATE_LIMITED/)
+  await assert.rejects(() => iframeWindow.FDE2E_HOST.notify({ name: '第五个', description: 'x' }, { run: false }), /RATE_LIMITED/)
   for (const m of postedToHost.slice(-4)) {
     deliverToIframe({ type: 'fde2e:miniapp:notice-result', requestId: m.requestId, ok: true, result: { sessionId: 's', toolsCalled: 0 } })
   }
   await Promise.all(inflight)
   assert.equal(iframeWindow.__FDE2E_MINIAPP_NOTICE_PENDING__.inFlight, 0, 'inFlight reset after results')
-  console.log('OK 1: runtime FDE2E_HOST.notify 校验/协议/notice-result/并发上限')
+  console.log('OK 1: runtime v6 FDE2E_HOST.notify v2 校验/协议/notice-result/并发上限')
 }
 
 // ---------------------------------------------------------------------------
-// 2. bridge：parseNoticeMessage / parseNoticeResult / buildNoticeResultMessage
+// 1b. runtime identity：fde2e:miniapp:identity → FDE2E_HOST.instanceId 返回运行实例 UUID
 // ---------------------------------------------------------------------------
 {
+  assert.equal(iframeWindow.FDE2E_HOST.instanceId, '', 'instanceId empty before identity message')
+  deliverToIframe({ type: 'fde2e:miniapp:identity', instanceId: '22222222-2222-4222-8222-222222222222' })
+  assert.equal(iframeWindow.FDE2E_HOST.instanceId, '22222222-2222-4222-8222-222222222222', 'FDE2E_HOST.instanceId returns UUID after identity')
+  assert.equal(iframeWindow.__FDE2E_INSTANCE_ID__, '22222222-2222-4222-8222-222222222222', '__FDE2E_INSTANCE_ID__ set')
+  // 非字符串/空/超长忽略
+  deliverToIframe({ type: 'fde2e:miniapp:identity', instanceId: '' })
+  assert.equal(iframeWindow.FDE2E_HOST.instanceId, '22222222-2222-4222-8222-222222222222', 'empty identity ignored')
+  deliverToIframe({ type: 'fde2e:miniapp:identity', instanceId: 42 })
+  deliverToIframe({ type: 'fde2e:miniapp:identity', instanceId: 'x'.repeat(65) })
+  assert.equal(iframeWindow.FDE2E_HOST.instanceId, '22222222-2222-4222-8222-222222222222', 'invalid identity ignored')
+  // runtime 常量与版本
+  assert.equal(runtime.MINIAPP_RUNTIME_VERSION, 6, 'runtime version 6')
+  assert.equal(runtime.MINIAPP_IDENTITY_MESSAGE, 'fde2e:miniapp:identity')
+  console.log('OK 1b: runtime identity → FDE2E_HOST.instanceId（UUID）')
+}
+
+// ---------------------------------------------------------------------------
+// 2. bridge：parseNoticeMessage(v2) / parseNoticeResult / buildNoticeResultMessage
+// ---------------------------------------------------------------------------
+{
+  const desc = '黑方走马8进7，局面 FEN rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1'
   const valid = {
     type: 'fde2e:miniapp:notice',
     requestId: 'n1-abc',
-    notice: { title: 'T', text: '正文', command: 'cmd', kind: 'move', app: 'a' },
+    notice: { name: '黑方落子', description: desc, shortDescription: '黑方走马8进7', command: 'cmd', kind: 'move', app: 'a', instanceId: 'uuid-1' },
     options: { run: false },
   }
   const parsed = bridge.parseNoticeMessage(valid)
   assert.deepEqual(parsed, {
     requestId: 'n1-abc',
-    notice: { app: 'a', title: 'T', text: '正文', command: 'cmd', kind: 'move' },
+    notice: { app: 'a', instanceId: 'uuid-1', name: '黑方落子', description: desc, shortDescription: '黑方走马8进7', text: '黑方走马8进7', command: 'cmd', kind: 'move' },
     run: false,
   })
-  // 缺省：kind=info、run=true、无 title/command/app
-  const minimal = bridge.parseNoticeMessage({ type: 'fde2e:miniapp:notice', requestId: 'n2', notice: { text: 'hi' } })
-  assert.deepEqual(minimal, { requestId: 'n2', notice: { title: '', text: 'hi', kind: 'info' }, run: true })
-  // 非法形状
+  // 缺省：kind=info、run=true、无 shortDescription/command/app/instanceId；text = description
+  const minimal = bridge.parseNoticeMessage({ type: 'fde2e:miniapp:notice', requestId: 'n2', notice: { name: '事件', description: '完整描述' } })
+  assert.deepEqual(minimal, { requestId: 'n2', notice: { name: '事件', description: '完整描述', text: '完整描述', kind: 'info' }, run: true })
+  // text 兜底：有 text 无 shortDescription → text；有 shortDescription → shortDescription
+  const withText = bridge.parseNoticeMessage({ type: 'fde2e:miniapp:notice', requestId: 'n3', notice: { name: 'E', description: 'D', text: 'T' } })
+  assert.equal(withText.notice.text, 'T')
+  assert.equal(withText.notice.shortDescription, undefined)
+  const withShort = bridge.parseNoticeMessage({ type: 'fde2e:miniapp:notice', requestId: 'n4', notice: { name: 'E', description: 'D', text: 'T', shortDescription: 'S' } })
+  assert.equal(withShort.notice.text, 'S')
+  assert.equal(withShort.notice.shortDescription, 'S')
+  // 非法形状（v2：缺 name/description 一律拒绝；旧 title/text 字段不再兼容）
   const invalidBridge = [
     null,
     {},
-    { type: 'fde2e:miniapp:notice', requestId: 'bad id!', notice: { text: 'x' } },
-    { type: 'fde2e:miniapp:notice', requestId: 'x'.repeat(65), notice: { text: 'x' } },
+    { type: 'fde2e:miniapp:notice', requestId: 'bad id!', notice: { name: 'x', description: 'y' } },
+    { type: 'fde2e:miniapp:notice', requestId: 'x'.repeat(65), notice: { name: 'x', description: 'y' } },
     { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: 'x' },
     { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: {} },
-    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { text: '' } },
-    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { text: 'x'.repeat(2049) } },
-    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { text: 'x', title: 't'.repeat(121) } },
-    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { text: 'x', command: 'c'.repeat(2049) } },
-    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { text: 'x', app: 'a'.repeat(65) } },
-    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { text: 'x', kind: 'bogus' } },
-    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { text: 'x' }, options: { run: 'no' } },
-    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { text: 'x' }, options: [] },
+    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { text: '旧协议只有 text' } },
+    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { title: '旧协议 title', text: '旧协议 text' } },
+    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { name: '', description: 'x' } },
+    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { name: '   ', description: 'x' } },
+    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { name: 'x' } },
+    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { description: 'x' } },
+    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { name: 'x', description: '' } },
+    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { name: 'x'.repeat(121), description: 'y' } },
+    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { name: 'x', description: 'y'.repeat(2049) } },
+    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { name: 'x', description: 'y', shortDescription: 'z'.repeat(241) } },
+    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { name: 'x', description: 'y', text: 't'.repeat(2049) } },
+    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { name: 'x', description: 'y', command: 'c'.repeat(2049) } },
+    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { name: 'x', description: 'y', app: 'a'.repeat(65) } },
+    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { name: 'x', description: 'y', instanceId: 'i'.repeat(65) } },
+    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { name: 'x', description: 'y', kind: 'bogus' } },
+    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { name: 'x', description: 'y' }, options: { run: 'no' } },
+    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { name: 'x', description: 'y' }, options: [] },
   ]
   for (const bad of invalidBridge) {
     assert.equal(bridge.parseNoticeMessage(bad), null, `bridge rejects ${JSON.stringify(bad)?.slice(0, 80)}`)
   }
-  // 整条消息 > 64KB 拒绝（text/command 各自 ≤2KB 但未知大字段撑爆）
+  // 整条消息 > 64KB 拒绝
   assert.equal(
-    bridge.parseNoticeMessage({ type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { text: 'x' }, junk: 'z'.repeat(70 * 1024) }),
+    bridge.parseNoticeMessage({ type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { name: 'x', description: 'y' }, junk: 'z'.repeat(70 * 1024) }),
     null
   )
+  // parseActions 保留 title/shortDescription
+  const ann = bridge.parseAnnouncement({
+    type: 'fde2e:miniapp:ready',
+    version: runtime.MINIAPP_RUNTIME_VERSION,
+    title: 't',
+    actions: [{ name: 'place', title: '落子', shortDescription: '落一子', description: '完整' }],
+    state: null,
+  })
+  assert.deepEqual(ann.actions, [{ name: 'place', title: '落子', shortDescription: '落一子', description: '完整' }])
   // parseNoticeResult / build
   assert.deepEqual(bridge.parseNoticeResult({ type: 'fde2e:miniapp:notice-result', requestId: 'n1', ok: true, result: { sessionId: 's', toolsCalled: 3 } }), {
     requestId: 'n1',
@@ -411,7 +501,7 @@ const deliverToIframe = (data) => {
     error: 'HOST_UNAVAILABLE',
   })
   assert.equal(bridge.buildNoticeResultMessage({ requestId: '', ok: false }), null)
-  console.log('OK 2: bridge parseNoticeMessage/parseNoticeResult/buildNoticeResultMessage')
+  console.log('OK 2: bridge parseNoticeMessage(v2)/parseNoticeResult/buildNoticeResultMessage/parseActions title+shortDescription')
 }
 
 // ---------------------------------------------------------------------------
@@ -510,9 +600,9 @@ requests.length = 0
 // 在 S2（后台）运行一个模拟象棋实例，同时让 S1 保持活跃会话
 chatStore.selectSession(S1)
 const actions = [
-  { name: 'move', description: '走棋，参数 {from,to}' },
-  { name: 'analyze', description: '演算当前局面' },
-  { name: 'new_game', description: '新开一局' },
+  { name: 'move', title: '走棋', shortDescription: '按坐标走一步 {from,to}', description: '走棋，参数 {from,to}' },
+  { name: 'analyze', title: '演算', shortDescription: '只读演算', description: '演算当前局面' },
+  { name: 'new_game', title: '新局', shortDescription: '开始新局', description: '新开一局' },
 ]
 const record = {
   id: 'xiangqi-3d',
@@ -530,9 +620,22 @@ const record = {
 const runS2 = await host.runMiniAppInSession('xiangqi-3d', S2, { record })
 assert.equal(runS2.ok, true, JSON.stringify(runS2))
 const instS2 = runS2.instanceId
+// 运行实例 UUID：非 sessionId::appId 组合串，形如 UUID；幂等复用同一 UUID
+assert.match(instS2, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, 'instanceId is UUID')
+assert.ok(!instS2.includes('::'), 'instanceId is not sessionId::appId composite')
+assert.equal(runS2.appId, 'xiangqi-3d')
+assert.equal(runS2.name, '玄枰 · 3D 中国象棋')
+const runS2Again = await host.runMiniAppInSession('xiangqi-3d', S2, { record })
+assert.equal(runS2Again.ok, true)
+assert.equal(runS2Again.instanceId, instS2, 'same app same session reuses UUID')
 const frameS2 = { posted: [], postMessage(msg) { frameS2.posted.push(msg) } }
 host.attachMiniAppFrame(instS2, { contentWindow: frameS2 })
 host.markMiniAppLoaded(instS2)
+// attach 身份消息：fde2e:miniapp:identity 携带实例 UUID
+assert.ok(
+  frameS2.posted.some((m) => m.type === 'fde2e:miniapp:identity' && m.instanceId === instS2),
+  'identity message posted to frame with instance UUID'
+)
 host.useMiniApp.setState((state) => ({
   instances: {
     ...state.instances,
@@ -546,6 +649,16 @@ await new Promise((r) => setTimeout(r, 20))
 const moveTool = miniappTools.htmlActionToolName('xiangqi-3d', 'move')
 const analyzeTool = miniappTools.htmlActionToolName('xiangqi-3d', 'analyze')
 assert.ok(moveTool && analyzeTool)
+// 语义工具定义（inputSchema 含可选 instanceId；描述含 title/shortDescription）
+const semanticDefs = miniappTools.createSemanticToolDefinitions('xiangqi-3d', actions)
+assert.ok(semanticDefs.every((def) => def.input_schema.properties && 'instanceId' in def.input_schema.properties), 'semantic tool inputSchema has instanceId')
+assert.ok(semanticDefs.some((def) => def.description.includes('走棋：') && def.description.includes('按坐标走一步')), 'semantic tool description includes title + shortDescription')
+const htmlDefs = miniappTools.HTML_TOOL_DEFINITIONS
+assert.ok(htmlDefs.every((def) => def.input_schema.properties && 'instanceId' in def.input_schema.properties), 'html_* inputSchema has instanceId')
+// toolRuntimeArgs 剥离 instanceId（不传给页面 apply）
+assert.deepEqual(miniappTools.toolRuntimeArgs('html_snapshot', { instanceId: 'u1', selector: '#a' }), { selector: '#a' })
+assert.deepEqual(miniappTools.toolRuntimeArgs('app:move', { instanceId: 'u1', from: [0, 0], to: [1, 0] }), { from: [0, 0], to: [1, 0] })
+assert.deepEqual(miniappTools.toolRuntimeArgs('html_type', { instanceId: 'u1', value: 'x', selector: '#a' }), { selector: '#a', text: 'x' })
 
 // ---------------------------------------------------------------------------
 // 3. AI notice 回合（后台会话 S2，active=S1）：卡片消息 + 模型投影 + 工具定义 + tool_use 路由
@@ -558,29 +671,36 @@ assert.ok(moveTool && analyzeTool)
     turn += 1
     if (turn === 1) {
       return sseResponse(
-        sseFrames('', [{ id: 'toolu_1', name: moveTool, input: { from: [0, 0], to: [1, 0] } }])
+        sseFrames('', [{ id: 'toolu_1', name: moveTool, input: { from: [0, 0], to: [1, 0], instanceId: instS2 } }])
       )
     }
     return sseResponse(sseFrames('已落子'))
   }
-  const noticeText = '轮到智能体思考'
+  const noticeName = '黑方走棋'
+  const noticeDesc = '黑方炮二平五（[7,1]->[7,4]），第 1 手；局面 FEN：rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1'
+  const noticeShort = '黑方 炮二平五 · 第 1 手'
   const command = `调用 ${moveTool} 工具走棋`
+  frameS2.posted.length = 0
   hostWindow.dispatchEvent({
     type: 'message',
     source: frameS2,
     data: {
       type: 'fde2e:miniapp:notice',
       requestId: 'n-ai-1',
-      notice: { app: 'xiangqi-3d', title: '玄枰', text: noticeText, command, kind: 'move' },
+      // 页面传其它 instanceId 应被忽略（宿主强制使用调用实例 UUID）
+      notice: { app: 'xiangqi-3d', instanceId: 'ffffffff-ffff-4fff-8fff-ffffffffffff', name: noticeName, description: noticeDesc, shortDescription: noticeShort, command, kind: 'move' },
     },
   })
   // 等待 notice 回合：工具调用被派发到 frameS2（app:move）
-  for (let i = 0; i < 100 && frameS2.posted.length === 0; i += 1) {
+  for (let i = 0; i < 100 && !frameS2.posted.some((m) => m.type === 'fde2e:miniapp:tool'); i += 1) {
     await new Promise((r) => setTimeout(r, 10))
   }
   const appReq = frameS2.posted.find((m) => m.type === 'fde2e:miniapp:tool' && m.name === 'app:move')
   assert.ok(appReq, `tool routed to S2 instance iframe: ${JSON.stringify(frameS2.posted.map((m) => m && m.name))}`)
   assert.equal(appReq.name, 'app:move')
+  // args.instanceId 不传给页面 apply（宿主路由参数剥离）
+  assert.equal('instanceId' in appReq.args, false, 'instanceId stripped from page apply args')
+  assert.deepEqual(appReq.args, { from: [0, 0], to: [1, 0] })
   // 模拟页面 apply 回结果
   hostWindow.dispatchEvent({
     type: 'message',
@@ -605,35 +725,55 @@ assert.ok(moveTool && analyzeTool)
   assert.ok(toolNames.includes('html_snapshot'), 'tools include html_* for session with instances')
   const appToolsInBody = toolNames.filter((n) => n.startsWith('app_')).sort()
   assert.deepEqual(appToolsInBody, [moveTool, analyzeTool, miniappTools.htmlActionToolName('xiangqi-3d', 'new_game')].sort(), 'only S2 session instance app_* tools exposed')
+  // 工具定义（请求体）含可选 instanceId 属性 + 描述含 title/shortDescription
+  const moveDef = body1.tools.find((t) => t.name === moveTool)
+  assert.ok(moveDef.input_schema?.properties && 'instanceId' in moveDef.input_schema.properties, `request tool def has instanceId input property: ${JSON.stringify(moveDef.input_schema)}`)
+  assert.ok(moveDef.description.includes('走棋'), 'tool description includes title')
+  const htmlDefInBody = body1.tools.find((t) => t.name === 'html_snapshot')
+  assert.ok(htmlDefInBody.input_schema.properties && 'instanceId' in htmlDefInBody.input_schema.properties, 'html_* request tool def has instanceId input property')
   const lastUser1 = body1.messages.filter((m) => m.role === 'user').at(-1)
   const userText1 = typeof lastUser1.content === 'string'
     ? lastUser1.content
     : lastUser1.content.filter((b) => b.type === 'text').map((b) => b.text).join('')
-  assert.equal(userText1, `[FROM app:玄枰 · 3D 中国象棋] ${noticeText}\n[指令] ${command}`, 'model projection includes FROM and 指令')
+  assert.equal(
+    userText1,
+    `[FROM app:玄枰 · 3D 中国象棋] ${noticeName}｜${noticeDesc}\n[实例] ${instS2}\n[指令] ${command}`,
+    'model projection v2: FROM app + name｜description + [实例] uuid + [指令] command'
+  )
   assert.ok(body1.system.includes('玄枰 · 3D 中国象棋'), 'system prompt includes S2 session instance context')
+  assert.ok(body1.system.includes(`实例 UUID：${instS2}`), 'system prompt includes instance UUID')
+  assert.ok(body1.system.includes(`instanceId=${instS2}`), 'system prompt tells model to pass instanceId')
   // 第二轮请求含 assistant tool_use + user tool_result
   const body2 = requests[1].body
   assert.ok(body2.messages.some((m) => m.role === 'assistant' && Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_use' && b.name === moveTool)))
   assert.ok(body2.messages.some((m) => m.role === 'user' && Array.isArray(m.content) && m.content.some((b) => b.type === 'tool_result' && b.tool_use_id === 'toolu_1')))
 
-  // 会话消息（S2 后台，active 仍 S1）：UserMessage.notice 结构化 + content/name 兼容 + 持久化
+  // 会话消息（S2 后台，active 仍 S1）：UserMessage.notice 结构化 v2 + content/name + 持久化
   assert.equal(chat.getState().activeId, S1, 'active session stays S1')
   const s2Session = chat.getState().sessionCache[S2]
   assert.ok(s2Session, 'S2 loaded')
   const noticeMsg = s2Session.messages.find((m) => m.role === 'user' && m.notice)
   assert.ok(noticeMsg, 'UserMessage.notice written')
   assert.equal(noticeMsg.name, 'app:玄枰 · 3D 中国象棋', 'name=app:<appName> compat')
-  assert.equal(noticeMsg.content, `[FROM app:玄枰 · 3D 中国象棋] ${noticeText}\n[指令] ${command}`, 'content projection')
+  assert.equal(
+    noticeMsg.content,
+    `[FROM app:玄枰 · 3D 中国象棋] ${noticeName}｜${noticeDesc}\n[实例] ${instS2}\n[指令] ${command}`,
+    'content projection v2'
+  )
   assert.deepEqual(JSON.parse(JSON.stringify(noticeMsg.notice)), {
     app: 'xiangqi-3d',
     appName: '玄枰 · 3D 中国象棋',
-    title: '玄枰',
-    text: noticeText,
+    instanceId: instS2,
+    name: noticeName,
+    description: noticeDesc,
+    shortDescription: noticeShort,
+    text: noticeShort,
     command,
     kind: 'move',
   })
-  assert.equal(noticeMsg.notice.text, noticeText)
+  assert.equal(noticeMsg.notice.text, noticeShort, 'card main text = shortDescription')
   assert.ok(!noticeMsg.notice.text.includes(command), 'card text never contains command')
+  assert.equal(noticeMsg.notice.instanceId, instS2, 'page-supplied instanceId ignored; bound to calling instance UUID')
   // 卡片数据断言：notice 字段齐全 + 无 command 泄漏进入 text
   assert.ok(s2Session.messages.some((m) => m.role === 'assistant' && m.status === 'done'))
   // 持久化（db mock 落盘整条 Session JSON，含 notice）
@@ -641,10 +781,12 @@ assert.ok(moveTool && analyzeTool)
   const savedNotice = savedS2?.messages.find((m) => m.role === 'user' && m.notice)
   assert.ok(savedNotice, 'notice persisted in session JSON')
   assert.equal(savedNotice.notice.appName, '玄枰 · 3D 中国象棋')
+  assert.equal(savedNotice.notice.name, noticeName)
+  assert.equal(savedNotice.notice.instanceId, instS2)
   // S1 未被写入（不泄漏到其它会话）
   const s1Users = (chat.getState().sessionCache[S1]?.messages ?? []).filter((m) => m.role === 'user' && m.notice)
   assert.equal(s1Users.length, 0, 'notice not leaked to active session S1')
-  console.log('OK 3: notice 写入/持久化/模型投影/工具定义与 tool_use 路由（后台会话）')
+  console.log('OK 3: notice v2 写入/持久化/模型投影/工具定义（含 instanceId）与 tool_use 路由（后台会话）')
 }
 
 // ---------------------------------------------------------------------------
@@ -660,7 +802,7 @@ assert.ok(moveTool && analyzeTool)
   requests.length = 0
   nextResponse = () => sseResponse(sseFrames('无实例回复'))
   const res = await chatStore.runMiniAppNotice(
-    { app: 'xiangqi-3d', appName: '玄枰 · 3D 中国象棋', text: '无实例通知', kind: 'info' },
+    { app: 'xiangqi-3d', appName: '玄枰 · 3D 中国象棋', name: '无实例通知', description: '无实例完整描述', text: '无实例通知', kind: 'info' },
     { sessionId: S3, run: true }
   )
   assert.equal(res.ok, true, JSON.stringify(res))
@@ -669,11 +811,12 @@ assert.ok(moveTool && analyzeTool)
   const namesS3 = (bodyS3.tools ?? []).map((t) => t.name)
   assert.ok(!namesS3.some((n) => n.startsWith('html_') || n.startsWith('app_')), `no miniapp tools without instances: ${namesS3}`)
   assert.ok(!bodyS3.system.includes('## HTML 小程序'), 'no miniapp system context without instances')
-  // 会话消息：UserMessage.notice + content（无 command 不追加 指令）
+  // 会话消息：UserMessage.notice v2 + content（无 command 不追加 指令；无 instanceId 不追加 实例）
   const s3Msg = chat.getState().sessionCache[S3].messages.find((m) => m.role === 'user' && m.notice)
   assert.ok(s3Msg)
-  assert.equal(s3Msg.content, '[FROM app:玄枰 · 3D 中国象棋] 无实例通知')
+  assert.equal(s3Msg.content, '[FROM app:玄枰 · 3D 中国象棋] 无实例通知｜无实例完整描述')
   assert.equal('command' in s3Msg.notice, false)
+  assert.equal('instanceId' in s3Msg.notice, false)
 
   // 既有行为：活跃会话 S2（有实例）普通提问时工具面仍含 app_* / html_*，且语义工具执行路由到 S2 实例
   chatStore.selectSession(S2)
@@ -705,7 +848,7 @@ assert.ok(moveTool && analyzeTool)
     data: {
       type: 'fde2e:miniapp:notice',
       requestId: 'n-card-only',
-      notice: { text: '仅卡片通知', title: '卡片', kind: 'hint' },
+      notice: { name: '仅卡片通知', description: '仅卡片通知的完整描述（含记谱与局面）', shortDescription: '仅卡片通知', kind: 'hint' },
       options: { run: false },
     },
   })
@@ -718,10 +861,14 @@ assert.ok(moveTool && analyzeTool)
   assert.equal(cardRes.result.sessionId, S2)
   assert.equal(cardRes.result.toolsCalled, 0)
   assert.equal(requests.length, 0, 'run=false does not trigger model request')
-  const s2After = chat.getState().sessionCache[S2].messages.filter((m) => m.role === 'user' && m.notice?.text === '仅卡片通知')
+  const s2After = chat.getState().sessionCache[S2].messages.filter((m) => m.role === 'user' && m.notice?.name === '仅卡片通知')
   assert.equal(s2After.length, 1, 'card message appended once')
   assert.equal(s2After[0].notice.kind, 'hint')
-  assert.equal(s2After[0].content, '[FROM app:玄枰 · 3D 中国象棋] 仅卡片通知')
+  assert.equal(s2After[0].notice.description, '仅卡片通知的完整描述（含记谱与局面）')
+  assert.equal(s2After[0].notice.shortDescription, '仅卡片通知')
+  assert.equal(s2After[0].notice.text, '仅卡片通知')
+  assert.equal(s2After[0].notice.instanceId, instS2)
+  assert.equal(s2After[0].content, `[FROM app:玄枰 · 3D 中国象棋] 仅卡片通知｜仅卡片通知的完整描述（含记谱与局面）\n[实例] ${instS2}`)
 
   // 网关未配置：run=true 仍写卡片，回 HOST_UNAVAILABLE
   config.useRuntimeConfig.setState({ ready: true, config: null, loadError: null, modelInfos: [] })
@@ -733,7 +880,7 @@ assert.ok(moveTool && analyzeTool)
     data: {
       type: 'fde2e:miniapp:notice',
       requestId: 'n-no-gateway',
-      notice: { text: '网关缺失通知', kind: 'info' },
+      notice: { name: '网关缺失通知', description: '网关缺失通知描述', kind: 'info' },
     },
   })
   for (let i = 0; i < 60 && !frameS2.posted.some((m) => m.type === 'fde2e:miniapp:notice-result' && m.requestId === 'n-no-gateway'); i += 1) {
@@ -745,11 +892,11 @@ assert.ok(moveTool && analyzeTool)
   assert.equal(noGatewayRes.error, 'HOST_UNAVAILABLE')
   assert.equal(requests.length, 0)
   assert.ok(
-    chat.getState().sessionCache[S2].messages.some((m) => m.role === 'user' && m.notice?.text === '网关缺失通知'),
+    chat.getState().sessionCache[S2].messages.some((m) => m.role === 'user' && m.notice?.name === '网关缺失通知'),
     'card still written when gateway missing'
   )
   config.useRuntimeConfig.setState(gatewayConfig())
-  console.log('OK 5: run=false 仅写卡片；网关缺失写卡片并回 HOST_UNAVAILABLE')
+  console.log('OK 5: run=false 仅写卡片（notice v2）；网关缺失写卡片并回 HOST_UNAVAILABLE')
 }
 
 // ---------------------------------------------------------------------------
@@ -765,7 +912,7 @@ assert.ok(moveTool && analyzeTool)
     data: {
       type: 'fde2e:miniapp:notice',
       requestId: 'n-bad-kind',
-      notice: { text: '正文', kind: 'nope' },
+      notice: { name: '正文', description: '描述', kind: 'nope' },
     },
   })
   await new Promise((r) => setTimeout(r, 40))
@@ -774,12 +921,23 @@ assert.ok(moveTool && analyzeTool)
   assert.equal(badRes.ok, false)
   assert.equal(badRes.error, 'CHAT_FAILED')
   assert.equal((chat.getState().sessionCache[S2]?.messages ?? []).length, beforeCount, 'invalid notice not written')
+  // 缺 name/description（旧 title/text 字段）→ 同样拒绝
+  frameS2.posted.length = 0
+  hostWindow.dispatchEvent({
+    type: 'message',
+    source: frameS2,
+    data: { type: 'fde2e:miniapp:notice', requestId: 'n-old-shape', notice: { title: '旧标题', text: '旧正文' } },
+  })
+  await new Promise((r) => setTimeout(r, 40))
+  const oldRes = frameS2.posted.find((m) => m.type === 'fde2e:miniapp:notice-result' && m.requestId === 'n-old-shape')
+  assert.ok(oldRes && oldRes.ok === false && oldRes.error === 'CHAT_FAILED', 'old title/text notice shape rejected (alpha zero-compat)')
+  assert.equal((chat.getState().sessionCache[S2]?.messages ?? []).length, beforeCount, 'old-shape notice not written')
   // 完全无 requestId：忽略且不崩溃
   frameS2.posted.length = 0
   hostWindow.dispatchEvent({ type: 'message', source: frameS2, data: { type: 'fde2e:miniapp:notice', notice: 'x' } })
   await new Promise((r) => setTimeout(r, 20))
   assert.equal(frameS2.posted.length, 0)
-  console.log('OK 6: 非法 notice 被拒（CHAT_FAILED）且不写入会话')
+  console.log('OK 6: 非法 notice 被拒（CHAT_FAILED）且不写入会话（含旧 title/text 形状零兼容）')
 }
 
 // ---------------------------------------------------------------------------
@@ -799,7 +957,7 @@ assert.ok(moveTool && analyzeTool)
   hostWindow.dispatchEvent({
     type: 'message',
     source: frameS2,
-    data: { type: 'fde2e:miniapp:notice', requestId: 'n-busy', notice: { text: '忙时通知' } },
+    data: { type: 'fde2e:miniapp:notice', requestId: 'n-busy', notice: { name: '忙时通知', description: '忙时描述' } },
   })
   for (let i = 0; i < 60 && !frameS2.posted.some((m) => m.type === 'fde2e:miniapp:notice-result' && m.requestId === 'n-busy'); i += 1) {
     await new Promise((r) => setTimeout(r, 10))
@@ -836,7 +994,7 @@ assert.ok(moveTool && analyzeTool)
   hostWindow.dispatchEvent({
     type: 'message',
     source: frameS2,
-    data: { type: 'fde2e:miniapp:notice', requestId: 'n-stop', notice: { text: '将被停止' } },
+    data: { type: 'fde2e:miniapp:notice', requestId: 'n-stop', notice: { name: '将被停止', description: '停止测试描述' } },
   })
   for (let i = 0; i < 80 && !holdController; i += 1) {
     await new Promise((r) => setTimeout(r, 10))
@@ -861,7 +1019,7 @@ assert.ok(moveTool && analyzeTool)
   hostWindow.dispatchEvent({
     type: 'message',
     source: frameS2,
-    data: { type: 'fde2e:miniapp:notice', requestId: 'n-stale', notice: { text: '停止后通知' } },
+    data: { type: 'fde2e:miniapp:notice', requestId: 'n-stale', notice: { name: '停止后通知', description: '停止后描述' } },
   })
   for (let i = 0; i < 40 && !frameS2.posted.some((m) => m.requestId === 'n-stale' && m.type === 'fde2e:miniapp:notice-result'); i += 1) {
     await new Promise((r) => setTimeout(r, 10))
@@ -895,8 +1053,8 @@ assert.ok(moveTool && analyzeTool)
     return sseResponse(sseFrames('串行回复'))
   }
   frameG.posted.length = 0
-  hostWindow.dispatchEvent({ type: 'message', source: frameG, data: { type: 'fde2e:miniapp:notice', requestId: 'n-q1', notice: { text: '第一个' } } })
-  hostWindow.dispatchEvent({ type: 'message', source: frameG, data: { type: 'fde2e:miniapp:notice', requestId: 'n-q2', notice: { text: '第二个' } } })
+  hostWindow.dispatchEvent({ type: 'message', source: frameG, data: { type: 'fde2e:miniapp:notice', requestId: 'n-q1', notice: { name: '第一个', description: '第一个描述' } } })
+  hostWindow.dispatchEvent({ type: 'message', source: frameG, data: { type: 'fde2e:miniapp:notice', requestId: 'n-q2', notice: { name: '第二个', description: '第二个描述' } } })
   for (let i = 0; i < 150; i += 1) {
     const both = ['n-q1', 'n-q2'].every((id) => frameG.posted.some((m) => m.type === 'fde2e:miniapp:notice-result' && m.requestId === id))
     if (both) {break}
@@ -913,6 +1071,126 @@ assert.ok(moveTool && analyzeTool)
 }
 
 // ---------------------------------------------------------------------------
+// 8b. 运行实例 UUID 多实例隔离：同一 app 在两个会话同时运行（不同 UUID），
+//     args.instanceId 严格路由；未知 UUID → TARGET_NOT_FOUND；notify 外部显式 instanceId；
+//     miniapp_list_running 返回 UUID；miniapp_run 返回 appId/name。
+// ---------------------------------------------------------------------------
+{
+  chatStore.selectSession(S2)
+  const runS1 = await host.runMiniAppInSession('xiangqi-3d', S1, { record })
+  assert.equal(runS1.ok, true, JSON.stringify(runS1))
+  const instS1 = runS1.instanceId
+  assert.match(instS1, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, 'second session same app gets UUID')
+  assert.notEqual(instS1, instS2, 'different sessions → different UUIDs for same app')
+  const frameS1 = { posted: [], postMessage(msg) { frameS1.posted.push(msg) } }
+  // S2 的旧 frame 已 stop；重新在 S2 跑一个实例便于隔离测试（instS2 已停）
+  const frameS2b = { posted: [], postMessage(msg) { frameS2b.posted.push(msg) } }
+  host.attachMiniAppFrame(instS1, { contentWindow: frameS1 })
+  host.markMiniAppLoaded(instS1)
+  const runS2b = await host.runMiniAppInSession('xiangqi-3d', S2, { record })
+  assert.equal(runS2b.ok, true)
+  const instS2b = runS2b.instanceId
+  assert.match(instS2b, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, 're-run after stop gets fresh UUID')
+  host.attachMiniAppFrame(instS2b, { contentWindow: frameS2b })
+  host.markMiniAppLoaded(instS2b)
+  host.useMiniApp.setState((state) => ({
+    instances: {
+      ...state.instances,
+      [S1]: (state.instances[S1] ?? []).map((item) => (item.instanceId === instS1 ? { ...item, status: 'ready', actions } : item)),
+      [S2]: (state.instances[S2] ?? []).map((item) => (item.instanceId === instS2b ? { ...item, status: 'ready', actions } : item)),
+    },
+  }))
+  await new Promise((r) => setTimeout(r, 20))
+  // 未知 UUID 的 app_* 工具 → TARGET_NOT_FOUND（不回退）
+  const unknownUuid = '00000000-0000-4000-8000-000000000000'
+  const unknownApp = await registry.executeTool(moveTool, { instanceId: unknownUuid, from: [0, 0], to: [1, 0] })
+  assert.equal(unknownApp.ok, false)
+  assert.equal(unknownApp.error, 'TARGET_NOT_FOUND', `unknown instanceId app_* → TARGET_NOT_FOUND, got ${unknownApp.error}`)
+  // 未知 UUID 的 html_* 工具 → TARGET_NOT_FOUND
+  const unknownHtml = await registry.executeTool('html_snapshot', { instanceId: unknownUuid })
+  assert.equal(unknownHtml.ok, false)
+  assert.equal(unknownHtml.error, 'TARGET_NOT_FOUND', `unknown instanceId html_* → TARGET_NOT_FOUND, got ${unknownHtml.error}`)
+  // 未知 UUID → requestMiniAppTool / requestMiniAppScreenshot 稳定 TARGET_NOT_FOUND
+  const directErr = await host.requestMiniAppTool('html_snapshot', {}, { instanceId: unknownUuid }).catch((e) => e)
+  assert.equal(directErr?.code, 'TARGET_NOT_FOUND')
+  const shotErr = await host.requestMiniAppScreenshot({ instanceId: unknownUuid }).catch((e) => e)
+  assert.equal(shotErr?.code, 'TARGET_NOT_FOUND')
+  // 带 UUID 的 app_* 工具严格路由到该实例（S1 实例，不落到 S2）
+  frameS1.posted.length = 0
+  frameS2b.posted.length = 0
+  const callS1 = registry.executeTool(moveTool, { instanceId: instS1, from: [2, 0], to: [2, 1] })
+  await new Promise((r) => setTimeout(r, 30))
+  const reqS1 = frameS1.posted.find((m) => m.type === 'fde2e:miniapp:tool' && m.name === 'app:move')
+  assert.ok(reqS1, 'app_* with UUID routed to instance S1')
+  assert.equal(frameS2b.posted.length, 0, 'instance S2 untouched')
+  assert.equal('instanceId' in reqS1.args, false, 'instanceId stripped before page apply')
+  hostWindow.dispatchEvent({ type: 'message', source: frameS1, data: { type: 'fde2e:miniapp:result', requestId: reqS1.requestId, ok: true, result: { applied: true } } })
+  const resS1 = await callS1
+  assert.equal(resS1.ok, true, JSON.stringify(resS1))
+  // 带 UUID 的 html_* 工具严格路由到 S1
+  frameS1.posted.length = 0
+  frameS2b.posted.length = 0
+  const htmlS1 = registry.executeTool('html_snapshot', { instanceId: instS1 })
+  await new Promise((r) => setTimeout(r, 30))
+  const htmlReqS1 = frameS1.posted.find((m) => m.type === 'fde2e:miniapp:tool' && m.name === 'html_snapshot')
+  assert.ok(htmlReqS1, 'html_* with UUID routed to instance S1')
+  assert.equal(frameS2b.posted.length, 0, 'instance S2 untouched by html_*')
+  assert.equal('instanceId' in htmlReqS1.args, false, 'html_* instanceId stripped before page')
+  hostWindow.dispatchEvent({ type: 'message', source: frameS1, data: { type: 'fde2e:miniapp:result', requestId: htmlReqS1.requestId, ok: true, result: { title: 'S1' } } })
+  await htmlS1
+  // 外部 AI/工具通知可显式 instanceId：runMiniAppNotice({instanceId: instS2b}) 写入 S2 并投影 [实例]
+  requests.length = 0
+  nextResponse = () => sseResponse(sseFrames('结果总结'))
+  const external = await chatStore.runMiniAppNotice(
+    { app: 'xiangqi-3d', appName: '玄枰 · 3D 中国象棋', instanceId: instS2b, name: '黑方胜 · 将死', description: '黑方将死红方，共 30 手', shortDescription: '黑方胜 · 将死', kind: 'result', command: '请总结本局' },
+    { sessionId: S2, run: true }
+  )
+  assert.equal(external.ok, true, JSON.stringify(external))
+  const extBody = requests[0].body
+  const extLastUser = extBody.messages.filter((m) => m.role === 'user').at(-1)
+  const extText = typeof extLastUser.content === 'string' ? extLastUser.content : extLastUser.content.filter((b) => b.type === 'text').map((b) => b.text).join('')
+  assert.equal(extText, `[FROM app:玄枰 · 3D 中国象棋] 黑方胜 · 将死｜黑方将死红方，共 30 手\n[实例] ${instS2b}\n[指令] 请总结本局`)
+  assert.ok(extBody.system.includes(`实例 UUID：${instS1}`) && extBody.system.includes(`实例 UUID：${instS2b}`) || extBody.system.includes(`实例 UUID：${instS2b}`), 'system lists instance UUIDs')
+  // miniapp_list_running 返回 UUID；miniapp_run 返回 UUID + appId/name（用临时 record 不在 IndexedDB 时走 host 直调）
+  const listOut = JSON.parse((await registry.executeTool('miniapp_list_running', {})).text)
+  assert.ok(listOut.items.length >= 2)
+  for (const item of listOut.items) {
+    assert.match(item.instanceId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, 'miniapp_list_running item instanceId is UUID')
+    assert.ok(!item.instanceId.includes('::'), 'no composite id in list_running')
+  }
+  assert.ok(listOut.items.some((item) => item.instanceId === instS1), 'list_running contains S1 instance UUID')
+  assert.ok(listOut.items.some((item) => item.instanceId === instS2b), 'list_running contains S2 instance UUID')
+  // miniapp_run 工具返回 {ok,sessionId,instanceId(UUID),appId,name}（创建真实记录到 db mock 后调用）
+  const createdRecord = {
+    id: 'probe-run-uuid',
+    name: 'Probe Run UUID',
+    html: '<!doctype html><html><body><p>hi</p></body></html>',
+    injectedHtml: '',
+    originalHash: 'h',
+    injectedHash: 'h',
+    runtimeVersion: runtime.MINIAPP_RUNTIME_VERSION,
+    originalBytes: 1,
+    createdAt: 0,
+    updatedAt: 0,
+  }
+  // 直接通过 host 运行并在 store 注册 apps 不必要：miniapp_run 读 IndexedDB；用 host.runMiniAppInSession 已覆盖返回形状；
+  // 这里验证工具描述与 inputSchema（miniapp_run / miniapp_list_running / miniapp_stop / miniapp_screenshot）
+  const allRegistered = registry.getRegisteredTools()
+  const runToolDef = allRegistered.find((t) => t.name === 'miniapp_run')
+  const listToolDef = allRegistered.find((t) => t.name === 'miniapp_list_running')
+  const stopToolDef = allRegistered.find((t) => t.name === 'miniapp_stop')
+  const shotToolDef = allRegistered.find((t) => t.name === 'miniapp_screenshot')
+  assert.ok(runToolDef.description.includes('instanceId(UUID)') && runToolDef.description.includes('appId'), 'miniapp_run description mentions UUID/appId/name')
+  assert.ok(listToolDef.description.includes('instanceId(UUID)'), 'miniapp_list_running description mentions UUID')
+  assert.ok(stopToolDef.inputSchema.properties.instanceId && stopToolDef.inputSchema.properties.instanceId.maxLength === 256, 'miniapp_stop accepts instanceId')
+  assert.ok(shotToolDef.inputSchema.properties.instanceId, 'miniapp_screenshot accepts instanceId UUID')
+  void createdRecord
+  host.stopMiniAppInstance(instS1)
+  host.stopMiniAppInstance(instS2b)
+  console.log('OK 8b: 运行实例 UUID 多实例隔离 / args.instanceId 严格路由 / 未知 UUID TARGET_NOT_FOUND / notify 显式 instanceId')
+}
+
+// ---------------------------------------------------------------------------
 // 9. 卡片组件/UI 数据（静态源码断言 + i18n 同步）
 // ---------------------------------------------------------------------------
 {
@@ -920,12 +1198,33 @@ assert.ok(moveTool && analyzeTool)
   const userMsg = readFileSync(path.join(root, 'src/components/messages/UserMessage.tsx'), 'utf8')
   const zh = readFileSync(path.join(root, 'src/i18n/zh.ts'), 'utf8')
   const en = readFileSync(path.join(root, 'src/i18n/en.ts'), 'utf8')
+  // 卡片头：appName 小字 + name 粗体；name===appName 去重（showTitle）
   assert.ok(cardSource.includes('data-testid="miniapp-notice-card"'), 'card testid present')
   assert.ok(cardSource.includes('data-kind={kind}'), 'card data-kind')
   assert.ok(cardSource.includes('data-app={notice.app}'), 'card data-app')
-  assert.ok(cardSource.includes('notice.text'), 'card renders notice.text')
-  assert.ok(cardSource.includes('notice.title'), 'card header renders title')
-  assert.ok(cardSource.includes('appName'), 'card header appName')
+  assert.ok(cardSource.includes('data-notice-name={name}'), 'card data-notice-name')
+  assert.ok(cardSource.includes('data-instance-id={notice.instanceId'), 'card data-instance-id')
+  assert.ok(cardSource.includes('data-clickable={clickable ? \'1\' : \'0\'}'), 'card data-clickable')
+  assert.ok(cardSource.includes("notice.name || notice.title"), 'card reads name (legacy title fallback)')
+  assert.ok(cardSource.includes("notice.shortDescription || notice.text"), 'card main text prefers shortDescription then text')
+  assert.ok(cardSource.includes("notice.description || notice.text"), 'card description falls back to text for legacy records')
+  assert.ok(cardSource.includes('name !== appName'), 'card dedupes name===appName')
+  // 手风琴：toggle testid + aria-expanded + description testid + stopPropagation
+  assert.ok(cardSource.includes('data-testid="miniapp-notice-toggle"'), 'accordion toggle testid')
+  assert.ok(cardSource.includes('aria-expanded={expanded}'), 'accordion aria-expanded')
+  assert.ok(cardSource.includes('data-testid="miniapp-notice-description"'), 'accordion description testid')
+  assert.ok(cardSource.includes('data-testid="miniapp-notice-short"'), 'short text testid')
+  assert.ok(cardSource.includes('data-testid="miniapp-notice-text"'), 'legacy testid kept alongside short')
+  assert.ok(cardSource.includes('event.stopPropagation()'), 'accordion click stopPropagation (does not trigger whole-card focus)')
+  assert.ok(cardSource.includes('hasMore && expanded'), 'description rendered only when expanded (hidden by default)')
+  // 整卡聚焦：UUID 优先（instanceId），否则 appId
+  assert.ok(cardSource.includes('notice.instanceId'), 'card focus resolves by instanceId UUID first')
+  assert.ok(cardSource.includes('focusMiniAppInstance'), 'card focuses instance')
+  assert.ok(cardSource.includes('setMiniAppPanelOpen(true)'), 'card opens panel on focus')
+  assert.ok(cardSource.includes("item.instanceId === notice.instanceId"), 'clickable probes instanceId when present')
+  assert.ok(cardSource.includes('role="button"'), 'card is clickable role button (no nested interactive inside)')
+  assert.ok(cardSource.includes('IconChevronDownOutline14') || cardSource.includes('IconChevronRightOutline14'), 'accordion chevron icon')
+  // 不渲染 command
   assert.ok(!cardSource.includes('notice.command'), 'card never references notice.command')
   assert.ok(!/\{notice\.command/.test(cardSource), 'card never renders command')
   assert.ok(userMsg.includes('<MiniAppNoticeCard'), 'UserMessage renders MiniAppNoticeCard for notice')
@@ -933,10 +1232,12 @@ assert.ok(moveTool && analyzeTool)
   const zhKeys = [...zh.matchAll(/^\s{2}([A-Za-z0-9_]+):/gm)].map((m) => m[1])
   const enKeys = [...en.matchAll(/^\s{2}([A-Za-z0-9_]+):/gm)].map((m) => m[1])
   assert.deepEqual(enKeys, zhKeys, 'zh/en i18n keys in sync')
-  assert.ok(zh.includes('miniAppNoticeAriaLabel') && en.includes('miniAppNoticeAriaLabel'))
-  console.log('OK 9: 卡片组件/UserMessage 分支/i18n 同步')
+  for (const key of ['miniAppNoticeAriaLabel', 'miniAppNoticeAriaLabelWithName', 'miniAppNoticeExpand', 'miniAppNoticeCollapse']) {
+    assert.ok(zh.includes(key) && en.includes(key), `i18n key ${key} in zh/en`)
+  }
+  console.log('OK 9: 卡片组件（头去重/短文案+手风琴/整卡 UUID 聚焦/不渲染 command）/UserMessage 分支/i18n 同步')
 }
 
 globalThis.fetch = async () => new Response(JSON.stringify({}), { status: 200 })
-console.log('PROBE PASS: agent-games（notice 协议/校验/卡片投影/按会话工具路由/会话忙/停止中止/串行排队）全部通过')
+console.log('PROBE PASS: agent-games（runtime v6 notice v2/identity/卡片/运行实例 UUID 路由/会话忙/停止中止/串行排队）全部通过')
 process.exit(0)
