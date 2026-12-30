@@ -12,6 +12,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const probeSaved = { globals: {} }
 const outDir = path.join(root, 'tmp', 'trade-ui-probe-build')
 rmSync(outDir, { recursive: true, force: true })
 mkdirSync(outDir, { recursive: true })
@@ -201,7 +202,7 @@ const assertEq = (actual, expected, label) => {
 }
 // 6c. 幂等下单请求：带 Bearer 与 packId/idempotencyKey 的 POST；401 清会话并抛 HiveAuthError
 {
-  globalThis.__probeSavedGlobals = { fetch: globalThis.fetch }
+  probeSaved.globals.fetch = globalThis.fetch
   const requests = []
   globalThis.fetch = async (url, init) => {
     requests.push({ url: String(url), method: init?.method ?? 'GET', headers: init?.headers, body: init?.body })
@@ -347,13 +348,11 @@ const assertEq = (actual, expected, label) => {
     hive2.rememberRechargeBaseline(120)
     assert.equal(hive2.takeRechargeBaseline(), 120, '应取回基线 120')
     assert.equal(hive2.takeRechargeBaseline(), null, '基线读取后应清除')
-    delete globalThis.sessionStorage
-  }
+      }
 }
 
 // 清理探针产物与全局 stub（避免污染后续脚本/CI 工作区）
-const savedGlobals = globalThis.__probeSavedGlobals || {}
-if ('fetch' in savedGlobals) globalThis.fetch = savedGlobals.fetch
+if ('fetch' in probeSaved.globals) globalThis.fetch = probeSaved.globals.fetch
 delete globalThis.window
 delete globalThis.localStorage
 delete globalThis.sessionStorage

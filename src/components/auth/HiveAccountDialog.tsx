@@ -18,7 +18,7 @@ import { IdentityQrBlock } from '../dm/IdentityQr.js'
 import styles from './HiveAuth.module.css'
 
 /** 价格展示：分 → 元（去掉多余的 .00 尾零，保留两位小数以内）。 */
-export const formatPriceYuan = (cents: number): string => {
+const formatPriceYuan = (cents: number): string => {
   const value = cents / 100
   return Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/0$/, '')
 }
