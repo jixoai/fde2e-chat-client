@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { useTranslate } from '../../i18n/index.js'
@@ -6,9 +6,9 @@ import {
   HIVE_ENABLED,
   createHiveRechargeOrder,
   getHiveToken,
+  isAllowedCheckoutUrl,
   logoutHive,
   startHiveOidcLogin,
-  type HiveRechargePack,
 } from '../../services/hive.js'
 import { refreshHiveMeta, reloadRuntimeConfig, useRuntimeConfig } from '../../services/config.js'
 import { closeHiveAccount, formatBalance, openHiveLogin, useHiveAuthDialog } from './hiveAuthState.js'
@@ -47,6 +47,8 @@ export const HiveAccountDialog = () => {
   const [rechargePackId, setRechargePackId] = useState<string | null>(null)
   const [rechargeBusy, setRechargeBusy] = useState(false)
   const [rechargeError, setRechargeError] = useState<string | null>(null)
+  // 同一积分包选品期间复用同一幂等键：超时/网络错误后重试落到同一 PAY 订单，不会重复下单。
+  const rechargeIdemRef = useRef<{ packId: string; key: string } | null>(null)
 
   useEffect(() => {
     if (!open) {
@@ -56,19 +58,32 @@ export const HiveAccountDialog = () => {
       setRechargePackId(null)
       setRechargeBusy(false)
       setRechargeError(null)
+      rechargeIdemRef.current = null
       return
     }
     // 打开账号弹窗时轻量刷新积分与充值配置（不重建 Key）
     void refreshHiveMeta()
   }, [open])
 
+  // 账号/会话变化（退出、401 清会话、切换账号）时关闭内层充值弹窗，避免外层「未登录」仍显示积分包。
+  const accountKey = account?.id ?? ''
+  useEffect(() => {
+    setRechargeOpen(false)
+    setRechargePackId(null)
+    setRechargeBusy(false)
+    setRechargeError(null)
+    rechargeIdemRef.current = null
+  }, [accountKey])
+
   if (!open) {
     return null
   }
 
   const recharge = rechargeState ?? runtime?.recharge ?? null
-  const rechargeEnabled = Boolean(recharge?.enabled && (recharge?.packs?.length ?? 0) > 0)
-  const rechargePacks: HiveRechargePack[] = rechargeEnabled ? (recharge?.packs ?? []) : []
+  const rechargePacks = recharge?.enabled ? (recharge.packs ?? []) : []
+  const rechargeConfigured = Boolean(recharge?.enabled)
+  const rechargeEnabled = rechargeConfigured && rechargePacks.length > 0
+  const rechargeShowOpen = Boolean(account && key?.bound && rechargeEnabled)
   const selectedPackId = rechargePacks.some((pack) => pack.id === rechargePackId)
     ? rechargePackId
     : (rechargePacks[0]?.id ?? null)
@@ -81,9 +96,12 @@ export const HiveAccountDialog = () => {
     setRechargeBusy(true)
     setRechargeError(null)
     try {
-      const order = await createHiveRechargeOrder(getHiveToken(), packId, newRechargeIdempotencyKey())
-      if (!order.checkoutUrl) {
-        throw new Error('充值订单缺少收银台链接')
+      if (!rechargeIdemRef.current || rechargeIdemRef.current.packId !== packId) {
+        rechargeIdemRef.current = { packId, key: newRechargeIdempotencyKey() }
+      }
+      const order = await createHiveRechargeOrder(getHiveToken(), packId, rechargeIdemRef.current.key)
+      if (!order.checkoutUrl || !isAllowedCheckoutUrl(order.checkoutUrl)) {
+        throw new Error('充值订单的收银台链接无效')
       }
       window.location.assign(order.checkoutUrl)
     } catch (err) {
@@ -216,7 +234,7 @@ export const HiveAccountDialog = () => {
               </div>
               <p className={styles.note}>{t('hiveKeyTopUpHint')}</p>
               <IdentityQrBlock accountId={account.id} />
-              {rechargeEnabled ? (
+              {rechargeShowOpen ? (
                 <div className={styles.rechargeEntry}>
                   <Button
                     variant="outlined"
@@ -226,6 +244,7 @@ export const HiveAccountDialog = () => {
                     onClick={() => {
                       setRechargeError(null)
                       setRechargePackId(rechargePacks[0]?.id ?? null)
+                      rechargeIdemRef.current = null
                       setRechargeOpen(true)
                     }}
                   >
@@ -246,7 +265,7 @@ export const HiveAccountDialog = () => {
       ) : (
         <p className={styles.lead}>{t('hiveNotLoggedIn')}</p>
       )}
-      {rechargeOpen ? (
+      {rechargeOpen && account && key?.bound ? (
         <Modal
           title={t('hiveRechargeTitle')}
           closable
@@ -272,33 +291,45 @@ export const HiveAccountDialog = () => {
           }
         >
           <p className={styles.lead}>{t('hiveRechargeLead')}</p>
-          {rechargeError ? (
-            <p className={styles.error} role="alert" data-testid="account-topup-error">
-              {rechargeError}
+          {!rechargeConfigured ? (
+            <p className={styles.lead} data-testid="account-topup-unavailable">
+              {t('hiveRechargeUnavailable')}
             </p>
-          ) : null}
-          <div className={styles.packList} role="radiogroup" aria-label={t('hiveRechargeTitle')}>
-            {rechargePacks.map((pack) => {
-              const checked = pack.id === selectedPackId
-              return (
-                <label key={pack.id} className={`${styles.pack} ${checked ? styles.packChecked : ''}`}>
-                  <input
-                    type="radio"
-                    name="recharge-pack"
-                    value={pack.id}
-                    checked={checked}
-                    disabled={rechargeBusy}
-                    onChange={() => setRechargePackId(pack.id)}
-                    data-testid={`account-topup-pack-${pack.id}`}
-                  />
-                  <span className={styles.packTitle}>{pack.title}</span>
-                  <span className={styles.packMeta}>
-                    {t('hiveRechargePackMeta', { credits: pack.creditsCents, price: formatPriceYuan(pack.priceCents) })}
-                  </span>
-                </label>
-              )
-            })}
-          </div>
+          ) : rechargePacks.length === 0 ? (
+            <p className={styles.lead} data-testid="account-topup-empty">
+              {t('hiveRechargeEmptyPacks')}
+            </p>
+          ) : (
+            <>
+              {rechargeError ? (
+                <p className={styles.error} role="alert" data-testid="account-topup-error">
+                  {rechargeError}
+                </p>
+              ) : null}
+              <div className={styles.packList} role="radiogroup" aria-label={t('hiveRechargeTitle')}>
+                {rechargePacks.map((pack) => {
+                  const checked = pack.id === selectedPackId
+                  return (
+                    <label key={pack.id} className={`${styles.pack} ${checked ? styles.packChecked : ''}`}>
+                      <input
+                        type="radio"
+                        name="recharge-pack"
+                        value={pack.id}
+                        checked={checked}
+                        disabled={rechargeBusy}
+                        onChange={() => setRechargePackId(pack.id)}
+                        data-testid={`account-topup-pack-${pack.id}`}
+                      />
+                      <span className={styles.packTitle}>{pack.title}</span>
+                      <span className={styles.packMeta}>
+                        {t('hiveRechargePackMeta', { credits: pack.creditsCents, price: formatPriceYuan(pack.priceCents) })}
+                      </span>
+                    </label>
+                  )
+                })}
+              </div>
+            </>
+          )}
         </Modal>
       ) : null}
     </Modal>

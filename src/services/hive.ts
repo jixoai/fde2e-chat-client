@@ -512,12 +512,11 @@ export type HiveOidcCallbackResult = {
   error?: string
 }
 
-/** 当前 URL 是否携带 Hive OIDC 回调参数（code/state/error）。 */
 /** PAY 收银台回跳标记（return_url 追加 `?recharge=return`）。 */
 export const HiveRechargeReturnParam = 'recharge'
 export const HiveRechargeReturnValue = 'return'
 
-/** 当前 URL 是否带 PAY 收银台回跳标记（`?recharge=return` 或 `out_trade_no`）。 */
+/** 当前 URL 是否带 PAY 收银台回跳标记（`?recharge=return`）。 */
 export const hasHiveRechargeReturnParams = (): boolean => {
   try {
     const params = new URL(window.location.href).searchParams
@@ -540,6 +539,7 @@ export const stripHiveRechargeReturnParams = (): void => {
   }
 }
 
+/** 当前 URL 是否携带 Hive OIDC 回调参数（code/state/error）。 */
 export const hasHiveOidcCallbackParams = (): boolean => {
   try {
     const params = new URL(window.location.href).searchParams
@@ -655,6 +655,26 @@ export const logoutHive = async (): Promise<void> => {
 /** 读取 chat 运行时配置与当前登录者的专属 Key 状态（不含 Key 明文）。 */
 export const fetchHiveChatConfig = (token: string): Promise<HiveChatConfigResponse> =>
   hiveRequest<HiveChatConfigResponse>(token, '/api/chat/config')
+
+/** PAY 收银台链接校验：只允许 https（本地开发可 http loopback），拒绝其它 scheme/host。 */
+export const isAllowedCheckoutUrl = (raw: string): boolean => {
+  try {
+    const url = new URL(raw)
+    if (url.username || url.password) {
+      return false
+    }
+    if (url.protocol === 'https:') {
+      return true
+    }
+    if (url.protocol === 'http:') {
+      const host = url.hostname.toLowerCase()
+      return host === 'localhost' || host === '127.0.0.1'
+    }
+    return false
+  } catch {
+    return false
+  }
+}
 
 export type HiveRechargeOrder = {
   id: string

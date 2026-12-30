@@ -22,21 +22,29 @@ writeFileSync(
   entry,
   `export * as presets from '../src/services/miniapp/presets.js'
 export * as inject from '../src/services/miniapp/inject.js'
+export * as hive from '../src/services/hive.js'
+export * as rechargeRefresh from '../src/services/rechargeReturnRefresh.js'
 `
 )
 // Node 不认 .html 模块：用 rspack 构建一个 CJS bundle 到 outDir 再导入（asset/source 走 rspack.config 同款规则）
 const rspackConfig = path.join(root, 'tmp', 'trade-ui-probe.rspack.cjs')
-writeFileSync(
-  rspackConfig,
-  `const path = require('node:path')
+const makeRspackConfig = (entryFile, filename) => `const path = require('node:path')
+const { DefinePlugin } = require('@rspack/core')
 const root = ${JSON.stringify(root)}
 module.exports = {
   mode: 'development',
   target: 'node',
-  entry: ${JSON.stringify(entry)},
+  entry: ${JSON.stringify(entryFile)},
+  plugins: [
+    new DefinePlugin({
+      __API_ORIGIN__: JSON.stringify('https://fde2e.aiweb.xin'),
+      __CHAT_CONFIG_URL__: JSON.stringify('https://hive.fde2e.com/api/chat/public-config'),
+      __HIVE_API_ORIGIN__: JSON.stringify('https://hive.fde2e.com'),
+    }),
+  ],
   output: {
     path: ${JSON.stringify(outDir)},
-    filename: 'probe.cjs',
+    filename: ${JSON.stringify(filename)},
     library: { type: 'commonjs2' },
     clean: true,
   },
@@ -65,20 +73,18 @@ module.exports = {
   },
 }
 `
-)
-
-execFileSync(
-  path.join(root, 'node_modules', '.bin', 'rspack'),
-  ['build', '-c', rspackConfig],
-  { cwd: root, stdio: 'pipe' }
-)
-rmSync(entry, { force: true })
-rmSync(rspackConfig, { force: true })
+const buildProbe = (entryFile, filename) => {
+  writeFileSync(rspackConfig, makeRspackConfig(entryFile, filename))
+  execFileSync(path.join(root, 'node_modules', '.bin', 'rspack'), ['build', '-c', rspackConfig], { cwd: root, stdio: 'pipe' })
+  rmSync(entryFile, { force: true })
+  rmSync(rspackConfig, { force: true })
+}
+buildProbe(entry, 'probe.cjs')
 
 import { createRequire } from 'node:module'
 const requireProbe = createRequire(import.meta.url)
 const mod = requireProbe(path.join(outDir, 'probe.cjs'))
-const { presets, inject } = mod
+const { presets, inject, hive, rechargeRefresh } = mod
 
 // trade-market 交易市场预设已按 Owner 要求下线（2026-12-29）；其余预设仍须通过校验/注入
 assert.ok(!presets.MINI_APP_PRESETS.some((item) => item.id === 'trade-market'), 'trade-market 预设应已下线')
@@ -165,4 +171,126 @@ assert.ok(userMsg.includes('<MiniAppNoticeCard'), 'UserMessage 应渲染小程�
 assert.ok(noticeCard.includes('data-testid="miniapp-notice-card"'), 'MiniAppNoticeCard 应有 data-testid="miniapp-notice-card"')
 
 rmSync(outDir, { recursive: true, force: true })
-console.log('PROBE PASS: presets 校验/注入 + UI 选择器/文案/挂载探针全部通过；testids =', requiredTestIds.length)
+
+
+// 6. 充值行为探针（行为级，非子串）：回跳参数剥离、收银台 URL 校验、幂等下单请求形状、
+//    401 清会话、回跳补刷新退避（到账后停止）。用 Node 全局最小 stub 驱动真实模块。
+const assertEq = (actual, expected, label) => {
+  assert.deepEqual(actual, expected, `${label}: got ${JSON.stringify(actual)} want ${JSON.stringify(expected)}`)
+}
+// 6a. 回跳参数剥离：只删 recharge/out_trade_no，保留其它 query/hash
+{
+  const calls = []
+  globalThis.window = {
+    location: { href: 'https://chat.fde2e.com/?recharge=return&out_trade_no=chr_abc&foo=1#frag' },
+    history: { state: { k: 1 }, replaceState: (...args) => calls.push(args) },
+  }
+  assert.equal(hive.hasHiveRechargeReturnParams(), true, 'recharge=return 应被识别')
+  hive.stripHiveRechargeReturnParams()
+  assert.equal(calls.length, 1, 'strip 应调用一次 replaceState')
+  assert.equal(calls[0][2], '/?foo=1#frag', 'strip 后应只保留其它 query/hash')
+  globalThis.window.location.href = 'https://chat.fde2e.com/?foo=1'
+  assert.equal(hive.hasHiveRechargeReturnParams(), false, '无 recharge=return 不应识别')
+}
+// 6b. 收银台 URL 校验：只允许 https / http loopback，拒绝 javascript/data/userinfo
+{
+  const allowed = ['https://pay.fde2e.com/checkout/abc', 'http://localhost:8810/checkout/x', 'http://127.0.0.1:8810/checkout/x']
+  const blocked = ['javascript:alert(1)', 'data:text/html,x', 'http://pay.fde2e.com/x', 'https://user:pw@pay.fde2e.com/x', 'not a url', '']
+  for (const url of allowed) assert.equal(hive.isAllowedCheckoutUrl(url), true, `应允许 ${url}`)
+  for (const url of blocked) assert.equal(hive.isAllowedCheckoutUrl(url), false, `应拒绝 ${url}`)
+}
+// 6c. 幂等下单请求：带 Bearer 与 packId/idempotencyKey 的 POST；401 清会话并抛 HiveAuthError
+{
+  const requests = []
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url: String(url), method: init?.method ?? 'GET', headers: init?.headers, body: init?.body })
+    return new Response(JSON.stringify({
+      order: {
+        id: 'ord-1', packId: 'p100', packTitle: '100 积分', creditsCents: 100, priceCents: 1000,
+        payOrderId: 'pay-1', merchantOrderNo: 'chr_x', checkoutUrl: 'https://pay.fde2e.com/checkout/tok',
+        status: 'pending', expiresAt: '2026-12-31T00:00:00Z', createdAt: '2026-12-31T00:00:00Z',
+      },
+    }), { status: 201, headers: { 'Content-Type': 'application/json' } })
+  }
+  // 会话令牌经 localStorage 注入后重新加载模块（模块级 store 初始化时读取）
+  const mem = new Map([
+    ['chat-demo:hive-token', 'tok-1'],
+    ['chat-demo:hive-account', JSON.stringify({ id: 'acc-1', username: 'u', displayName: 'U' })],
+  ])
+  globalThis.localStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+    removeItem: (k) => mem.delete(k),
+  }
+  rmSync(outDir, { recursive: true, force: true })
+  mkdirSync(outDir, { recursive: true })
+  const entry2 = path.join(root, 'scripts', '__trade-ui-probe-entry2.ts')
+  writeFileSync(entry2, `export * as hive from '../src/services/hive.js'\nexport * as rechargeRefresh from '../src/services/rechargeReturnRefresh.js'\n`)
+  buildProbe(entry2, 'probe2.cjs')
+  const mod2 = requireProbe(path.join(outDir, 'probe2.cjs'))
+  const hive2 = mod2.hive
+  assert.equal(hive2.getHiveToken(), 'tok-1', 'probe 应读到注入的会话令牌')
+  const order = await hive2.createHiveRechargeOrder(hive2.getHiveToken(), 'p100', 'chat-recharge-fixed-key')
+  assert.equal(order.checkoutUrl, 'https://pay.fde2e.com/checkout/tok')
+  assert.equal(requests.length, 1, '下单应发一次请求')
+  assert.equal(requests[0].method, 'POST')
+  assert.ok(requests[0].url.endsWith('/api/chat/recharge/orders'), '下单端点应为 /api/chat/recharge/orders')
+  assertEq(JSON.parse(requests[0].body), { packId: 'p100', idempotencyKey: 'chat-recharge-fixed-key' }, '下单请求体')
+  assert.equal(requests[0].headers.get('Authorization'), 'Bearer tok-1', '下单必须带 chat Bearer')
+  // 401 → 清会话并抛 HiveAuthError（HiveAccountDialog 据此关闭充值弹窗）
+  globalThis.fetch = async () => new Response(JSON.stringify({ code: 'E_UNAUTHENTICATED', message: '请先登录' }), { status: 401, headers: { 'Content-Type': 'application/json' } })
+  // 注意：当前令牌在 store 中已为 tok-1（第一次下单成功后仍在）；直接调用 createHiveRechargeOrder('tok-1', ...)
+  // 会因 hiveRequest 的 getHiveToken() !== token 分支先抛普通 HiveAuthError（name 仍是 HiveAuthError）
+  let authError = null
+  try {
+    await hive2.createHiveRechargeOrder('tok-1', 'p100', 'k')
+  } catch (err) {
+    authError = err
+  }
+  assert.ok(authError instanceof hive2.HiveAuthError, `401 应抛 HiveAuthError，实际 ${authError && authError.constructor?.name}`)
+  assert.equal(hive2.getHiveToken(), null, '401 应清本地会话令牌')
+
+  // 6d. 回跳补刷新：首两次未到账继续退避重刷，余额增长后停止；cancel 后不再触发
+  {
+    let refreshCount = 0
+    let balance = 0
+    const handle = mod2.rechargeRefresh.scheduleRechargeReturnRefresh({
+      initialBalance: 0,
+      delaysMs: [5, 5, 5, 5, 5],
+      refresh: async () => {
+        refreshCount += 1
+        if (refreshCount === 3) {
+          balance = 100
+        }
+      },
+      readBalance: () => balance,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    assert.equal(refreshCount, 3, '余额增长后应停止补刷新')
+    assert.equal(balance, 100)
+    handle.cancel()
+    // 未到账到底：用尽次数后停止
+    let exhausted = 0
+    const handle2 = mod2.rechargeRefresh.scheduleRechargeReturnRefresh({
+      initialBalance: 0,
+      delaysMs: [3, 3],
+      refresh: async () => { exhausted += 1 },
+      readBalance: () => 0,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    assert.equal(exhausted, 2, '次数用尽后应停止（2 次）')
+    handle2.cancel()
+    // cancel 立即生效
+    let afterCancel = 0
+    const handle3 = mod2.rechargeRefresh.scheduleRechargeReturnRefresh({
+      initialBalance: 0,
+      delaysMs: [40, 40],
+      refresh: async () => { afterCancel += 1 },
+      readBalance: () => 0,
+    })
+    handle3.cancel()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    assert.equal(afterCancel, 0, 'cancel 后不应再刷新')
+  }
+}
+console.log('PROBE PASS: presets 校验/注入 + UI 选择器/文案/挂载探针 + 充值行为探针全部通过；testids =', requiredTestIds.length)

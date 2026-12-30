@@ -502,7 +502,13 @@ export const setActiveModel = (model: string) => {
   })
 }
 
-/** 轻量刷新：只更新登录者 Key 元数据（积分）与充值配置，不重建 Key/模型校验。 */
+let metaRefreshSeq = 0
+
+/**
+ * 轻量刷新：只更新登录者 Key 元数据（积分）与充值配置，不重建 Key/模型校验。
+ * 并发/乱序保护：reloadRuntimeConfig 递增 loadGeneration 后，在途旧响应作废；
+ * 多次 refreshHiveMeta 只接受最后一次发起的响应，避免慢响应覆盖较新的状态。
+ */
 export const refreshHiveMeta = async (): Promise<void> => {
   if (!HIVE_ENABLED) {
     return
@@ -511,9 +517,11 @@ export const refreshHiveMeta = async (): Promise<void> => {
   if (!token) {
     return
   }
+  const generation = loadGeneration
+  const seq = ++metaRefreshSeq
   try {
     const response = await fetchHiveChatConfig(token)
-    if (getHiveToken() !== token) {
+    if (getHiveToken() !== token || generation !== loadGeneration || seq !== metaRefreshSeq) {
       return
     }
     setHiveKeyMeta(response.key)
@@ -527,6 +535,22 @@ export const refreshHiveMeta = async (): Promise<void> => {
     // 刷新失败保持现状，下次重载再取
   }
 }
+
+import {
+  scheduleRechargeReturnRefresh as scheduleReturnRefreshPure,
+  type RechargeReturnRefreshHandle,
+} from './rechargeReturnRefresh.js'
+
+export type { RechargeReturnRefreshHandle }
+
+/** 收银台回跳后的补刷新：绑定当前会话余额与 refreshHiveMeta，默认退避序列见纯调度模块。 */
+export const scheduleRechargeReturnRefresh = (delaysMs?: number[]): RechargeReturnRefreshHandle =>
+  scheduleReturnRefreshPure({
+    initialBalance: useRuntimeConfig.getState().hiveKey?.balanceCents ?? null,
+    refresh: refreshHiveMeta,
+    readBalance: () => useRuntimeConfig.getState().hiveKey?.balanceCents ?? null,
+    ...(delaysMs ? { delaysMs } : {}),
+  })
 
 let pointsRechargeSubscribed = false
 

@@ -12,8 +12,8 @@ import {
 } from '../services/chat/store.js'
 import {
   HIVE_ENABLED,
-  refreshHiveMeta,
   reloadRuntimeConfig,
+  scheduleRechargeReturnRefresh,
   useRuntimeConfig,
 } from '../services/config.js'
 import {
@@ -131,7 +131,7 @@ export const App = () => {
     if (fromCheckout) {
       stripHiveRechargeReturnParams()
     }
-    void bootstrapRuntime()
+    const bootstrapTask = bootstrapRuntime()
       .then((result) => {
         if (!oidcMountedRef.current || !result.handled) {
           return
@@ -148,18 +148,21 @@ export const App = () => {
         setOidcError(error instanceof Error ? error.message : String(error))
         setOidcChecking(false)
       })
+    let checkoutRefresh: { cancel: () => void } | null = null
     if (fromCheckout) {
-      // 从 PAY 收银台回跳：积分入账可能稍晚于回跳，先立即刷新一次并提示状态，
-      // 其余由 account:<id> SSE 事件触发的运行时配置重载补齐。
-      void refreshHiveMeta().then(() => {
+      // 从 PAY 收银台回跳：先等 bootstrap/reloadRuntimeConfig 完成（避免并发刷新竞态），
+      // 再提示并启动退避补刷新：入账可能晚于回跳且页面重载后 SSE 不补发历史事件。
+      void bootstrapTask.then(() => {
         if (!oidcMountedRef.current) {
           return
         }
         showToast(translate('hiveRechargeReturnSuccess'))
+        checkoutRefresh = scheduleRechargeReturnRefresh()
       })
     }
     return () => {
       oidcMountedRef.current = false
+      checkoutRefresh?.cancel()
     }
   }, [])
 
