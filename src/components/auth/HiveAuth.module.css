@@ -131,3 +131,43 @@
   align-items: center;
   gap: 12px;
 }
+
+.rechargeEntry {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.packList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.pack {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  cursor: pointer;
+  transition: border-color var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.packChecked {
+  border-color: var(--dsw-alias-brand-primary);
+}
+
+.packTitle {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.packMeta {
+  font-size: 13px;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
