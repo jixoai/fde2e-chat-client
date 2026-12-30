@@ -104,6 +104,24 @@ const isToolResultMessage = (message: MessageParam): boolean => {
   return message.content.some((block) => block.type === 'tool_result')
 }
 
+/** 从带 tool_result 的 user 消息中提取纯文本部分（保留 image 块；无文本返回 null） */
+const textOnlyUserMessage = (message: MessageParam): MessageParam | null => {
+  if (message.role !== 'user') {
+    return null
+  }
+  if (typeof message.content === 'string') {
+    return message.content ? message : null
+  }
+  const parts = message.content.filter((block) => block.type === 'text' || block.type === 'image')
+  if (parts.length === 0) {
+    return null
+  }
+  if (parts.length === 1 && parts[0]?.type === 'text') {
+    return { role: 'user', content: parts[0].text }
+  }
+  return { role: 'user', content: parts }
+}
+
 /**
  * 按轮次分组：每条非 tool_result 的 user 消息开启新一轮，后续消息（assistant / tool_result 等）
  * 归入同一轮。toRequestMessages 的产出天然满足该结构，按整组丢弃不会切断配对。
@@ -349,10 +367,15 @@ export const trimMessagesForContext = (
   // （协议合法：仅当前问题）；否则截断最后一条消息本身。
   const lastMessage = lastRound[lastRound.length - 1] as MessageParam
   // 协议要求首条为 user（续写前缀可能让最后一条是 assistant）：优先保留本轮的
-  // 非 tool_result user 消息；仅最后一条是 tool_result 时退回本轮开头 user。
+  // 非 tool_result user 消息；若最后一条是「tool_result + 当前提问文本」合并块
+  // （P2-新H：上一轮 assistant 以 tool_use 结尾时），去掉 tool_result 块只保留文本提问
+  // （独立 user 合法，且不丢当前提问）；纯 tool_result 才退回本轮开头 user。
   let fallback: MessageParam = lastMessage
   if (isToolResultMessage(lastMessage)) {
-    if (lastRound[0] && lastRound[0].role === 'user' && !isToolResultMessage(lastRound[0])) {
+    const textOnly = textOnlyUserMessage(lastMessage)
+    if (textOnly) {
+      fallback = textOnly
+    } else if (lastRound[0] && lastRound[0].role === 'user' && !isToolResultMessage(lastRound[0])) {
       fallback = lastRound[0]
     }
   } else if (lastMessage.role !== 'user') {

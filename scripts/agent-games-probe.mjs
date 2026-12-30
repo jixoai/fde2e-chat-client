@@ -42,6 +42,7 @@ export * as registry from '${root}/src/services/webmcp/registry.ts'
 export * as runtime from '${root}/src/services/miniapp/runtime.ts'
 export * as bridge from '${root}/src/services/miniapp/bridge.ts'
 export * as reply from '${root}/src/services/chat/reply.ts'
+export * as chatContext from '${root}/src/services/chat/context.ts'
 export * as miniappTools from '${root}/src/services/miniapp/tools.ts'
 export * as config from '${root}/src/services/config.ts'
 export * as hive from '${root}/src/services/hive.ts'
@@ -122,7 +123,7 @@ globalThis.__API_ORIGIN__ = 'https://fde2e.test'
 globalThis.__CHAT_CONFIG_URL__ = ''
 
 const mod = requireProbe(path.join(outDir, 'probe.cjs'))
-const { chatStore, host, registry, runtime, bridge, miniappTools, config, hive, dbMock, reply } = mod
+const { chatStore, host, registry, runtime, bridge, miniappTools, config, hive, dbMock, reply, chatContext } = mod
 process.on('exit', () => rmSync(outDir, { recursive: true, force: true }))
 
 const gatewayConfig = () => ({
@@ -1498,8 +1499,27 @@ assert.deepEqual(miniappTools.toolRuntimeArgs('html_type', { instanceId: 'u1', v
   for (let i = 1; i < roles4.length; i += 1) {
     assert.notEqual(roles4[i], roles4[i - 1], `prefixed roles alternate: ${JSON.stringify(roles4)}`)
   }
+  // P2-新H：上一轮 assistant 以 tool_use 结束（无文本）+ 合并后的 user 含 tool_result+当前提问，
+  // 极端预算 fallback 必须保留「当前提问文本」而不是退回历史第一问
+  const toolUseHist = [
+    { id: 'u1', role: 'user', content: '问题1 ' + '甲'.repeat(100), files: [], createdAt: 1 },
+    {
+      id: 'a1', role: 'assistant', status: 'done', stopReason: 'tool_use', createdAt: 2, model: 'probe-model', usage: {},
+      blocks: [{ type: 'text', text: '先查询' }, { type: 'tool_use', id: 'tu1', name: 'html_snapshot', input: {}, status: 'done', result: 'R'.repeat(200) }],
+    },
+  ]
+  const baseMsgs = reply.toRequestMessages(toolUseHist, { id: 'u2', role: 'user', content: '当前问题 ' + '乙'.repeat(40), files: [], createdAt: 3 })
+  // last user 块应为 [tool_result, text]（tool_result 在前）
+  const lastBlocks = baseMsgs[baseMsgs.length - 1].content
+  assert.ok(Array.isArray(lastBlocks) && lastBlocks.some((b) => b.type === 'tool_result') && lastBlocks.some((b) => b.type === 'text' && b.text.includes('当前问题')), 'merged tool_result + current question in one user message')
+  const trimmedH = chatContext.trimMessagesForContext(baseMsgs, { maxContextTokens: 40 })
+  const trimmedText = JSON.stringify(trimmedH)
+  assert.ok(trimmedText.includes('当前问题'), `P2-新H extreme trim keeps current question (got ${trimmedText.slice(0, 200)})`)
+  assert.equal(trimmedText.includes('问题1 '), false, 'P2-新H extreme trim drops old question')
+  assert.ok(trimmedH[trimmedH.length - 1].role === 'user' || trimmedH[trimmedH.length - 1].role === 'assistant', 'trimmed tail role valid')
+  assert.equal(trimmedH[0].role, 'user', 'trimmed starts with user')
   host.stopAllMiniAppsInSession(Sdup)
-  console.log('OK 10: P2-4 duplicate requestId → CHAT_FAILED；P2-5 notice 事件卡保留进模型上下文；P1-新C 严格 user/assistant 交替')
+  console.log('OK 10: P2-4 duplicate requestId → CHAT_FAILED；P2-5 notice 事件卡保留进模型上下文；P1-新C 严格 user/assistant 交替；P2-新H 极端裁剪保留当前提问')
 }
 
 // ---------------------------------------------------------------------------
