@@ -1105,7 +1105,9 @@ let editTargetId = null
   const sendOut = await registry.executeTool('dm_send_message', { contactId: B_ID, text: '来自 AI 的回复' })
   assert.equal(sendOut.ok, true, sendOut.text)
   const sendParsed = JSON.parse(sendOut.text)
-  assert.equal(sendParsed.ok, false, 'relay queued but ack not yet processed → ok=false, reason WAITING_ACK')
+  // P2-7：已投递未收 ack → ok:true + pendingAck:true（与工具描述一致，不是失败）
+  assert.equal(sendParsed.ok, true, 'relay queued but ack pending → ok=true (pendingAck)')
+  assert.equal(sendParsed.pendingAck, true)
   assert.equal(sendParsed.reason, 'WAITING_ACK')
   assert.equal(sendParsed.message.state, 'sending')
   assert.equal(sendParsed.error, undefined, 'sending/waiting-ack is not an error')
@@ -1440,8 +1442,264 @@ let editTargetId = null
 }
 
 // ---------------------------------------------------------------------------
+// 11. P1-1：sending 态禁止 edit/delete/recall（seq=1 日志碰撞与双端链分叉）
+// ---------------------------------------------------------------------------
+{
+  loginAs(A_ACCOUNT, 'A')
+  resetCurrentClient()
+  relayMode = 'hold'
+  relayQueue.length = 0
+  const sent = await dmService.sendTextMessage(B_ID, 'sending-anchor')
+  assert.equal(sent.message.state, 'sending', 'hold relay → sending window open')
+  const msgId = sent.message.id
+  const expectState = (label) => (error) => {
+    assert.equal(error.code, 'E_STATE', `${label} must reject with E_STATE`)
+    return true
+  }
+  await assert.rejects(() => dmService.editMessage(msgId, 'edited while sending'), expectState('sending edit'))
+  await assert.rejects(() => dmService.deleteMessage(msgId), expectState('sending delete'))
+  await assert.rejects(() => dmService.recallMessage(msgId), expectState('sending recall'))
+  const statusBefore = await dmService.getMessageStatus(msgId)
+  assert.deepEqual(statusBefore.logs.map((l) => `${l.seq}:${l.type}`), ['0:anchor'], 'no seq=1 log appended while sending')
+  assert.equal(statusBefore.chainValid, true)
+  // 投递 anchor 后 B 回 ack（seq=1 sent）→ A 正常收到且链不分叉
+  relayMode = 'auto'
+  await flushRelayQueue()
+  loginAs(A_ACCOUNT, 'A')
+  resetCurrentClient()
+  await flushRelayQueue()
+  const aAfter = (await dmService.getMessages(B_ID)).find((m) => m.id === msgId)
+  assert.equal(aAfter.state, 'sent', 'after ack, message sent normally')
+  const aStatus = await dmService.getMessageStatus(msgId)
+  assert.deepEqual(aStatus.logs.map((l) => `${l.seq}:${l.type}`), ['0:anchor', '1:sent'], 'single sent log, no seq=1 collision')
+  assert.equal(aStatus.chainValid, true)
+  loginAs(B_ACCOUNT, 'B')
+  resetCurrentClient()
+  const bStatus = await dmService.getMessageStatus(msgId)
+  const bMsgs = await dmService.getMessages(A_ID)
+  assert.equal(bMsgs.find((m) => m.id === msgId).text, 'sending-anchor', 'B still shows original text')
+  assert.equal(bStatus.chainValid, true)
+  const aChainHash = (await dmService.getMessageStatus(msgId)).logs[1].hash
+  assert.equal(bStatus.logs[1].hash, aChainHash, 'both sides share the same seq=1 sent hash (no fork)')
+  console.log('OK 11: P1-1 sending 态拒绝 edit/delete/recall + 链不分叉')
+}
+
+// ---------------------------------------------------------------------------
+// 12. P1-2：对端离线时状态日志（edit/recall/read）delivered:false → 在线后补发
+// ---------------------------------------------------------------------------
+{
+  loginAs(A_ACCOUNT, 'A')
+  resetCurrentClient()
+  relayMode = 'auto'
+  relayQueue.length = 0
+  const base = await dmService.sendTextMessage(B_ID, 'status-log base')
+  const baseId = base.message.id
+  await flushRelayQueue()
+  loginAs(A_ACCOUNT, 'A')
+  resetCurrentClient()
+  await flushRelayQueue()
+  assert.equal((await dmService.getMessages(B_ID)).find((m) => m.id === baseId).state, 'sent')
+
+  // B 离线时 A edit → 日志 delivered:false
+  relayMode = 'offline'
+  const edited = await dmService.editMessage(baseId, 'status-log edited')
+  assert.equal(edited.message.text, 'status-log edited')
+  const stOffline = await dmService.getMessageStatus(baseId)
+  const editLog = stOffline.logs.find((l) => l.seq === 2 && l.type === 'edit')
+  assert.ok(editLog, 'edit log appended')
+  assert.equal(editLog.delivered, false, 'offline edit log delivered:false')
+  loginAs(B_ACCOUNT, 'B')
+  resetCurrentClient()
+  assert.equal((await dmService.getMessages(A_ID)).find((m) => m.id === baseId).text, 'status-log base', 'B not updated while offline')
+
+  // B 上线：A retryMessage（放宽为有未送达状态日志可补发）→ edit 重发 → B 更新
+  loginAs(A_ACCOUNT, 'A')
+  resetCurrentClient()
+  relayMode = 'auto'
+  const retried = await dmService.retryMessage(baseId)
+  assert.equal(retried.ok, true, JSON.stringify(retried))
+  assert.equal(retried.message.state, 'sent', 'retry does not re-anchor sent message')
+  assert.equal((await dmService.getMessageStatus(baseId)).logs.find((l) => l.seq === 2).delivered, true, 'edit log marked delivered')
+  await flushRelayQueue()
+  loginAs(B_ACCOUNT, 'B')
+  resetCurrentClient()
+  const bAfterEdit = (await dmService.getMessages(A_ID)).find((m) => m.id === baseId)
+  assert.equal(bAfterEdit.text, 'status-log edited', 'B got offline edit after online retry')
+  const bStatusAfterEdit = await dmService.getMessageStatus(baseId)
+  assert.deepEqual(bStatusAfterEdit.logs.map((l) => `${l.seq}:${l.type}`), ['0:anchor', '1:sent', '2:edit'])
+  assert.equal(bStatusAfterEdit.chainValid, true)
+
+  // B 在线时 A 离线 recall → delivered:false → 自动 flush（isContactOnline true 路径）
+  loginAs(A_ACCOUNT, 'A')
+  resetCurrentClient()
+  relayMode = 'offline'
+  await dmService.recallMessage(baseId)
+  const stRecalled = await dmService.getMessageStatus(baseId)
+  const recallLog = stRecalled.logs.find((l) => l.type === 'recall')
+  assert.ok(recallLog && recallLog.delivered === false, 'offline recall delivered:false')
+  loginAs(B_ACCOUNT, 'B')
+  resetCurrentClient()
+  assert.equal((await dmService.getMessages(A_ID)).find((m) => m.id === baseId).text, 'status-log edited', 'B not recalled yet')
+  loginAs(A_ACCOUNT, 'A')
+  resetCurrentClient()
+  relayMode = 'auto'
+  const onlineFlag = await dmService.isContactOnline(B_ID)
+  assert.equal(onlineFlag, true)
+  // 自动 flush（isContactOnline → flushPendingStatusLogs，fire-and-forget）：轮询等待串行队列完成，不显式调用 flush
+  let recallDelivered = false
+  for (let i = 0; i < 50 && !recallDelivered; i += 1) {
+    const st = await dmService.getMessageStatus(baseId)
+    recallDelivered = st.logs.find((l) => l.type === 'recall')?.delivered === true
+    if (!recallDelivered) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+  }
+  assert.equal(recallDelivered, true, 'recall log delivered after auto flush (isContactOnline)')
+  await flushRelayQueue()
+  loginAs(B_ACCOUNT, 'B')
+  resetCurrentClient()
+  const bAfterRecall = (await dmService.getMessages(A_ID)).find((m) => m.id === baseId)
+  assert.equal(bAfterRecall.state, 'recalled', 'B recalled after online flush')
+  assert.equal(bAfterRecall.text, undefined, 'B content cleared')
+
+  // read 日志补发：B 接收 A 的消息后 A 离线 → markThreadRead 的 read delivered:false → B 在线再 markThreadRead 补发
+  const readMsgId = crypto.randomUUID()
+  const atIso = new Date().toISOString()
+  const readEnv = await e2ee.encryptEnvelope('dm', keyB.publicKeyEnc, { kind: 'text', text: 'read-status-msg' })
+  const readAnchor = e2ee.createSignedLogRecord(keyA.signSecretKey, {
+    messageId: readMsgId,
+    seq: 0,
+    type: 'anchor',
+    payload: { messageId: readMsgId, fromAccountId: A_ID, toAccountId: B_ID, messageType: 'text', createdAt: atIso, envelopeHash: e2ee.computeEnvelopeHash(readEnv) },
+    prevHash: '',
+    signerAccountId: A_ID,
+  })
+  relayQueue.length = 0
+  await deliverTo(
+    { v: 1, type: 'dm.message', messageId: readMsgId, fromAccountId: A_ID, toAccountId: B_ID, createdAt: atIso, envelope: readEnv, log: readAnchor },
+    A_ID, B_ID
+  )
+  relayQueue.length = 0
+  loginAs(B_ACCOUNT, 'B')
+  resetCurrentClient()
+  relayMode = 'offline'
+  const markRes = await dmService.markThreadRead(A_ID)
+  assert.equal(markRes.ok, true)
+  const bReadStatus = await dmService.getMessageStatus(readMsgId)
+  assert.deepEqual(bReadStatus.logs.map((l) => `${l.seq}:${l.type}`), ['0:anchor', '1:sent', '2:read'])
+  assert.equal(bReadStatus.logs.find((l) => l.type === 'read').delivered, false, 'offline read delivered:false')
+  // 在线后再次 markThreadRead：已有 read 日志不重复追加，只补发
+  relayMode = 'auto'
+  const markAgain = await dmService.markThreadRead(A_ID)
+  assert.equal(markAgain.count, 0, 'existing read log not duplicated')
+  const bReadStatus2 = await dmService.getMessageStatus(readMsgId)
+  assert.equal(bReadStatus2.logs.find((l) => l.type === 'read').delivered, true, 'read log delivered after re-mark online')
+
+  // 离线 delete 后消息 state=deleted，仍能通过 retryMessage 补发 delete 日志
+  loginAs(A_ACCOUNT, 'A')
+  resetCurrentClient()
+  relayMode = 'auto'
+  relayQueue.length = 0
+  const delBase = await dmService.sendTextMessage(B_ID, 'offline-delete-base')
+  const delId = delBase.message.id
+  await flushRelayQueue()
+  loginAs(A_ACCOUNT, 'A')
+  resetCurrentClient()
+  await flushRelayQueue()
+  relayMode = 'offline'
+  const deletedOff = await dmService.deleteMessage(delId)
+  assert.equal(deletedOff.message.state, 'deleted')
+  const delStatus = await dmService.getMessageStatus(delId)
+  const delLog = delStatus.logs.find((l) => l.type === 'delete')
+  assert.ok(delLog && delLog.delivered === false, 'offline delete log delivered:false')
+  loginAs(B_ACCOUNT, 'B')
+  resetCurrentClient()
+  assert.equal((await dmService.getMessages(A_ID)).find((m) => m.id === delId).text, 'offline-delete-base', 'B still sees text while offline delete pending')
+  loginAs(A_ACCOUNT, 'A')
+  resetCurrentClient()
+  relayMode = 'auto'
+  const delRetry = await dmService.retryMessage(delId)
+  assert.equal(delRetry.ok, true, JSON.stringify(delRetry))
+  assert.equal(delRetry.message.state, 'deleted', 'retry of cleared message only flushes pending logs')
+  assert.equal((await dmService.getMessageStatus(delId)).logs.find((l) => l.type === 'delete').delivered, true, 'delete log delivered after retry')
+  await flushRelayQueue()
+  loginAs(B_ACCOUNT, 'B')
+  resetCurrentClient()
+  const bDel = (await dmService.getMessages(A_ID)).find((m) => m.id === delId)
+  assert.equal(bDel.state, 'deleted', 'B deleted after online retry')
+  assert.equal(bDel.text, undefined, 'B text cleared')
+  console.log('OK 12: P1-2 离线状态日志（edit/recall/delete/read）→ 在线 retry/自动 flush 补发')
+}
+
+// ---------------------------------------------------------------------------
+// 13. P1-4：同一浏览器同一 DB 切换账号零泄漏 + 未解锁工具不返回正文
+// ---------------------------------------------------------------------------
+{
+  const SAME_CLIENT = 'same-browser-profile'
+  globalThis.__IDB_CLIENT__ = SAME_CLIENT
+  currentAccount = A_ACCOUNT
+  clientId = SAME_CLIENT
+  globalThis.localStorage.setItem('chat-demo:hive-token', 'probe-token')
+  hive.useHiveSession.setState({ token: 'probe-token', account: A_ACCOUNT })
+  keySession.setUnlockedE2eeKeys({
+    accountId: A_ID, kemSecretKey: keyA.kemSecretKey, signSecretKey: keyA.signSecretKey,
+    publicKeyEnc: keyA.publicKeyEnc, publicKeySign: keyA.publicKeySign, keyFingerprint: keyA.keyFingerprint,
+  })
+  const addedCarol = await dmContacts.addContact({ username: 'carol' })
+  assert.equal(addedCarol.accountId, C_ID)
+  const aSecret = await dmService.sendTextMessage(C_ID, 'A secret to Carol')
+  const secretId = aSecret.message.id
+  assert.ok(secretId)
+  assert.equal((await dmContacts.listContacts()).some((c) => c.accountId === C_ID), true, 'A sees C')
+  assert.equal((await dmService.getMessages(C_ID)).some((m) => m.text === 'A secret to Carol'), true, 'A sees secret')
+
+  // 切 B：同一 client id（同一浏览器），仅切换登录账号并清内存态后重新 init
+  dmService.stopDmService()
+  globalThis.localStorage.setItem('chat-demo:hive-token', 'probe-token')
+  hive.useHiveSession.setState({ token: 'probe-token', account: B_ACCOUNT })
+  keySession.setUnlockedE2eeKeys(null)
+  dmStore.dmResetState()
+  await dmService.initDmService()
+  await dmStore.refreshDmStore()
+  // B 未解锁：工具不得返回明文正文
+  const lockedMessages = await registry.executeTool('dm_get_messages', { contactId: C_ID, limit: 10 })
+  assert.equal(lockedMessages.ok, false)
+  assert.equal(lockedMessages.error, 'E2EE_LOCKED')
+  const lockedStatus = await registry.executeTool('dm_get_status', { messageId: secretId })
+  assert.equal(lockedStatus.ok, false)
+  assert.equal(lockedStatus.error, 'E2EE_LOCKED')
+  // B 解锁后：工具/服务层/Store 均读不到 A 的任何数据（按 ownerAccountId 分库隔离）
+  keySession.setUnlockedE2eeKeys({
+    accountId: B_ID, kemSecretKey: keyB.kemSecretKey, signSecretKey: keyB.signSecretKey,
+    publicKeyEnc: keyB.publicKeyEnc, publicKeySign: keyB.publicKeySign, keyFingerprint: keyB.keyFingerprint,
+  })
+  await dmStore.refreshDmStore()
+  const bContacts = await dmContacts.listContacts()
+  assert.equal(bContacts.some((c) => c.accountId === C_ID), false, 'B sees no A contact C')
+  assert.deepEqual(bContacts, [], 'B contacts empty')
+  assert.deepEqual(await dmService.listThreadSummaries(), [], 'B thread summaries empty')
+  assert.deepEqual(await dmService.getMessages(C_ID), [], 'B no messages from A secret thread')
+  assert.equal(await dmService.getUnreadTotal(), 0, 'B unread 0')
+  const bListThreadsTool = JSON.parse((await registry.executeTool('dm_list_threads', {})).text)
+  assert.deepEqual(bListThreadsTool.items, [], 'B tool list_threads empty')
+  const bMessagesTool = JSON.parse((await registry.executeTool('dm_get_messages', { contactId: C_ID, limit: 10 })).text)
+  assert.deepEqual(bMessagesTool.items, [], 'B tool dm_get_messages empty')
+  assert.equal(JSON.stringify(bMessagesTool).includes('A secret to Carol'), false, 'no plaintext leak to B')
+  const bContactsTool = JSON.parse((await registry.executeTool('contacts_list', {})).text)
+  assert.equal(bContactsTool.items.some((c) => c.accountId === C_ID), false, 'contacts_list scoped to B')
+  const bStatusTool = await registry.executeTool('dm_get_status', { messageId: secretId })
+  assert.equal(bStatusTool.ok, false)
+  assert.equal(bStatusTool.error, 'NOT_FOUND')
+  const bStore = dmStore.useDmStore.getState()
+  assert.deepEqual(bStore.contacts, [], 'store contacts empty for B')
+  assert.deepEqual(bStore.threads, [], 'store threads empty for B')
+  assert.equal(Object.values(bStore.messages).flat().some((m) => m.text === 'A secret to Carol'), false, 'store messages no leak')
+  console.log('OK 13: P1-4 同一浏览器切换账号零泄漏 + 未解锁工具不返回正文')
+}
+
+// ---------------------------------------------------------------------------
 // 清理
 // ---------------------------------------------------------------------------
 globalThis.fetch = baseFetch
 dmService.stopDmService()
-console.log('PROBE PASS: dm service (contacts/QR/online/offline/retry/edit/delete/recall/tamper/miniapp/locked-inbox/tools/SSE/clamp/trade-sync)')
+console.log('PROBE PASS: dm service (contacts/QR/online/offline/retry/edit/delete/recall/tamper/miniapp/locked-inbox/tools/SSE/clamp/trade-sync/sending-reject/status-flush/owner-isolation)')

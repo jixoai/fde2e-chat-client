@@ -257,6 +257,18 @@ assert.ok(allDmUi.includes('openUnlock('), 'UI 应在未解锁/E2EE_LOCKED 时�
 // 运行小程序走 host.runMiniAppInSession
 assert.ok(allDmUi.includes('runMiniAppInSession'), '小程序消息运行应调用 runMiniAppInSession')
 assert.ok(allDmUi.includes('listMiniApps'), '小程序选择器应读取本地小程序列表')
+// P1-1：sending 态隐藏/禁用编辑/撤回/删除按钮
+const panelSrc = readDm('MessagesPanel.tsx')
+assert.ok(panelSrc.includes("message.state !== 'sending'"), 'P1-1 panel hides edit/recall/delete during sending')
+assert.ok(
+  !/message\.state !== 'failed' && message\.type === 'text'/.test(panelSrc) ||
+    panelSrc.includes("message.state !== 'failed' && message.state !== 'sending' && message.type === 'text'"),
+  'P1-1 edit button gated on not-sending'
+)
+// P1-4：locked 态不渲染消息正文与线程预览
+assert.ok(panelSrc.includes('dm-messages-locked'), 'P1-4 locked thread shows placeholder, not message list')
+assert.ok(panelSrc.includes('dmLockedPreview'), 'P1-4 locked thread list hides lastPreview')
+assert.ok(panelSrc.includes('{!unlocked ? ('), 'P1-4 message list gated on unlocked')
 
 console.log(`OK 1: static assertions pass (${requiredTestIds.length} testids, ${usedKeys.length + usedTranslateKeys.length} i18n refs)`)
 

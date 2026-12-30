@@ -10,10 +10,26 @@
  * 正文明文仅存本地 IndexedDB（E2EE 针对传输与对端；删除/撤回时清空正文）。
  */
 import { openDB, type IDBPDatabase } from 'idb'
+import { getHiveToken, useHiveSession } from '../hive.js'
 import type { DmContact, DmInboxItem, DmMessage, DmThread, StoredDmLog } from './types.js'
 
+/**
+ * P1-4：按登录账号分库 `fde2e-dm:<ownerAccountId>`，同一浏览器切换账号互不可见。
+ * 未登录时使用 `fde2e-dm:__anonymous__` 隔离库（服务层正常流程要求登录）。
+ */
 export const DM_DB_NAME = 'fde2e-dm'
 export const DM_DB_VERSION = 1
+
+/** 当前登录账号 id（owner 维度）；未登录返回 null */
+export const dmOwnerAccountId = (): string | null => {
+  if (!getHiveToken()) {
+    return null
+  }
+  const account = useHiveSession.getState().account
+  return account?.id ? String(account.id) : null
+}
+
+const ownerDbName = (): string => `${DM_DB_NAME}:${dmOwnerAccountId() ?? '__anonymous__'}`
 
 type UnTypedStore = { createIndex: (name: string, keyPath: string) => unknown }
 
@@ -25,20 +41,23 @@ type DmDB = {
   inbox: { key: string; value: DmInboxItem }
 }
 
-// 按 client 维度缓存连接：浏览器始终单 client；探针用 __IDB_CLIENT__ 模拟多账号隔离
+// 按 client + 登录账号维度缓存连接：
+// - 浏览器始终单 client，但账号切换时 DB 名随 owner 变化 → 天然隔离（同浏览器换账号零泄漏）；
+// - 探针用 __IDB_CLIENT__ 模拟独立浏览器 profile（同账号不同 client 也是不同库）。
 const dbCache = new Map<string, Promise<IDBPDatabase<DmDB>>>()
-const cacheKey = (): string => {
+const clientId = (): string => {
   const value = (globalThis as { __IDB_CLIENT__?: unknown }).__IDB_CLIENT__
   return typeof value === 'string' && value ? value : 'default'
 }
 
 export const getDmDB = (): Promise<IDBPDatabase<DmDB>> => {
-  const key = cacheKey()
+  const name = ownerDbName()
+  const key = `${clientId()}|${name}`
   const cached = dbCache.get(key)
   if (cached) {
     return cached
   }
-  const promise = openDB<DmDB>(DM_DB_NAME, DM_DB_VERSION, {
+  const promise = openDB<DmDB>(name, DM_DB_VERSION, {
     upgrade(db) {
       if (!db.objectStoreNames.contains('contacts')) {
         db.createObjectStore('contacts', { keyPath: 'accountId' })

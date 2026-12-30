@@ -325,6 +325,8 @@ export const en = {
   dmLoginAction: 'Continue to FDE2E sign-in',
   dmLockedNotice: 'Unlock your trade password to send messages',
   dmLockedInbox: '{count} encrypted messages waiting to be received after unlock',
+  dmLockedPreview: 'Unlock to view message preview',
+  dmLockedContentNotice: 'Content is locked; unlock your trade password to view messages',
   dmUnlockAction: 'Unlock',
   dmLoading: 'Loading messages...',
   dmLoadErrorTitle: 'Unable to load messages',

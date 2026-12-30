@@ -1067,6 +1067,10 @@ export type DmSendResult = {
   ok: boolean
   message: DmMessage
   reason?: string
+  /** 已投递但对端 ack 尚未回达（state=sending）；非错误，稍后自动变 sent/read 或 8s 后 failed NO_ACK */
+  pendingAck?: boolean
+  /** 已 sent/read 但仍有未送达的续写状态日志（retryMessage 补发未全部送达时） */
+  pendingDelivery?: boolean
 }
 
 const scheduleAckTimeout = (messageId: string): void => {
@@ -1125,7 +1129,7 @@ const relayAndFinalizeSend = async (params: {
     return {
       ok: acked,
       message,
-      ...(acked ? { reason: 'ACKED' } : { reason: 'WAITING_ACK' }),
+      ...(acked ? { reason: 'ACKED' } : { reason: 'WAITING_ACK', pendingAck: true }),
     }
   }
   const reason = relayed.reason ?? 'OFFLINE'
@@ -1356,6 +1360,11 @@ const requireOwnOutMessage = async (
   if (isClearedState(message.state)) {
     throw new DmError('E_STATE', '消息已删除或已撤回，状态不允许该操作')
   }
+  // P1-1：sending 态（锚点已投递但 sent ack 未回）不允许编辑/删除/撤回：
+  // 此时对端尚未签署 seq=1 sent 日志，本地追加 seq=1 的 edit/delete/recall 会造成日志链分叉。
+  if (message.state === 'sending') {
+    throw new DmError('E_STATE', '消息正在发送中，请等待送达后再操作')
+  }
   if (action !== 'delete' && action !== 'recall' && message.state === 'failed') {
     throw new DmError('E_STATE', '发送失败的消息不能编辑，请先重试或删除')
   }
@@ -1464,6 +1473,20 @@ export const markThreadRead = async (
       const relayed = await sendRelayFrame(contactId, frame)
       if (relayed.delivered) {
         await markLogDelivered(message.id, appended.record.seq, true)
+      }
+    }
+    // P1-2：已存在 read 日志但 delivered:false（当时对方离线）→ 补发
+    if (contact) {
+      for (const message of messages) {
+        const logsNow = await loadStoredLogs(message.id)
+        if (pendingContinuationLogs(logsNow, message.direction).length > 0) {
+          await flushMessageContinuationLogs({
+            message,
+            contactId,
+            ownAccountId,
+            logs: logsNow,
+          })
+        }
       }
     }
     await refreshThreadMessages(contactId)
@@ -1577,8 +1600,89 @@ export const recallMessage = (messageId: string): Promise<{ ok: boolean; message
   mutateMessageState(messageId, 'recall')
 
 /**
- * 重试 failed 的本人 out 消息：重发同一 messageId/anchor（以及所有未送达的后续日志）。
- * 对方在线 → 回到 sending（等待 ack；若 mock/对端即时回 ack 则变 sent）；仍离线 → 保持 failed。
+ * 未送达的续写日志（seq>0 且 delivered!==true）。
+ * - out 消息的 `sent` 来自对端 ack（本地无需重发），其余 read/edit/delete/recall 由本地签需补发；
+ * - in 消息的 `sent` 是本地接收方回执（ack 发送失败时需补发）。
+ */
+const pendingContinuationLogs = (logs: StoredDmLog[], direction: DmMessage['direction']): StoredDmLog[] =>
+  logs.filter(
+    (log) =>
+      log.seq > 0 &&
+      log.delivered !== true &&
+      !(direction === 'out' && log.type === 'sent')
+  )
+
+/**
+ * 重发一条消息的所有未送达续写日志（read/edit/delete/recall）。返回成功投递条数。
+ * 仅当对方在线（relay delivered）才标 delivered=true；否则保留 delivered:false，后续可再 flush。
+ */
+const flushMessageContinuationLogs = async (params: {
+  message: DmMessage
+  contactId: string
+  ownAccountId: string
+  logs?: StoredDmLog[]
+}): Promise<{ sent: number; pending: number }> => {
+  const { message, contactId, ownAccountId } = params
+  const logs = params.logs ?? (await loadStoredLogs(message.id))
+  const pending = pendingContinuationLogs(logs, message.direction)
+  let sent = 0
+  for (const log of pending) {
+    const frame = buildFrameFromLog(message, ownAccountId, contactId, stripStoredLog(log))
+    if (!frame) {
+      continue
+    }
+    const relayed = await sendRelayFrame(contactId, frame)
+    if (relayed.delivered) {
+      await markLogDelivered(message.id, log.seq, true)
+      sent += 1
+    }
+  }
+  return { sent, pending: pending.length - sent }
+}
+
+/**
+ * P1-2：对方上线后补发所有未送达的续写日志（out 消息的 read/edit/delete/recall；
+ * 以及 in 消息的 read 回执）。可由 SSE 重连、isContactOnline(true) 或 UI 重试触发。
+ * 返回 `{ attempted, delivered }`。
+ */
+export const flushPendingStatusLogs = (contactId?: string): Promise<{ attempted: number; delivered: number }> =>
+  runSerial(async () => {
+    const keys = getUnlockedE2eeKeys()
+    const ownAccountId = getDmOwnAccountId()
+    if (!keys || !ownAccountId || keys.accountId !== ownAccountId) {
+      return { attempted: 0, delivered: 0 }
+    }
+    const messages = (await dbGetAllMessages()).filter(
+      (message) => !contactId || message.threadId === contactId
+    )
+    let attempted = 0
+    let delivered = 0
+    for (const message of messages) {
+      const logs = await loadStoredLogs(message.id)
+      const pending = pendingContinuationLogs(logs, message.direction)
+      if (pending.length === 0) {
+        continue
+      }
+      attempted += pending.length
+      // read 是接收方（in 消息）签的；edit/delete/recall 是发送方（out 消息）签的
+      const result = await flushMessageContinuationLogs({
+        message,
+        contactId: message.threadId,
+        ownAccountId,
+        logs,
+      })
+      delivered += result.sent
+    }
+    if (attempted > 0) {
+      await refreshDmStore()
+    }
+    return { attempted, delivered }
+  })
+
+/**
+ * 重试本人 out 消息：state=failed 时重发锚点（以及所有未送达续写日志）；
+ * 对已 sent/read 但存在未送达续写日志（离线 edit/delete/recall）的消息同样可补发这些日志。
+ * 对方在线 → 回到 sending（等待 ack）或保持 sent/read；仍离线 → 保持原状。
  */
 export const retryMessage = async (messageId: string): Promise<DmSendResult> => {
   const { accountId: ownAccountId } = await requireUnlockedKeys()
@@ -1594,17 +1698,36 @@ export const retryMessage = async (messageId: string): Promise<DmSendResult> => 
     if (message.direction !== 'out') {
       throw new DmError('E_FORBIDDEN', '仅本人发出的消息可以重试')
     }
-    if (message.state !== 'failed') {
-      throw new DmError('E_STATE', '只有发送失败的消息可以重试')
-    }
-    if (isClearedState(message.state)) {
+    const logs = await loadStoredLogs(messageId)
+    const pendingLogs = pendingContinuationLogs(logs, message.direction)
+    // 已删除/撤回但 delete/recall 日志尚未送达（离线操作）→ 允许补发
+    if (isClearedState(message.state) && pendingLogs.length === 0) {
       throw new DmError('E_STATE', '消息已删除或已撤回，状态不允许该操作')
+    }
+    if (message.state !== 'failed' && pendingLogs.length === 0) {
+      throw new DmError('E_STATE', '只有发送失败或存在未送达状态日志的消息可以重试')
     }
     const contact = await dbGetContact(message.threadId)
     if (!contact || !validateKeyPair(contact.publicKeyEnc, contact.publicKeySign, contact.keyFingerprint)) {
       throw new DmError('CONTACT_NOT_FOUND', '联系人不存在或公钥无效')
     }
-    const logs = await loadStoredLogs(messageId)
+    // 非 failed（sent/read/deleted/recalled）：仅补发未送达续写日志（不重发锚点、不改状态）
+    if (message.state !== 'failed') {
+      const result = await flushMessageContinuationLogs({
+        message,
+        contactId: contact.accountId,
+        ownAccountId,
+        logs,
+      })
+      const current = (await dbGetMessage(messageId)) as DmMessage
+      await refreshThreadMessages(contact.accountId)
+      await refreshDmStore()
+      return {
+        ok: result.pending === 0,
+        message: current,
+        ...(result.pending > 0 ? { reason: 'WAITING_DELIVERY', pendingDelivery: true } : {}),
+      }
+    }
     const anchor = logs.find((log) => log.seq === 0 && log.type === 'anchor')
     if (!anchor) {
       throw new DmError('LOG_MISSING_ANCHOR', '消息缺少锚点日志，无法重试')
@@ -1784,11 +1907,16 @@ export const getUnreadTotal = async (): Promise<number> => {
   return threads.reduce((sum, thread) => sum + Math.max(0, thread.unread || 0), 0)
 }
 
-/** 查询联系人是否在线（GET /api/chat/dm/online）。 */
+/** 查询联系人是否在线（GET /api/chat/dm/online）；在线时自动补发该线程未送达的状态日志。 */
 export const isContactOnline = async (accountId: string): Promise<boolean> => {
   try {
     const res = await dmOnline(accountId)
-    return res.online === true
+    const online = res.online === true
+    if (online) {
+      // P1-2：对方上线 → 自动 flush 该线程 pending 的续写日志（read/edit/delete/recall）
+      void flushPendingStatusLogs(accountId).catch(() => {})
+    }
+    return online
   } catch {
     return false
   }

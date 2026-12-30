@@ -315,6 +315,8 @@ export const zh = {
   dmLoginAction: '前往 FDE2E 登录',
   dmLockedNotice: '发送消息需要先解锁交易密码',
   dmLockedInbox: '{count} 条加密消息等待解锁后接收',
+  dmLockedPreview: '解锁后显示消息预览',
+  dmLockedContentNotice: '内容已加密锁定，解锁交易密码后查看消息',
   dmUnlockAction: '解锁',
   dmLoading: '正在加载消息…',
   dmLoadErrorTitle: '消息加载失败',

@@ -382,7 +382,9 @@ const MessagesPanelBody = ({ mobile }: { mobile: boolean }) => {
                           </span>
                           <span className={styles.threadBottom}>
                             <span className={styles.threadPreview}>
-                              {thread?.lastPreview ?? contact?.username ?? ''}
+                              {unlocked
+                                ? (thread?.lastPreview ?? contact?.username ?? '')
+                                : contact?.username ?? t('dmLockedPreview')}
                             </span>
                             {unread > 0 ? (
                               <span className={styles.unreadBadge} data-testid="dm-thread-unread">
@@ -618,6 +620,10 @@ const ThreadView = ({
         {messages.length === 0 ? (
           <div className={styles.emptyThread} data-testid="dm-thread-empty">
             {t('dmThreadNoMessages')}
+          </div>
+        ) : !unlocked ? (
+          <div className={styles.emptyThread} data-testid="dm-messages-locked">
+            {t('dmLockedContentNotice')}
           </div>
         ) : (
           <div className={styles.messageColumn}>
@@ -875,7 +881,8 @@ const MessageBubble = ({
               </Button>
             </>
           ) : null}
-          {message.state !== 'failed' && message.type === 'text' ? (
+          {/* P1-1：sending 态禁止编辑/撤回/删除（等待 ack 后再操作，避免日志链分叉） */}
+          {message.state !== 'failed' && message.state !== 'sending' && message.type === 'text' ? (
             <IconButton
               icon={<IconEditOutline16 />}
               tooltip={t('dmMsgEdit')}
@@ -884,24 +891,28 @@ const MessageBubble = ({
               onClick={() => setEditingId(message.id)}
             />
           ) : null}
-          <IconButton
-            icon={<IconRecallOutline16 />}
-            tooltip={t('dmMsgRecall')}
-            tooltipPlacement="bottom"
-            data-testid="dm-message-recall"
-            onClick={() => {
-              void onRecall(message.id).catch((error) => onError(error))
-            }}
-          />
-          <IconButton
-            icon={<IconTrashOutline16 />}
-            tooltip={t('dmMsgDelete')}
-            tooltipPlacement="bottom"
-            data-testid="dm-message-delete"
-            onClick={() => {
-              void onDelete(message.id).catch((error) => onError(error))
-            }}
-          />
+          {message.state !== 'sending' ? (
+            <>
+              <IconButton
+                icon={<IconRecallOutline16 />}
+                tooltip={t('dmMsgRecall')}
+                tooltipPlacement="bottom"
+                data-testid="dm-message-recall"
+                onClick={() => {
+                  void onRecall(message.id).catch((error) => onError(error))
+                }}
+              />
+              <IconButton
+                icon={<IconTrashOutline16 />}
+                tooltip={t('dmMsgDelete')}
+                tooltipPlacement="bottom"
+                data-testid="dm-message-delete"
+                onClick={() => {
+                  void onDelete(message.id).catch((error) => onError(error))
+                }}
+              />
+            </>
+          ) : null}
         </div>
       ) : null}
     </div>

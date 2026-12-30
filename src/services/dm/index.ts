@@ -21,6 +21,7 @@ export {
   DM_ACK_TIMEOUT_MS,
   deleteMessage,
   editMessage,
+  flushPendingStatusLogs,
   getDmOwnAccountId,
   getMessageStatus,
   getMessages,
@@ -75,6 +76,7 @@ export {
 export {
   DM_DB_NAME,
   DM_DB_VERSION,
+  dmOwnerAccountId,
   getDmDB,
   resetDmDbConnection,
 } from './dmDb.js'

@@ -34,6 +34,8 @@ import {
 import { DmError } from './errors.js'
 import type { DmContact, DmMessage } from './types.js'
 import { MAX_HTML_APP_BYTES } from '../miniapp/runtime.js'
+import { getUnlockedE2eeKeys } from '../e2ee/keySession.js'
+import { getDmOwnAccountId } from './service.js'
 
 const json = (value: unknown): string => {
   try {
@@ -122,6 +124,21 @@ const contactFull = (contact: DmContact) => ({
   updatedAt: contact.updatedAt,
 })
 
+/** P1-4：未解锁时禁止通过工具读取明文正文（dm_get_messages/dm_get_status） */
+const requireUnlockedForRead = (): void => {
+  const ownAccountId = getDmOwnAccountId()
+  const keys = getUnlockedE2eeKeys()
+  if (!keys || !ownAccountId || keys.accountId !== ownAccountId) {
+    throw new WebMcpToolError('E2EE_LOCKED', '端到端加密未解锁，请先输入交易密码解锁后查看消息内容')
+  }
+}
+
+const isUnlockedForCurrentAccount = (): boolean => {
+  const ownAccountId = getDmOwnAccountId()
+  const keys = getUnlockedE2eeKeys()
+  return Boolean(keys && ownAccountId && keys.accountId === ownAccountId)
+}
+
 const messagePayload = (message: DmMessage) => ({
   id: message.id,
   direction: message.direction,
@@ -145,8 +162,11 @@ const messagePayload = (message: DmMessage) => ({
 const sendResultPayload = (result: DmSendResult) => {
   const reason = result.reason
   const failedReason = result.message.failedReason
-  const ok = result.ok === true
-  const failed = !ok && result.message.state === 'failed'
+  const failed = result.ok !== true && result.message.state === 'failed'
+  // P2-7：已投递但未收 ack（state=sending）时 ok:true + pendingAck:true（与工具描述一致），
+  // 不是失败，避免 AI 误判为失败去 retryMessage（会命中 E_STATE）。
+  const pendingAck = result.ok !== true && result.message.state === 'sending'
+  const ok = failed ? false : result.ok === true || pendingAck
   return {
     ok,
     message: {
@@ -155,6 +175,7 @@ const sendResultPayload = (result: DmSendResult) => {
       ...(failedReason ? { failedReason } : {}),
     },
     ...(reason ? { reason } : {}),
+    ...(pendingAck ? { pendingAck: true } : {}),
     // 仅真正 failed 时给出错误码；在线已投递但尚未收到 ack（state=sending, reason=WAITING_ACK）
     // 不是错误（对端在线，回执可稍后到达或 8s 后转 failed/NO_ACK）。
     ...(failed
@@ -309,13 +330,21 @@ export const createDmTools = (): WebMcpTool[] => {
       name: 'dm_list_threads',
       source: 'dm',
       description:
-        '列出消息线程（最近消息时间倒序）。返回 {items:[{accountId,username,displayName,lastMessageAt,lastPreview?,unread}],total,unreadTotal}。',
+        '列出消息线程（最近消息时间倒序）。返回 {items:[{accountId,username,displayName,lastMessageAt,lastPreview?,unread}],total,unreadTotal}。未解锁时 lastPreview 省略（不返回明文预览）。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true },
       execute: async () => {
         try {
           await initDmService()
-          const items = await listThreadSummaries()
+          const unlocked = isUnlockedForCurrentAccount()
+          const items = (await listThreadSummaries()).map((item) => {
+            if (unlocked || item.lastPreview === undefined) {
+              return item
+            }
+            const { lastPreview: _preview, ...rest } = item
+            void _preview
+            return rest
+          })
           const unreadTotal = await getUnreadTotal()
           return { items, total: items.length, unreadTotal }
         } catch (error) {
@@ -327,7 +356,7 @@ export const createDmTools = (): WebMcpTool[] => {
       name: 'dm_get_messages',
       source: 'dm',
       description:
-        '读取某个联系人的最近消息（createdAt 升序最后 N 条；limit 1..50 默认 20）。返回 {items:[{id,direction,state,type,text?,miniapp?:{name,description?,appId?},createdAt,updatedAt,failedReason?}],total,contactId}。文本过长由注册表截断到 8KB。',
+        '读取某个联系人的最近消息（createdAt 升序最后 N 条；limit 1..50 默认 20）。需先解锁交易密码（未解锁返回 E2EE_LOCKED，不返回明文）。返回 {items:[{id,direction,state,type,text?,miniapp?:{name,description?,appId?},createdAt,updatedAt,failedReason?}],total,contactId}。文本过长由注册表截断到 8KB。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -341,6 +370,7 @@ export const createDmTools = (): WebMcpTool[] => {
       execute: async (args) => {
         try {
           await initDmService()
+          requireUnlockedForRead()
           const contactId = requireString(args, 'contactId', 128)
           const limit = clampLimit(args, 20)
           const all = await getMessages(contactId)
@@ -355,7 +385,7 @@ export const createDmTools = (): WebMcpTool[] => {
       name: 'dm_send_message',
       source: 'dm',
       description:
-        '向已添加的联系人发送端到端加密文本消息（DM 信封 fde2e-dm-v1 + 日志锚点 + 临时中继）。参数 contactId、text（1..4096 字符）。需先解锁交易密码（未解锁返回 E2EE_LOCKED，并打开解锁对话框）；未加好友返回 CONTACT_NOT_FOUND。对方在线返回 {ok:true,message:{id,state}}；离线/丢弃返回 {ok:false,error:"DM_OFFLINE"|"DM_DROPPED",message:{id,state:"failed",failedReason}}（本地保留，可 dm_retry_message 重试；若对方在线但 8 秒内未回 ack 则 state=failed failedReason="NO_ACK"）。',
+        '向已添加的联系人发送端到端加密文本消息（DM 信封 fde2e-dm-v1 + 日志锚点 + 临时中继）。参数 contactId、text（1..4096 字符）。需先解锁交易密码（未解锁返回 E2EE_LOCKED，并打开解锁对话框）；未加好友返回 CONTACT_NOT_FOUND。对方在线返回 {ok:true,message:{id,state},pendingAck?}（已投递但 8 秒内未回 ack 时 state=sending + pendingAck:true，稍后自动变 sent/read 或 failed NO_ACK）；离线/丢弃返回 {ok:false,error:"DM_OFFLINE"|"DM_DROPPED",message:{id,state:"failed",failedReason}}（本地保留，可 dm_retry_message 重试）。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -510,7 +540,7 @@ export const createDmTools = (): WebMcpTool[] => {
       name: 'dm_retry_message',
       source: 'dm',
       description:
-        '重试发送失败的本人消息（同一 messageId/锚点 + 所有未送达的后续日志经临时中继重发）。参数 messageId。仅 state=failed 的 out 消息可重试（否则 E_STATE/E_FORBIDDEN）。返回同 dm_send_message（{ok,message:{id,state,failedReason?},reason?}）。',
+        '重试发送失败的本人消息（同一 messageId/锚点 + 所有未送达的后续日志经临时中继重发）；也用于已 sent/read 但存在未送达状态日志（离线时编辑/删除/撤回/已读回执）的消息补发。参数 messageId。仅 out 消息可重试（否则 E_FORBIDDEN）；无失败且无未送达日志时 E_STATE。返回同 dm_send_message（{ok,message:{id,state,failedReason?},reason?}）。',
       inputSchema: {
         type: 'object',
         properties: { messageId: { type: 'string', minLength: 1, maxLength: 200 } },
@@ -542,6 +572,7 @@ export const createDmTools = (): WebMcpTool[] => {
       execute: async (args) => {
         try {
           await initDmService()
+          requireUnlockedForRead()
           const messageId = requireString(args, 'messageId', 200)
           const status = await getMessageStatus(messageId)
           return {

@@ -582,6 +582,10 @@ const connectEventsStream = async (): Promise<void> => {
       .catch(() => {})
       .finally(() => {
         void ensureSessionInboxSubscription()
+        // P1-2：SSE（重）连接成功 → 对方可能已上线，补发未送达的 DM 续写日志
+        void import('../dm/service.js')
+          .then((dm) => dm.flushPendingStatusLogs())
+          .catch(() => {})
       })
     if (!response.body) {
       throw new Error('事件流响应缺少 body')
