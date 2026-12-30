@@ -27,12 +27,19 @@ export const isHtmlToolName = (name: unknown): name is HtmlToolName =>
 
 export type ToolDefinition = ClientToolDef
 
+/** 运行实例 UUID 参数（app_* / html_* 多实例并发时精确路由；页面 apply 不接收该字段） */
+export const INSTANCE_ID_PROPERTY = {
+  type: 'string',
+  maxLength: 64,
+  description: '目标运行实例 UUID（多实例并发时精确路由；缺省按会话/聚焦解析）',
+} as const
+
 export const HTML_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   {
     name: 'html_snapshot',
     description:
       `读取 HTML 页面快照：标题、可见文本、可交互元素（角色/标签/坐标/禁用态/选择器）、滚动位置与焦点；页面提供语义动作时附带 FDE2E_APP 的 actions 与 state。${UNTRUSTED_NOTE}`,
-    input_schema: { type: 'object', properties: {}, additionalProperties: false },
+    input_schema: { type: 'object', properties: { instanceId: INSTANCE_ID_PROPERTY }, additionalProperties: false },
   },
   {
     name: 'html_click',
@@ -45,6 +52,7 @@ export const HTML_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         text: { type: 'string', maxLength: 120 },
         x: { type: 'number' },
         y: { type: 'number' },
+        instanceId: INSTANCE_ID_PROPERTY,
       },
       additionalProperties: false,
     },
@@ -61,6 +69,7 @@ export const HTML_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         value: { type: 'string', maxLength: 2000 },
         clear: { type: 'boolean' },
         submit: { type: 'boolean' },
+        instanceId: INSTANCE_ID_PROPERTY,
       },
       required: ['value'],
       additionalProperties: false,
@@ -76,6 +85,7 @@ export const HTML_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         key: { type: 'string', minLength: 1, maxLength: 24 },
         code: { type: 'string', maxLength: 24 },
         selector: { type: 'string', maxLength: 200 },
+        instanceId: INSTANCE_ID_PROPERTY,
       },
       required: ['key'],
       additionalProperties: false,
@@ -92,6 +102,7 @@ export const HTML_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         x: { type: 'number' },
         y: { type: 'number' },
         to: { type: 'string', enum: ['top', 'bottom'] },
+        instanceId: INSTANCE_ID_PROPERTY,
       },
       additionalProperties: false,
     },
@@ -107,6 +118,7 @@ export const HTML_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         text: { type: 'string', maxLength: 120 },
         ms: { type: 'number' },
         timeout: { type: 'number' },
+        instanceId: INSTANCE_ID_PROPERTY,
       },
       additionalProperties: false,
     },
@@ -119,6 +131,7 @@ export const HTML_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
       properties: {
         selector: { type: 'string', maxLength: 200 },
         text: { type: 'string', maxLength: 120 },
+        instanceId: INSTANCE_ID_PROPERTY,
       },
       additionalProperties: false,
     },
@@ -151,12 +164,19 @@ export const createSemanticToolDefinitions = (
     const name = htmlActionToolName(appId, action.name)
     if (name === null || seen.has(name)) {continue}
     seen.add(name)
+    // 工具显示名（title，如「落子」「走棋」「演算」）+ 短描述（shortDescription，用于卡片/工具说明）
+    const label = action.title ? `${action.title}：` : ''
+    const shortNote = action.shortDescription ? `（${action.shortDescription}）` : ''
     out.push({
       name,
       description:
-        (action.description || `在小程序里执行 ${action.name}`) +
-        `。参数由小程序定义（FDE2E_APP.apply）；${UNTRUSTED_NOTE}`,
-      input_schema: { type: 'object', properties: {}, additionalProperties: true },
+        `${label}${action.description || `在小程序里执行 ${action.name}`}${shortNote}。` +
+        `参数由小程序定义（FDE2E_APP.apply）；可选 instanceId（运行实例 UUID，多实例并发时精确路由）；${UNTRUSTED_NOTE}`,
+      input_schema: {
+        type: 'object',
+        properties: { instanceId: INSTANCE_ID_PROPERTY },
+        additionalProperties: true,
+      },
     })
   }
   return out
@@ -184,11 +204,14 @@ export const displayToolName = (name: string): string => {
 }
 
 const runtimeArgsFor = (name: string, args: Record<string, unknown>): Record<string, unknown> => {
+  // instanceId 只用于宿主路由，绝不透传给页面 apply（保留旧页面参数形状）
+  const { instanceId: _instanceId, ...rest } = args
+  void _instanceId
   if (name === 'html_type') {
-    const { value, ...rest } = args
-    return { ...rest, text: value }
+    const { value, ...others } = rest
+    return { ...others, text: value }
   }
-  return args
+  return rest
 }
 
 export const toolRuntimeArgs = runtimeArgsFor
@@ -205,7 +228,7 @@ export const bridgeMessage = (code: string): string => {
     case 'HTML_APP_TOO_LARGE':
       return '参数或结果超过上限，已拒绝'
     case 'TARGET_NOT_FOUND':
-      return '没有找到目标元素，请先读取快照'
+      return '没有找到目标（运行实例或元素），请检查 instanceId 或先读取快照'
     case 'TARGET_REQUIRED':
       return '需要 selector、text 或坐标中的至少一个'
     case 'TARGET_DISABLED':

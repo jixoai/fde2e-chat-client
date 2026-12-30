@@ -9,8 +9,9 @@
  *   out { type: "fde2e:miniapp:host-call", requestId, name, args }         页面 → 宿主（能力白名单 chat）
  *   in  { type: "fde2e:miniapp:host-result", requestId, ok, result | error }宿主 → 页面
  *   out { type: "fde2e:miniapp:push-chat", requestId, text }               页面 → 宿主（主动触发 AI 对话）
- *   out { type: "fde2e:miniapp:notice", requestId, notice, options? }       页面 → 宿主（结构化通知卡片；options.run=false 仅写卡片）
+ *   out { type: "fde2e:miniapp:notice", requestId, notice, options? }       页面 → 宿主（结构化通知卡片 v2；options.run=false 仅写卡片）
  *   in  { type: "fde2e:miniapp:notice-result", requestId, ok, result?, error? } 宿主 → 页面
+ *   in  { type: "fde2e:miniapp:identity", instanceId }                     宿主 → 页面（运行实例 UUID；FDE2E_HOST.instanceId 可读）
  *   out { type: "fde2e:miniapp:webmcp", requestId, op, name?, args? }      页面 → 宿主（调用统一 WebMCP 注册表）
  *   in  { type: "fde2e:miniapp:webmcp-result", requestId, ok, result|error } 宿主 → 页面
  *   in  { type: "fde2e:miniapp:event", topic, data, seq, from? }           宿主 → 页面（someevents 事件投递）
@@ -25,9 +26,12 @@
  *        宿主把 prompt 作为一条用户消息追加到当前活跃会话（没有活跃会话时新建），走正常流式回复，
  *        等回复完成返回 assistant 文本（会话/消息只保存在客户端本地 IndexedDB，服务端不存储）。
  *   window.FDE2E_HOST.pushChat(text)                                → 向当前会话推送一条用户消息并触发 AI 回复
+ *   window.FDE2E_HOST.instanceId                                    → 当前运行实例 UUID（宿主经 fde2e:miniapp:identity 下发）
  *   window.FDE2E_HOST.notify(notice, options?)                      → Promise<{ok, sessionId, toolsCalled}>
- *       发送结构化通知卡片 {title, text, command?, kind?, app?}：text 给用户看，command 给模型看且不渲染；
- *       默认触发模型回合（options.run=false 仅写卡片）；result: {ok, sessionId, toolsCalled}；失败 reject 稳定错误码。
+ *       发送结构化通知卡片 v2 {name, description, shortDescription?, text?, command?, kind?, app?, instanceId?}：
+ *       name 是事件/工具名称（如「黑方落子」），description 完整描述（展开/给模型），shortDescription 可选短文案（卡片主文案优先），
+ *       text 可选兜底短文案，command 给模型看且不渲染；默认触发模型回合（options.run=false 仅写卡片）；
+ *       result: {ok, sessionId, toolsCalled}；失败 reject 稳定错误码。
  *   window.FDE2E_WEBMCP.listTools()                                 → Promise<工具摘要列表>
  *   window.FDE2E_WEBMCP.call(name, args)                            → Promise<工具结果（JSON）>
  *   window.addEventListener("fde2e:miniapp:event", e => e.detail)   → 订阅事件（{topic, data, seq, from}）
@@ -39,7 +43,7 @@
  */
 
 /** 注入的 runtime 版本；改协议时递增（inject 用它做幂等替换）。 */
-export const MINIAPP_RUNTIME_VERSION = 5
+export const MINIAPP_RUNTIME_VERSION = 6
 
 export const MINIAPP_RUNTIME_SCRIPT_ID = 'fde2e-miniapp-bridge'
 export const MINIAPP_RUNTIME_MARKER_BEGIN = 'fde2e-miniapp-bridge begin'
@@ -54,6 +58,7 @@ export const MINIAPP_HOST_RESULT_MESSAGE = 'fde2e:miniapp:host-result'
 export const MINIAPP_PUSH_CHAT_MESSAGE = 'fde2e:miniapp:push-chat'
 export const MINIAPP_NOTICE_MESSAGE = 'fde2e:miniapp:notice'
 export const MINIAPP_NOTICE_RESULT_MESSAGE = 'fde2e:miniapp:notice-result'
+export const MINIAPP_IDENTITY_MESSAGE = 'fde2e:miniapp:identity'
 export const MINIAPP_WEBMCP_MESSAGE = 'fde2e:miniapp:webmcp'
 export const MINIAPP_WEBMCP_RESULT_MESSAGE = 'fde2e:miniapp:webmcp-result'
 export const MINIAPP_EVENT_MESSAGE = 'fde2e:miniapp:event'
@@ -98,11 +103,14 @@ export const HOST_CHAT_TIMEOUT_MS = 60_000
 export const HOST_CHAT_MAX_CONCURRENCY = 2
 /** push-chat 文本上限 */
 export const PUSH_CHAT_MAX_BYTES = 4 * 1024
-/** notice 协议上限：text/command ≤ 2048 字节、title ≤ 120 字节、app ≤ 64 字节、kind 枚举 */
+/** notice 协议 v2 上限：name ≤ 120 字节（必填）、description/text/command ≤ 2048 字节、shortDescription ≤ 240 字节、app/instanceId ≤ 64 字节 */
+export const MINIAPP_NOTICE_NAME_MAX_BYTES = 120
+export const MINIAPP_NOTICE_DESCRIPTION_MAX_BYTES = 2048
+export const MINIAPP_NOTICE_SHORT_DESCRIPTION_MAX_BYTES = 240
 export const MINIAPP_NOTICE_TEXT_MAX_BYTES = 2048
 export const MINIAPP_NOTICE_COMMAND_MAX_BYTES = 2048
-export const MINIAPP_NOTICE_TITLE_MAX_BYTES = 120
 export const MINIAPP_NOTICE_APP_MAX_BYTES = 64
+export const MINIAPP_NOTICE_INSTANCE_ID_MAX_BYTES = 64
 export const MINIAPP_NOTICE_KINDS = ['info', 'move', 'result', 'hint', 'error'] as const
 export type MiniAppNoticeKind = (typeof MINIAPP_NOTICE_KINDS)[number]
 /** notice-result 超时（复用 host-call 60s） */
@@ -128,6 +136,7 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
   var PUSH_CHAT_MESSAGE = "fde2e:miniapp:push-chat";
   var NOTICE_MESSAGE = "fde2e:miniapp:notice";
   var NOTICE_RESULT_MESSAGE = "fde2e:miniapp:notice-result";
+  var IDENTITY_MESSAGE = "fde2e:miniapp:identity";
   var WEBMCP_MESSAGE = "fde2e:miniapp:webmcp";
   var WEBMCP_RESULT_MESSAGE = "fde2e:miniapp:webmcp-result";
   var EVENT_MESSAGE = "fde2e:miniapp:event";
@@ -142,10 +151,13 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
   var HOST_MAX_CONCURRENCY = 2;
   var HOST_MAX_ARGS_BYTES = 32768;
   var NOTICE_TIMEOUT_MS = 60000;
+  var NOTICE_NAME_MAX_BYTES = 120;
+  var NOTICE_DESCRIPTION_MAX_BYTES = 2048;
+  var NOTICE_SHORT_DESCRIPTION_MAX_BYTES = 240;
   var NOTICE_TEXT_MAX_BYTES = 2048;
   var NOTICE_COMMAND_MAX_BYTES = 2048;
-  var NOTICE_TITLE_MAX_BYTES = 120;
   var NOTICE_APP_MAX_BYTES = 64;
+  var NOTICE_INSTANCE_ID_MAX_BYTES = 64;
   var NOTICE_KINDS = ["info", "move", "result", "hint", "error"];
   var NOTICE_MAX_CONCURRENCY = 4;
   var MAX_ARGS_CHARS = 32768;
@@ -357,19 +369,43 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
     }
     return window.__FDE2E_MINIAPP_NOTICE_PENDING__;
   }
+  var instanceIdState = { value: "" };
+  function handleIdentity(data) {
+    var id = typeof data.instanceId === "string" ? data.instanceId : "";
+    if (id.length < 1 || id.length > 64) return;
+    instanceIdState.value = id;
+    try { window.__FDE2E_INSTANCE_ID__ = id; } catch (error) { /* no-op */ }
+    try {
+      window.dispatchEvent(new CustomEvent("fde2e:miniapp:identity", { detail: { instanceId: id } }));
+    } catch (error) { /* no-op */ }
+  }
   function validateNotice(notice, options) {
     if (notice === null || typeof notice !== "object" || Array.isArray(notice)) {
       return { problem: "notice 必须是对象" };
     }
-    if (typeof notice.text !== "string" || notice.text.replace(/\s+/g, "") === "") {
-      return { problem: "缺少 text" };
+    var name = notice.name;
+    if (typeof name !== "string" || name.replace(/\s+/g, "") === "") {
+      return { problem: "缺少 name" };
     }
-    if (byteLength(notice.text) > NOTICE_TEXT_MAX_BYTES) {
-      return { problem: "text 超过 2KB" };
+    if (byteLength(name) > NOTICE_NAME_MAX_BYTES) {
+      return { problem: "name 超过 120 字节" };
     }
-    if (notice.title !== undefined && notice.title !== null) {
-      if (typeof notice.title !== "string") return { problem: "title 必须是字符串" };
-      if (byteLength(notice.title) > NOTICE_TITLE_MAX_BYTES) return { problem: "title 超过 120 字节" };
+    var description = notice.description;
+    if (typeof description !== "string" || description.replace(/\s+/g, "") === "") {
+      return { problem: "缺少 description" };
+    }
+    if (byteLength(description) > NOTICE_DESCRIPTION_MAX_BYTES) {
+      return { problem: "description 超过 2KB" };
+    }
+    if (notice.shortDescription !== undefined && notice.shortDescription !== null) {
+      if (typeof notice.shortDescription !== "string") return { problem: "shortDescription 必须是字符串" };
+      if (byteLength(notice.shortDescription) > NOTICE_SHORT_DESCRIPTION_MAX_BYTES) {
+        return { problem: "shortDescription 超过 240 字节" };
+      }
+    }
+    if (notice.text !== undefined && notice.text !== null) {
+      if (typeof notice.text !== "string") return { problem: "text 必须是字符串" };
+      if (byteLength(notice.text) > NOTICE_TEXT_MAX_BYTES) return { problem: "text 超过 2KB" };
     }
     if (notice.command !== undefined && notice.command !== null) {
       if (typeof notice.command !== "string") return { problem: "command 必须是字符串" };
@@ -382,6 +418,10 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
       if (typeof notice.app !== "string") return { problem: "app 必须是字符串" };
       if (byteLength(notice.app) > NOTICE_APP_MAX_BYTES) return { problem: "app 超过 64 字节" };
     }
+    if (notice.instanceId !== undefined && notice.instanceId !== null) {
+      if (typeof notice.instanceId !== "string") return { problem: "instanceId 必须是字符串" };
+      if (byteLength(notice.instanceId) > NOTICE_INSTANCE_ID_MAX_BYTES) return { problem: "instanceId 超过 64 字节" };
+    }
     var run = true;
     if (options !== undefined && options !== null) {
       if (typeof options !== "object" || Array.isArray(options)) {
@@ -392,13 +432,22 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
       }
       if (options.run === false) run = false;
     }
+    var shortDescription = typeof notice.shortDescription === "string" && notice.shortDescription !== ""
+      ? notice.shortDescription
+      : "";
+    var text = shortDescription !== ""
+      ? shortDescription
+      : (typeof notice.text === "string" && notice.text !== "" ? notice.text : description);
     var value = {
-      title: typeof notice.title === "string" ? notice.title : "",
-      text: notice.text,
+      name: name,
+      description: description,
+      text: text,
       kind: typeof notice.kind === "string" ? notice.kind : "info"
     };
+    if (shortDescription !== "") value.shortDescription = shortDescription;
     if (typeof notice.command === "string" && notice.command !== "") value.command = notice.command;
     if (typeof notice.app === "string" && notice.app !== "") value.app = notice.app;
+    if (typeof notice.instanceId === "string" && notice.instanceId !== "") value.instanceId = notice.instanceId;
     return { value: value, run: run };
   }
   function notify(notice, options) {
@@ -677,6 +726,9 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
     call: hostCall,
     pushChat: pushChat,
     notify: notify,
+    get instanceId() {
+      return instanceIdState.value || (typeof window.__FDE2E_INSTANCE_ID__ === "string" ? window.__FDE2E_INSTANCE_ID__ : "");
+    },
     get env() {
       var current = computeEnv();
       envState.env = current;
@@ -868,7 +920,12 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
       var name = typeof entry === "string" ? entry : entry && typeof entry.name === "string" ? entry.name : "";
       if (!ACTION_PATTERN.test(name)) continue;
       var description = entry && typeof entry.description === "string" ? clean(entry.description, 160) : "";
-      out.push({ name: name, description: description });
+      var title = entry && typeof entry.title === "string" ? clean(entry.title, 40) : "";
+      var shortDescription = entry && typeof entry.shortDescription === "string" ? clean(entry.shortDescription, 120) : "";
+      var item = { name: name, description: description };
+      if (title !== "") item.title = title;
+      if (shortDescription !== "") item.shortDescription = shortDescription;
+      out.push(item);
     }
     return out;
   }
@@ -1285,6 +1342,7 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
     if (data.type === WEBMCP_RESULT_MESSAGE) { handleWebMcpResult(data); return; }
     if (data.type === EVENT_MESSAGE) { handleEvent(data); return; }
     if (data.type === ENV_MESSAGE) { handleHostEnvHint(data); return; }
+    if (data.type === IDENTITY_MESSAGE) { handleIdentity(data); return; }
     if (data.type === SCREENSHOT_MESSAGE) { handleScreenshot(data); }
   });
 

@@ -37,6 +37,7 @@ import {
   HOST_CHAT_MAX_CONCURRENCY,
   MINIAPP_HOST_CALL_MESSAGE,
   MINIAPP_HOST_RESULT_MESSAGE,
+  MINIAPP_IDENTITY_MESSAGE,
   MINIAPP_NOTICE_MESSAGE,
   MINIAPP_NOTICE_RESULT_MESSAGE,
   MINIAPP_NOTICE_TIMEOUT_MS,
@@ -220,9 +221,41 @@ let activeSessionId: string | null = null
 /** 最近操作 / 最近 ready 的实例 id（默认目标解析与旧 UI 镜像） */
 let lastFocusedInstanceId: string | null = null
 
-/** 同一 sessionId + appId 得到稳定 instanceId（幂等） */
-export const instanceIdFor = (sessionId: string, appId: string): string =>
-  `${sessionId}::${appId}`
+/** 同一 sessionId + appId → 内部幂等键（仅用于查找已有实例，不再作为对外 UUID） */
+const instanceKey = (sessionId: string, appId: string): string => `${sessionId}::${appId}`
+const instanceIdByKey = new Map<string, string>()
+
+/** 生成运行实例 UUID（crypto.randomUUID；Node/无 crypto 环境回退 RFC4122 v4 随机十六进制） */
+export const generateInstanceId = (): string => {
+  try {
+    const c = globalThis.crypto
+    if (c && typeof c.randomUUID === 'function') {
+      return c.randomUUID()
+    }
+  } catch {
+    // fall through
+  }
+  const bytes = new Uint8Array(16)
+  for (let i = 0; i < 16; i += 1) {
+    bytes[i] = Math.floor(Math.random() * 256)
+  }
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+/** 同一 sessionId + appId 得到稳定实例 UUID（幂等）；对外 instanceId 一律是 UUID */
+export const instanceIdFor = (sessionId: string, appId: string): string => {
+  const key = instanceKey(sessionId, appId)
+  const existing = instanceIdByKey.get(key)
+  if (existing) {
+    return existing
+  }
+  const id = generateInstanceId()
+  instanceIdByKey.set(key, id)
+  return id
+}
 
 export const getSessionInstances = (sessionId: string): MiniAppInstance[] => {
   const map = useMiniApp.getState().instances
@@ -441,7 +474,7 @@ const pickFallbackFocused = (): string | null => {
 }
 
 export type RunMiniAppResult =
-  | { ok: true; instanceId: string; sessionId: string }
+  | { ok: true; instanceId: string; sessionId: string; appId: string; name: string }
   | { ok: false; code: string; message: string }
 
 type ResolveSessionResult =
@@ -546,7 +579,7 @@ export const runMiniAppInSession = async (
       lastFocusedInstanceId = existing.instanceId
       syncLegacyFromInstance(existing)
     }
-    return { ok: true, instanceId: existing.instanceId, sessionId: targetSessionId }
+    return { ok: true, instanceId: existing.instanceId, sessionId: targetSessionId, appId: existing.appId, name: record.name }
   }
   if (list.length >= MAX_MINIAPP_PER_SESSION) {
     // P2-1：上限拒绝不应把会话加入后台运行（noteSessionMiniApp 仅在真正运行/已有实例时触发）
@@ -585,7 +618,7 @@ export const runMiniAppInSession = async (
     summary: `运行小程序「${record.name}」(${record.id}) in session ${targetSessionId}`,
     payload: { id: record.id, name: record.name, sessionId: targetSessionId, instanceId },
   })
-  return { ok: true, instanceId, sessionId: targetSessionId }
+  return { ok: true, instanceId, sessionId: targetSessionId, appId, name: record.name }
 }
 
 /**
@@ -603,6 +636,7 @@ export const stopMiniAppInstance = (instanceId: string): boolean => {
     staleFrames.set(internal.frame, instanceId)
   }
   instanceInternals.delete(instanceId)
+  instanceIdByKey.delete(instanceKey(instance.sessionId, instance.appId))
   removeInstanceFrame(instanceId)
   const controllers = hostChatControllers.get(instanceId)
   if (controllers) {
@@ -651,12 +685,13 @@ export const stopMiniAppInstance = (instanceId: string): boolean => {
   return true
 }
 
-/** 停止指定会话中的某个 app 实例（幂等） */
+/** 停止指定会话中的某个 app 实例（幂等；只按现有实例停止，不新建 UUID） */
 export const stopMiniAppInSession = (appId: string, sessionId: string): boolean => {
   if (!sessionId || !appId) {
     return false
   }
-  return stopMiniAppInstance(instanceIdFor(sessionId, appId))
+  const existing = getSessionInstances(sessionId).find((item) => item.appId === appId)
+  return existing ? stopMiniAppInstance(existing.instanceId) : false
 }
 
 /** 停止指定会话中的全部实例，返回停止数量 */
@@ -877,7 +912,7 @@ const debugLog = (
 }
 
 export type RequestMiniAppToolOptions = {
-  /** 目标实例 id（最高优先级） */
+  /** 目标实例 UUID（最高优先级；给出时严格路由，未知 UUID → TARGET_NOT_FOUND） */
   instanceId?: string
   /** 按 appId 解析目标（优先 opts.sessionId / 活跃会话；否则任一运行该 appId 的实例） */
   appId?: string
@@ -966,6 +1001,11 @@ export const requestMiniAppTool = (
     })
   }
   const instanceId = resolveTargetInstanceId(opts)
+  if (opts.instanceId && !instanceInternals.has(opts.instanceId)) {
+    const error = new BridgeError('TARGET_NOT_FOUND', '没有找到该运行实例（instanceId 不存在）')
+    logFailure(error, 0)
+    return Promise.reject(error)
+  }
   const frame = instanceId ? instanceInternals.get(instanceId)?.frame : null
   if (!instanceId || !frame) {
     const error = new BridgeError('HTML_APP_UNAVAILABLE', '小程序未打开')
@@ -1060,6 +1100,8 @@ export function attachMiniAppFrame(
   if (internal.frame) {
     frameOwners.set(internal.frame, instanceId)
     staleFrames.delete(internal.frame)
+    // 身份消息：运行实例 UUID（页面 FDE2E_HOST.instanceId 可读，用于 command 拼接 instanceId）
+    postIdentityToInstance(instanceId, internal.frame)
   }
 }
 
@@ -1175,6 +1217,9 @@ export const requestMiniAppScreenshot = (
   opts: MiniAppScreenshotRequestOptions = {}
 ): Promise<MiniAppScreenshotResult> => {
   const instanceId = resolveTargetInstanceId(opts)
+  if (opts.instanceId && !instanceInternals.has(opts.instanceId)) {
+    return Promise.reject(new BridgeError('TARGET_NOT_FOUND', '没有找到该运行实例（instanceId 不存在）'))
+  }
   const internal = instanceId ? instanceInternals.get(instanceId) : null
   if (!instanceId || !internal || !internal.frame) {
     return Promise.reject(new BridgeError('HTML_APP_UNAVAILABLE', '小程序未打开'))
@@ -1530,12 +1575,24 @@ const runNoticeTurn = async (
   const internal = instanceInternals.get(instanceId)
   const appName = internal?.record.name ?? instance.appId
   const startedAt = Date.now()
+  // 实例绑定：notice 的 instanceId 一律以调用方 iframe 实例为准（不信任页面传的其它实例 UUID）；
+  // 外部 AI/工具通知（如 runMiniAppNotice 直接调用）可显式传 instanceId。
+  const boundInstanceId = instance.instanceId
+  if (message.notice.instanceId && message.notice.instanceId !== boundInstanceId) {
+    debugLog({
+      category: 'error',
+      direction: 'in',
+      name: 'notice',
+      ok: false,
+      summary: `notice.instanceId(${message.notice.instanceId}) 与调用实例(${boundInstanceId}) 不符，已忽略页面值`,
+    })
+  }
   if (debugEnabled()) {
     pushMiniAppDebugLog({
       category: 'notice',
       direction: 'in',
       name: 'notice',
-      summary: `${message.notice.kind}${message.notice.title ? ` · ${message.notice.title}` : ''} · ${summarizeValue(message.notice.text, 80)}${message.notice.command ? ' · command' : ''}`,
+      summary: `${message.notice.kind}${message.notice.name ? ` · ${message.notice.name}` : ''} · ${summarizeValue(message.notice.text, 80)}${message.notice.command ? ' · command' : ''}`,
       payload: { requestId: message.requestId, notice: message.notice, run: message.run },
     })
   }
@@ -1562,7 +1619,10 @@ const runNoticeTurn = async (
   const notice = {
     app: instance.appId,
     appName,
-    ...(message.notice.title ? { title: message.notice.title } : {}),
+    instanceId: boundInstanceId,
+    name: message.notice.name,
+    description: message.notice.description,
+    ...(message.notice.shortDescription ? { shortDescription: message.notice.shortDescription } : {}),
     text: message.notice.text,
     ...(message.notice.command ? { command: message.notice.command } : {}),
     kind: message.notice.kind,
@@ -1940,6 +2000,26 @@ const handlePushChat = async (instanceId: string, value: unknown) => {
   }
 }
 
+/** 向实例 postMessage 身份消息（运行实例 UUID；多实例并发时页面可用作 instanceId 参数） */
+const postIdentityToInstance = (instanceId: string, frame: Window | null) => {
+  if (!frame) {
+    return
+  }
+  try {
+    frame.postMessage({ type: MINIAPP_IDENTITY_MESSAGE, instanceId }, '*')
+  } catch {
+    // frame 已卸载
+  }
+}
+
+/** 向实例 postMessage 身份消息（按当前登记的 frame） */
+export const postInstanceIdentity = (instanceId: string): void => {
+  const frame = instanceInternals.get(instanceId)?.frame ?? null
+  if (frame) {
+    postIdentityToInstance(instanceId, frame)
+  }
+}
+
 /** 调试面板手动触发 push-chat：走与 iframe 相同的 listener（仅当 listener 已注册） */
 export const triggerMiniAppPushChat = (text: string, system?: string): boolean => {
   const trimmed = text.trim()
@@ -2150,6 +2230,8 @@ const onWindowMessage = (event: MessageEvent) => {
     // docId：runtime 每次文档执行生成唯一值，旧文档迟到的 ready 会被 frameHost 按已知旧 docId 丢弃。
     if (announcement.kind === 'ready') {
       markInstanceFrameReadyMessage(resolvedInstanceId, announcement.docId)
+      // 页面 runtime 已就绪：补发身份消息（首次 attach 时脚本可能尚未执行而丢失）
+      postInstanceIdentity(resolvedInstanceId)
     } else {
       noteInstanceFrameDocId(resolvedInstanceId, announcement.docId)
     }

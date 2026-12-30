@@ -11,10 +11,13 @@ import {
   MINIAPP_HOST_CALL_MESSAGE,
   MINIAPP_NOTICE_APP_MAX_BYTES,
   MINIAPP_NOTICE_COMMAND_MAX_BYTES,
+  MINIAPP_NOTICE_DESCRIPTION_MAX_BYTES,
+  MINIAPP_NOTICE_INSTANCE_ID_MAX_BYTES,
   MINIAPP_NOTICE_KINDS,
   MINIAPP_NOTICE_MESSAGE,
+  MINIAPP_NOTICE_NAME_MAX_BYTES,
+  MINIAPP_NOTICE_SHORT_DESCRIPTION_MAX_BYTES,
   MINIAPP_NOTICE_TEXT_MAX_BYTES,
-  MINIAPP_NOTICE_TITLE_MAX_BYTES,
   MINIAPP_PUSH_CHAT_MESSAGE,
   MINIAPP_READY_MESSAGE,
   MINIAPP_RESULT_MESSAGE,
@@ -30,6 +33,7 @@ export type BridgeErrorCode =
   | 'HTML_APP_TOO_LARGE'
   | 'HTML_APP_STALE'
   | 'HTML_APP_ERROR'
+  | 'TARGET_NOT_FOUND'
 
 export class BridgeError extends Error {
   readonly code: BridgeErrorCode
@@ -41,7 +45,7 @@ export class BridgeError extends Error {
   }
 }
 
-export type RuntimeAction = { name: string; description: string }
+export type RuntimeAction = { name: string; description: string; title?: string; shortDescription?: string }
 
 export type RuntimeAnnouncement = {
   version: number
@@ -74,10 +78,14 @@ export type PushChatMessage = {
 
 export type MiniAppNoticeKind = (typeof MINIAPP_NOTICE_KINDS)[number]
 
-/** 结构化通知（iframe → host）：text 给用户看，command 给模型看且不渲染，kind 决定卡片图标 */
+/** 结构化通知 v2（iframe → host）：name 是事件/工具名称，description 完整描述，shortDescription 可选短文案（卡片主文案优先），command 给模型看且不渲染 */
 export type MiniAppNotice = {
   app?: string
-  title: string
+  instanceId?: string
+  name: string
+  description: string
+  shortDescription?: string
+  /** 短文案兜底（有 shortDescription 时 = shortDescription || text || description） */
   text: string
   command?: string
   kind: MiniAppNoticeKind
@@ -158,8 +166,18 @@ const parseActions = (value: unknown): RuntimeAction[] => {
       continue
     }
     const description = typeof entry.description === 'string' ? entry.description.slice(0, 200) : ''
+    const title = typeof entry.title === 'string' && entry.title.trim() !== '' ? entry.title.slice(0, 40) : undefined
+    const shortDescription =
+      typeof entry.shortDescription === 'string' && entry.shortDescription.trim() !== ''
+        ? entry.shortDescription.slice(0, 120)
+        : undefined
     if (out.some((item) => item.name === entry.name)) {continue}
-    out.push({ name: entry.name, description })
+    out.push({
+      name: entry.name,
+      description,
+      ...(title !== undefined ? { title } : {}),
+      ...(shortDescription !== undefined ? { shortDescription } : {}),
+    })
   }
   return out
 }
@@ -207,10 +225,11 @@ export const parsePushChat = (value: unknown): PushChatMessage | null => {
 }
 
 /**
- * 解析 iframe → 宿主的结构化通知消息（fde2e:miniapp:notice）：
- *   { type, requestId, notice: { app?, title, text, command?, kind? }, options?: { run?: boolean } }
- * 校验：notice 为对象；text 非空字符串 ≤ 2048 字节；title 可选 ≤ 120 字节；command 可选 ≤ 2048 字节；
- * app 可选 ≤ 64 字节；kind ∈ info|move|result|hint|error（缺省 info）；options.run 可选布尔；
+ * 解析 iframe → 宿主的结构化通知消息 v2（fde2e:miniapp:notice）：
+ *   { type, requestId, notice: { app?, instanceId?, name, description, shortDescription?, text?, command?, kind? }, options?: { run?: boolean } }
+ * 校验：notice 为对象；name 非空 ≤ 120 字节；description 非空 ≤ 2048 字节；shortDescription 可选 ≤ 240 字节；
+ * text 可选 ≤ 2048 字节（缺省 = shortDescription || description）；command 可选 ≤ 2048 字节；
+ * app / instanceId 可选 ≤ 64 字节；kind ∈ info|move|result|hint|error（缺省 info）；options.run 可选布尔；
  * 整条消息 JSON ≤ 64KB。不合法返回 null（调用方丢弃并记录错误，不写入会话）。
  */
 export const parseNoticeMessage = (value: unknown): NoticeMessage | null => {
@@ -220,13 +239,21 @@ export const parseNoticeMessage = (value: unknown): NoticeMessage | null => {
   if (!isSerializableAtMost(value, MAX_BRIDGE_MESSAGE_BYTES)) {return null}
   const notice = value.notice
   if (!isPlainObject(notice)) {return null}
-  if (typeof notice.text !== 'string' || notice.text.trim() === '') {return null}
-  if (utf8ByteLength(notice.text) > MINIAPP_NOTICE_TEXT_MAX_BYTES) {return null}
-  let title = ''
-  if (notice.title !== undefined && notice.title !== null) {
-    if (typeof notice.title !== 'string') {return null}
-    if (utf8ByteLength(notice.title) > MINIAPP_NOTICE_TITLE_MAX_BYTES) {return null}
-    title = notice.title
+  if (typeof notice.name !== 'string' || notice.name.trim() === '') {return null}
+  if (utf8ByteLength(notice.name) > MINIAPP_NOTICE_NAME_MAX_BYTES) {return null}
+  if (typeof notice.description !== 'string' || notice.description.trim() === '') {return null}
+  if (utf8ByteLength(notice.description) > MINIAPP_NOTICE_DESCRIPTION_MAX_BYTES) {return null}
+  let shortDescription: string | undefined
+  if (notice.shortDescription !== undefined && notice.shortDescription !== null) {
+    if (typeof notice.shortDescription !== 'string') {return null}
+    if (utf8ByteLength(notice.shortDescription) > MINIAPP_NOTICE_SHORT_DESCRIPTION_MAX_BYTES) {return null}
+    if (notice.shortDescription !== '') {shortDescription = notice.shortDescription}
+  }
+  let text: string | undefined
+  if (notice.text !== undefined && notice.text !== null) {
+    if (typeof notice.text !== 'string') {return null}
+    if (utf8ByteLength(notice.text) > MINIAPP_NOTICE_TEXT_MAX_BYTES) {return null}
+    if (notice.text !== '') {text = notice.text}
   }
   let command: string | undefined
   if (notice.command !== undefined && notice.command !== null) {
@@ -239,6 +266,12 @@ export const parseNoticeMessage = (value: unknown): NoticeMessage | null => {
     if (typeof notice.app !== 'string') {return null}
     if (utf8ByteLength(notice.app) > MINIAPP_NOTICE_APP_MAX_BYTES) {return null}
     if (notice.app !== '') {app = notice.app}
+  }
+  let instanceId: string | undefined
+  if (notice.instanceId !== undefined && notice.instanceId !== null) {
+    if (typeof notice.instanceId !== 'string') {return null}
+    if (utf8ByteLength(notice.instanceId) > MINIAPP_NOTICE_INSTANCE_ID_MAX_BYTES) {return null}
+    if (notice.instanceId !== '') {instanceId = notice.instanceId}
   }
   let kind: MiniAppNoticeKind = 'info'
   if (notice.kind !== undefined && notice.kind !== null) {
@@ -254,12 +287,17 @@ export const parseNoticeMessage = (value: unknown): NoticeMessage | null => {
     if (options.run !== undefined && typeof options.run !== 'boolean') {return null}
     if (options.run === false) {run = false}
   }
+  // 短文案：shortDescription 优先，否则 text，否则 description（≤ 2048；不要截断 description 到 240——text 兜底为完整 description）
+  const derivedText = shortDescription ?? text ?? notice.description
   return {
     requestId,
     notice: {
       ...(app !== undefined ? { app } : {}),
-      title,
-      text: notice.text,
+      ...(instanceId !== undefined ? { instanceId } : {}),
+      name: notice.name,
+      description: notice.description,
+      ...(shortDescription !== undefined ? { shortDescription } : {}),
+      text: derivedText,
       ...(command !== undefined ? { command } : {}),
       kind,
     },

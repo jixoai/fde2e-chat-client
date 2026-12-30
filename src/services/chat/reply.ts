@@ -253,8 +253,10 @@ const isUsableReply = (message: Message): message is AssistantMessage =>
   getReplyText(message) !== ''
 
 /**
- * 用户消息投影给模型的文本：带 notice 时按 `[FROM app:<appName>] <text>` 组装，command 追加
- * `\n[指令] <command>`（不渲染给用户）；content 为空但带 notice 时也按此组装，避免丢指令。
+ * 用户消息投影给模型的文本：带 notice 时按协议 v2 组装
+ * `[FROM app:<appName>] <name>｜<description 或 text>`，instanceId 存在时追加 `[实例] <uuid>`，
+ * command 追加 `\n[指令] <command>`（不渲染给用户）；content 为空但带 notice 时也按此组装，避免丢指令。
+ * 历史旧记录兜底：name 缺省取 title，description 缺省取 text。
  */
 const toUserText = (message: UserMessage): string => {
   if (message.content) {
@@ -265,8 +267,13 @@ const toUserText = (message: UserMessage): string => {
     return ''
   }
   const appName = notice.appName || notice.app || 'app'
-  const base = `[FROM app:${appName}] ${notice.text}`
-  return notice.command ? `${base}\n[指令] ${notice.command}` : base
+  const name = notice.name || notice.title || ''
+  const description = notice.description || notice.text || ''
+  const head = notice.text || description
+  const line = `[FROM app:${appName}] ${name ? `${name}｜${description || head}` : description || head}`
+  const instanceLine = notice.instanceId ? `\n[实例] ${notice.instanceId}` : ''
+  const commandLine = notice.command ? `\n[指令] ${notice.command}` : ''
+  return `${line}${instanceLine}${commandLine}`
 }
 
 /** 用户消息转请求：文本 + 内联附件块（图片在前，文本文件在后） */

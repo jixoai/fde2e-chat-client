@@ -40,8 +40,11 @@ export type UserMessage = MessageBranch & {
    */
   name?: string
   /**
-   * 小程序结构化通知（FDE2E_HOST.notify）：text 给用户卡片正文显示；command 仅进模型上下文
-   * （`[指令] ...`）且绝不渲染给用户；app 为实例 appId，appName 为展示名。
+   * 小程序结构化通知（FDE2E_HOST.notify 协议 v2）：name 是事件/工具名称（如「黑方落子」），
+   * description 是完整描述（卡片手风琴展开 / 模型上下文），shortDescription 是可选短文案（卡片主文案优先），
+   * text 是短文案兜底（派生 = shortDescription || text || description）；command 仅进模型上下文
+   * （`[指令] ...`）且绝不渲染给用户；app 为实例 appId，appName 为展示名，instanceId 为运行实例 UUID。
+   * 历史记录兼容读取：旧 notice 可能只有 title/text（title→name、text→description/shortDescription 兜底）。
    */
   notice?: UserNotice
 }
@@ -51,10 +54,19 @@ export type UserNoticeKind = 'info' | 'move' | 'result' | 'hint' | 'error'
 export type UserNotice = {
   app: string
   appName: string
-  title?: string
+  /** 运行实例 UUID（多实例并发时精确路由；历史旧记录可缺省） */
+  instanceId?: string
+  /** 事件/工具名称（如「黑方落子」）；历史旧记录可能只有 title */
+  name?: string
+  /** 完整描述（卡片手风琴展开 / 模型上下文）；历史旧记录可能只有 text */
+  description?: string
+  shortDescription?: string
+  /** 卡片主文案兜底（= shortDescription || text || description） */
   text: string
   command?: string
   kind?: UserNoticeKind
+  /** @deprecated 仅历史旧记录兼容读取（新记录不再写入，name 为规范字段） */
+  title?: string
 }
 
 /** 思考块：thinking_delta 累积，签名随 signature_delta 到达；历史轮次的思考不回传 */

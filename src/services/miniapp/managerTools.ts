@@ -446,7 +446,7 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
     name: 'miniapp_run',
     source: 'custom',
     description:
-      `在指定会话（默认当前活跃会话；没有活跃会话时自动新建一个会话承载）中运行小程序（同会话同 appId 幂等；每会话最多 4 个）。${ENV_NOTE} 参数 id、可选 sessionId。返回 {ok:true,sessionId,instanceId} 或 {error:"MINIAPP_NOT_FOUND"|"MINIAPP_LIMIT_REACHED",message}。`,
+      `在指定会话（默认当前活跃会话；没有活跃会话时自动新建一个会话承载）中运行小程序（同会话同 appId 幂等；每会话最多 4 个）。${ENV_NOTE} 参数 id、可选 sessionId。返回 {ok:true,sessionId,instanceId(UUID),appId,name} 或 {error:"MINIAPP_NOT_FOUND"|"MINIAPP_LIMIT_REACHED",message}；instanceId 是运行实例 UUID（后续 app_* / html_* / miniapp_screenshot / notify command 用它精确路由）。`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -464,14 +464,14 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
       if (!result.ok) {
         return { error: result.code, message: result.message }
       }
-      return { ok: true, sessionId: result.sessionId, instanceId: result.instanceId }
+      return { ok: true, sessionId: result.sessionId, instanceId: result.instanceId, appId: id, name: result.name }
     },
   },
   {
     name: 'miniapp_stop',
     source: 'custom',
     description:
-      '停止运行中的小程序：给 instanceId 停指定实例；给 appId（+可选 sessionId）停该 app 的实例；只给 sessionId 停该会话全部实例；都不给则停活跃会话全部实例。返回 {ok:true,stopped}。',
+      '停止运行中的小程序：给 instanceId（运行实例 UUID）停指定实例；给 appId（+可选 sessionId）停该 app 的实例；只给 sessionId 停该会话全部实例；都不给则停活跃会话全部实例。返回 {ok:true,stopped}。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -508,7 +508,7 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
     name: 'miniapp_list_running',
     source: 'custom',
     description:
-      '列出运行中的小程序实例（可限定 sessionId）。返回 {items:[{instanceId,appId,sessionId,name,title,status}], sessions:{sessionId:count}}。',
+      '列出运行中的小程序实例（可限定 sessionId）。返回 {items:[{instanceId(UUID),appId,sessionId,name,title,status}], sessions:{sessionId:count}}。',
     inputSchema: {
       type: 'object',
       properties: { sessionId: { type: 'string', maxLength: 128 } },
@@ -856,7 +856,7 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
     name: 'miniapp_screenshot',
     source: 'custom',
     description:
-      `给运行中的小程序实例截屏（iframe 内嵌 SnapDOM 渲染为 PNG），图片作为 tool_result image 一并返回，供你看布局/渲染问题（例如移动端只占 1/4 区域、元素溢出/被裁切）。参数可选 instanceId / appId / id（默认当前聚焦/活跃会话实例）、可选 selector（CSS 选择器，默认整个文档 documentElement）。返回 {ok:true,instanceId,width,height,bytes} 并附带 image；无运行实例返回 HTML_APP_UNAVAILABLE，selector 无效 INVALID_SELECTOR，找不到 TARGET_NOT_FOUND，超时 HTML_APP_TIMEOUT。${ENV_NOTE}`,
+      `给运行中的小程序实例截屏（iframe 内嵌 SnapDOM 渲染为 PNG），图片作为 tool_result image 一并返回，供你看布局/渲染问题（例如移动端只占 1/4 区域、元素溢出/被裁切）。参数可选 instanceId（运行实例 UUID，多实例并发时精确路由）/ appId / id（默认当前聚焦/活跃会话实例）、可选 selector（CSS 选择器，默认整个文档 documentElement）。返回 {ok:true,instanceId,width,height,bytes} 并附带 image；无运行实例返回 HTML_APP_UNAVAILABLE，未知 instanceId 返回 TARGET_NOT_FOUND，selector 无效 INVALID_SELECTOR，找不到 TARGET_NOT_FOUND，超时 HTML_APP_TIMEOUT。${ENV_NOTE}`,
     inputSchema: {
       type: 'object',
       properties: {

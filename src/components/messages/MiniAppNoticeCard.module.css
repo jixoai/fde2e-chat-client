@@ -114,3 +114,72 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* 手风琴触发器：主文案行（短文案 + chevron），独立按钮不触发整卡聚焦 */
+.shortRow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 8px;
+
+  &:hover {
+    color: var(--dsw-alias-label-primary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--dsw-alias-button-primary-fill);
+  }
+}
+
+.chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 20px;
+  color: var(--dsw-alias-label-tertiary);
+  transition: transform 140ms ease, color 140ms ease;
+}
+
+.chevronOpen {
+  color: var(--dsw-alias-label-secondary);
+  transform: rotate(0deg);
+}
+
+/* 展开后的完整 description（长描述，默认不渲染；可滚动避免撑爆气泡） */
+.description {
+  display: block;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background-color: var(--dsw-alias-markdown-tag);
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--dsw-alias-label-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow-y: auto;
+  animation: noticeAccordionIn 140ms ease-out;
+}
+
+@keyframes noticeAccordionIn {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
