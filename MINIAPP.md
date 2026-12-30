@@ -585,3 +585,87 @@ the configured default (`config.model` → first model → built-in default).
 `API_ORIGIN` (default `https://fde2e.aiweb.xin`) sets the default gateway, and
 `HIVE_API_ORIGIN` (derived from `CHAT_CONFIG_URL`) sets the Hive API origin used for
 login and own-key binding.
+
+## Contacts and E2EE messaging (chat-contacts-e2ee-messaging)
+
+Post-quantum end-to-end messaging and contacts live in `src/services/e2ee/` and
+`src/services/dm/`; no message body or contact relationship is stored on the server.
+
+### E2EE v2 primitives (`src/services/e2ee/`)
+
+- Algorithm suite: **ML-KEM-768** (KEM) + **ML-DSA-65** (signatures) + **SHA3-256** +
+  **HKDF-SHA3-256** + **AES-256-GCM** (`@noble/post-quantum` 0.8.1 / `@noble/hashes`
+  2.5.1; P-256 and `@noble/curves` removed — zero compatibility).
+- Key derivation (trade password is the single E2EE password; trade and messages share
+  one identity/key pair):
+  `seed = PBKDF2-HMAC-SHA256(password, "fde2e-e2ee-v2:" + accountId, 600000, 32)` →
+  `kemSeed = HKDF-SHA3-256(seed, salt=accountId, info="fde2e-e2ee-kem-seed-v2", 64)` →
+  `ml_kem768.keygen(kemSeed)` (1184B pub / 2400B secret) and
+  `signSeed = HKDF-SHA3-256(seed, salt=accountId, info="fde2e-e2ee-sign-seed-v2", 32)` →
+  `ml_dsa65.keygen(signSeed)` (1952B pub / 4032B secret);
+  `keyFingerprint = base64url(sha3_256(kemPub || signPub)[:16])` (22 chars).
+- Envelope (all base64url, no padding): `{v, alg:"MLKEM768-HKDF-SHA3-AES256GCM",
+  kemCt:<1088B>, iv:<12B>, ct:<GCM ct+tag>}`; `salt = kemCt || recipientKemPub`;
+  `kek = HKDF-SHA3-256(sharedSecret, salt, info, 32)`; AES-GCM AAD = `info`.
+  Purpose `trade`: `v=2`, info `fde2e-trade-envelope-v2`, JSON ≤64KB.
+  Purpose `dm`: `v=1`, info `fde2e-dm-v1`, JSON ≤5.5MB (fits a ≤4MB miniapp HTML).
+- Signatures: ML-DSA-65 deterministic 3309B (`extraEntropy:false`), canonical strings
+  `fde2e-trade-confirm-v2\n…` and `fde2e-trade-rotate-v2\n…` shared with Hive.
+- Shared keyring (`src/services/e2ee/keySession.ts`): unlocked secrets live in memory
+  only; trade store sets/clears it on unlock/lock/account switch/logout.
+
+### Message log hash chain
+
+Each message is anchored by a signed `anchor` record (`seq=0`, `prevHash=""`), followed
+by appended records `sent` / `read` / `edit` / `delete` / `recall`. Canonical string:
+`fde2e-dm-log-v1\n<messageId>\n<seq>\n<type>\n<payloadHash>\n<prevHash>` where
+`payloadHash = base64url(sha3_256(utf8(stableJson(payload))))`, signature = ML-DSA-65
+of that string, `hash = base64url(sha3_256(utf8(canonical + "\n" + signature)))`.
+`verifyLogChain` rejects gaps/reordering, wrong `prevHash`/`payloadHash`/`hash`,
+unknown signers and bad signatures; receiver applies state only after verification.
+
+### DM service (`src/services/dm/`)
+
+- IndexedDB `fde2e-dm` (v1) stores: `contacts` (key accountId), `threads` (key
+  accountId; lastMessageAt/lastPreview/unread), `messages` (key id; index threadId/
+  createdAt; state sending/sent/read/failed/deleted/recalled), `logs` (key
+  `messageId:seq`; records + `delivered`), `inbox` (relay frames received while locked).
+- Frames (client-defined, opaque to Hive): `{v:1, type:'dm.message'|'dm.ack'|'dm.read'|
+  'dm.edit'|'dm.delete'|'dm.recall', messageId, fromAccountId, toAccountId, createdAt?,
+  envelope?, log?}`. `dm.message` carries a `dm` envelope plus the anchor `log`.
+  Payloads: `{kind:'text', text}` or `{kind:'miniapp', name, description, html}`
+  (`html` ≤4MB; invalid HTML is rejected on receive: state `failed`,
+  `failedReason:'INVALID_MINIAPP'`, no body stored; valid miniapps are validated,
+  injected and imported into the local `fde2e-miniapp` library).
+- HTTP (`src/services/dm/api.ts`, chat Bearer): `POST /api/chat/message-keys`,
+  `PUT /api/chat/message-keys`, `GET /api/chat/message-keys/{accountId}` (404
+  `E_KEY_NOT_REGISTERED`), `POST /api/chat/dm/relay` (frame compact JSON ≤6MB, body
+  ≤8MB; client pre-checks 5.5MB → `DM_FRAME_TOO_LARGE`), `GET /api/chat/dm/online`.
+- Relay semantics: `POST /api/chat/dm/relay` returns `{delivered,online,reason?}`;
+  offline/dropped marks the message `failed` (`failedReason` `OFFLINE`/`DROPPED`) and
+  keeps it locally; `retryMessage` resends the same messageId/anchor plus undelivered
+  follow-up logs. Online sends stay `sending` until `dm.ack` (8s → `failed`/`NO_ACK`).
+  `markThreadRead` appends `read` logs to inbound messages and relays `dm.read`.
+- SSE routing: `someevents` dispatches `event: dm-relay` frames directly to the DM
+  listener (`src/services/dm/relayBus.ts`) and **never** feeds them to
+  `handleFrameData` or updates `lastEventId`/`lastSeq`/`seenEventKeys`.
+- Contacts & identity QR: `addContact` accepts a QR payload
+  (`{v:1,kind:'fde2e-contact',accountId,username,displayName?,publicKeyEnc,publicKeySign,
+  keyFingerprint}`, fingerprint validated locally) or `accountId`/`username`
+  (lookup + message-keys). `getOwnContactCard()` returns the card plus `payload`
+  (public keys only); render with `qrcode-generator` in the UI.
+- Locked inbox: while the keyring is locked, incoming frames are stored in `inbox`
+  (deduped) and processed by `processPendingInbox()` when the keyring unlocks
+  (automatically subscribed). `useDmStore` exposes
+  `{contacts, threads, messages, activeContactId, loading, lastError, inboxCount,
+  version}` for the UI.
+
+### WebMCP tools (`contacts_*` / `dm_*`)
+
+Sources `'contacts'` and `'dm'` are AI/host callable only; iframe calls are FORBIDDEN
+(whitelist stays html_ + own app_ only; `getToolSummaries({forIframe})` hides them).
+Tools: `contacts_list`, `contacts_get`, `contacts_add`, `contacts_remove`,
+`contacts_my_card`, `dm_list_threads`, `dm_get_messages`, `dm_send_message`,
+`dm_send_miniapp`, `dm_mark_read`, `dm_edit_message`, `dm_delete_message`,
+`dm_recall_message`, `dm_retry_message`, `dm_get_status`. Results are JSON strings
+clamped to 8KB by the registry and never include secrets or passwords.

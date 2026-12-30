@@ -35,6 +35,7 @@ export * as context from '../src/services/webmcp/context.js'
 export * as hive from '../src/services/hive.js'
 export * as miniappManager from '../src/services/miniapp/managerTools.js'
 export * as sessionToolsMod from '../src/services/chat/sessionTools.js'
+export * as dmTools from '../src/services/dm/tools.js'
 `
 )
 
@@ -79,18 +80,19 @@ if (typeof globalThis.window === 'undefined') {
   }
 }
 const mod = await import(pathToFileURL(path.join(outDir, 'scripts', '__registry-probe-entry.js')).href)
-const { registry, tradeTools, someevents, bridge, miniappManager, sessionToolsMod } = mod
+const { registry, tradeTools, someevents, bridge, miniappManager, sessionToolsMod, dmTools } = mod
 // 注册小程序管理工具与后台会话工具（chat store 的 initToolRegistry 在浏览器里会注册它们）
 miniappManager.registerMiniAppManagerTools()
 sessionToolsMod.registerSessionTools()
+dmTools.registerDmTools()
 rmSync(entry, { force: true })
 process.on('exit', () => {
   rmSync(outDir, { recursive: true, force: true })
   rmSync(entry, { force: true })
 })
 
-// 1. 垫片注册语义：trade_* (24) + someevents_* (5) + miniapp_* (14: 8 管理 + read_metadata/read_lines/replace/insert/append/screenshot) + session_* (4) = 47
-assert.equal(registry.getRegisteredTools().length, 47, "trade(24)+someevents(5)+miniapp(14)+session(4) tools registered")
+// 1. 垫片注册语义：trade_* (24) + someevents_* (5) + miniapp_* (14: 8 管理 + read_metadata/read_lines/replace/insert/append/screenshot) + session_* (4) + contacts_* (5) + dm_* (10) = 62
+assert.equal(registry.getRegisteredTools().length, 62, "trade(24)+someevents(5)+miniapp(14)+session(4)+contacts(5)+dm(10) tools registered")
 const names = registry.getRegisteredTools().map((t) => t.name)
 for (const name of miniappManager.MINIAPP_MANAGER_TOOL_NAMES) {
   assert.ok(names.includes(name), `missing miniapp tool ${name}`)
@@ -103,6 +105,16 @@ for (const name of tradeTools.TRADE_TOOL_NAMES) {
 }
 for (const name of ['someevents_sub', 'someevents_query_sub', 'someevents_unsub', 'someevents_list', 'someevents_publish']) {
   assert.ok(names.includes(name), `missing events tool ${name}`)
+}
+for (const name of dmTools.CONTACTS_TOOL_NAMES) {
+  assert.ok(names.includes(name), `missing contacts tool ${name}`)
+}
+for (const name of dmTools.DM_TOOL_NAMES) {
+  assert.ok(names.includes(name), `missing dm tool ${name}`)
+}
+// contacts_*/dm_* 不可被 iframe 调用（负向）
+for (const tool of registry.getRegisteredTools().filter((t) => t.source === 'contacts' || t.source === 'dm')) {
+  assert.equal(registry.isIframeCallable(tool), false, `${tool.name} must not be iframe-callable`)
 }
 const defs = registry.getChatToolDefs()
 assert.ok(defs.every((d) => typeof d.name === 'string' && typeof d.description === 'string' && d.input_schema && typeof d.input_schema === 'object'))
@@ -158,7 +170,7 @@ globalThis.fetch = async (url, init) => {
           amountCents: 100,
           memo: '',
           confirmNonce: 'nonce',
-          canonicalString: 'fde2e-trade-confirm-v1\nintent-1\ntransfer\nacct-a\nacct-b\n100\nnonce',
+          canonicalString: 'fde2e-trade-confirm-v2\nintent-1\ntransfer\nacct-a\nacct-b\n100\nnonce',
           createdAt: new Date().toISOString(),
           expiresAt: new Date(Date.now() + 600000).toISOString(),
         },
@@ -216,7 +228,7 @@ globalThis.fetch = async (url) => {
           priceCents: 10,
           status: 'paid',
           refIntentId: 'intent-1',
-          buyerInputCipher: { v: 1, alg: 'P256-ECDH-AES-256-GCM', epk: 'x', iv: 'y', ct: 'z' },
+          buyerInputCipher: { v: 2, alg: 'MLKEM768-HKDF-SHA3-AES256GCM', kemCt: 'x', iv: 'y', ct: 'z' },
           buyerPublicKeyEnc: 'x',
           createdAt: new Date().toISOString(),
         },
@@ -350,7 +362,7 @@ assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result
             amountCents: 5,
             memo: '',
             confirmNonce: 'nonce',
-            canonicalString: 'fde2e-trade-confirm-v1\nintent-mini\ntransfer\nacct-a\nacct-b\n5\nnonce',
+            canonicalString: 'fde2e-trade-confirm-v2\nintent-mini\ntransfer\nacct-a\nacct-b\n5\nnonce',
             createdAt: new Date().toISOString(),
             expiresAt: new Date(Date.now() + 600000).toISOString(),
           },
@@ -388,7 +400,7 @@ assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result
             amountCents: 5,
             memo: '',
             confirmNonce: 'nonce',
-            canonicalString: 'fde2e-trade-confirm-v1\nintent-tool\ntransfer\nacct-a\nacct-b\n5\nnonce',
+            canonicalString: 'fde2e-trade-confirm-v2\nintent-tool\ntransfer\nacct-a\nacct-b\n5\nnonce',
             createdAt: new Date().toISOString(),
             expiresAt: new Date(Date.now() + 600000).toISOString(),
           },
@@ -507,5 +519,5 @@ assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result
 }
 
 globalThis.fetch = originalFetch
-assert.equal(names.length, 47, "tool count = 24 trade + 5 someevents + 14 miniapp + 4 session")
+assert.equal(names.length, 62, "tool count = 24 trade + 5 someevents + 14 miniapp + 4 session + 5 contacts + 10 dm")
 console.log('PROBE PASS: registry/tools/events/bridge checks ok; tool count =', names.length)

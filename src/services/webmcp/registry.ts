@@ -6,7 +6,7 @@
  * - 不存在时安装兼容垫片 `document.modelContext = { registerTool, getTools, executeTool }`
  *   （registerTool 返回清理函数并支持 AbortSignal）；
  * - 所有客户端工具（html_*、当前小程序 app_*、trade_*、someevents_*）都注册到本注册表：
- *   - `getChatToolDefs()` 给聊天循环返回 Anthropic `ClientToolDef[]`；
+ *   - `getChatToolDefs()` 给聊天循环返回 Anthropic `ClientToolDef[]`（含 contacts_* / dm_*）；
  *   - `executeTool(name, args)` 统一执行并路由（AI 与 iframe 共用同一执行器）；
  *   - `useWebMcpRegistry` / `subscribeTools` 供 UI 订阅当前工具列表（小程序开合时 live 更新）。
  */
@@ -16,7 +16,7 @@ import { clampToolResult } from '../miniapp/bridge.js'
 import { bridgeMessage } from '../miniapp/tools.js'
 import type { ToolExecContext, ToolOrigin } from './context.js'
 
-export type WebMcpToolSource = 'html' | 'app' | 'trade' | 'events' | 'custom'
+export type WebMcpToolSource = 'html' | 'app' | 'trade' | 'events' | 'contacts' | 'dm' | 'custom'
 
 export type WebMcpTool = {
   name: string
@@ -264,6 +264,12 @@ const inferSource = (name: string): WebMcpToolSource => {
   }
   if (name.startsWith('someevents_')) {
     return 'events'
+  }
+  if (name.startsWith('contacts_')) {
+    return 'contacts'
+  }
+  if (name.startsWith('dm_')) {
+    return 'dm'
   }
   return 'custom'
 }

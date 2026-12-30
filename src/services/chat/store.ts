@@ -60,6 +60,7 @@ import {
   type MiniAppInstance,
 } from '../miniapp/host.js'
 import { registerTradeTools } from '../trade/tools.js'
+import { registerDmTools } from '../dm/tools.js'
 import { registerSomeEventsTools } from '../events/someevents.js'
 import { registerMiniAppManagerTools } from '../miniapp/managerTools.js'
 import { registerSessionTools } from './sessionTools.js'
@@ -1260,7 +1261,7 @@ export const bindMiniAppFrameToolBridge = (): (() => void) => {
 
 let toolRegistryReady = false
 
-/** 初始化统一工具注册表：html_* + app_* + trade_* + someevents_*（幂等；聊天循环与 iframe 共用） */
+/** 初始化统一工具注册表：html_ + app_ + trade_ + contacts_/dm_ + someevents_ + miniapp_ + session_（幂等；聊天循环与 iframe 共用） */
 export const initToolRegistry = () => {
   if (toolRegistryReady) {
     return
@@ -1268,6 +1269,7 @@ export const initToolRegistry = () => {
   toolRegistryReady = true
   registerHtmlTools()
   registerTradeTools()
+  registerDmTools()
   registerSomeEventsTools()
   registerMiniAppManagerTools()
   registerSessionTools()
@@ -1301,6 +1303,11 @@ let lastMiniAppSignature = ''
 
 // 模块加载即初始化统一工具注册表（App 启动即导入本模块，保证 iframe/UI 在首条消息前也能调用工具）
 initToolRegistry()
+
+// 消息服务（contacts_/dm_ 工具依赖）懒初始化：模块加载即挂 dm-relay 监听，失败静默
+void import('../dm/service.js')
+  .then((dm) => dm.initDmService())
+  .catch(() => {})
 
 /**
  * 当前请求的工具集合：从 WebMCP 注册表读取（html_* + app_* 仅当该会话运行着实例时）+ 联网搜索。

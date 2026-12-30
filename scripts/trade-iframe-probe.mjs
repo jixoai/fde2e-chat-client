@@ -30,6 +30,7 @@ export * as tradeStore from '../src/services/trade/store.js'
 export * as tradeTools from '../src/services/trade/tools.js'
 export * as someevents from '../src/services/events/someevents.js'
 export * as chatStore from '../src/services/chat/store.js'
+export * as dmTools from '../src/services/dm/tools.js'
 `
 )
 
@@ -89,6 +90,7 @@ globalThis.localStorage = {
 const mod = await import(pathToFileURL(path.join(outDir, 'scripts', '__iframe-probe-entry.js')).href)
 const { runtime, host, registry, tradeStore } = mod
 void mod.someevents
+void mod.dmTools
 rmSync(entry, { force: true })
 process.on('exit', () => {
   rmSync(outDir, { recursive: true, force: true })
@@ -261,7 +263,7 @@ const toolsList = await Promise.race([
 assert.ok(Array.isArray(toolsList))
 assert.equal(toolsList.length, 7, `html-probe with no actions sees 7 html_* tools, got ${toolsList.length}: ${toolsList.map((t) => t.name)}`)
 assert.ok(toolsList.every((t) => t.name.startsWith('html_')), 'only html_* visible to caller without app tools')
-for (const hidden of ['probe_echo', 'trade_initiate_transfer', 'someevents_sub', 'someevents_query_sub', 'someevents_list', 'miniapp_list', 'session_list']) {
+for (const hidden of ['probe_echo', 'trade_initiate_transfer', 'someevents_sub', 'someevents_query_sub', 'someevents_list', 'miniapp_list', 'session_list', 'contacts_list', 'contacts_add', 'dm_list_threads', 'dm_send_message']) {
   assert.ok(!toolsList.some((t) => t.name === hidden), `${hidden} must not be visible to iframe`)
 }
 
@@ -274,7 +276,7 @@ assert.equal(echoResult.ok, false, 'custom probe_echo no longer callable by ifra
 assert.match(echoResult.message, /FORBIDDEN/)
 assert.equal(echoArgs, null, 'forbidden tool never executed')
 
-// 3. 真实 trade 工具被拒（含 trade_request_set_password/trade_publish）
+// 3. 真实 trade 工具与 contacts_/dm_ 工具被拒（含 trade_request_set_password/trade_publish/dm_send_message）
 const pwResult = await iframeWindow.FDE2E_WEBMCP.call('trade_request_set_password', {}).then(
   (v) => ({ ok: true, v }),
   (e) => ({ ok: false, message: String(e.message) })
@@ -282,6 +284,12 @@ const pwResult = await iframeWindow.FDE2E_WEBMCP.call('trade_request_set_passwor
 assert.equal(pwResult.ok, false)
 assert.match(pwResult.message, /FORBIDDEN/)
 assert.equal(tradeStore.useTradeStore.getState().passwordDialog, null, 'forbidden trade tool did not open dialog')
+const dmPwResult = await iframeWindow.FDE2E_WEBMCP.call('dm_send_message', { contactId: 'c', text: 'hi' }).then(
+  (v) => ({ ok: true, v }),
+  (e) => ({ ok: false, message: String(e.message) })
+)
+assert.equal(dmPwResult.ok, false)
+assert.match(dmPwResult.message, /FORBIDDEN/)
 
 // 4. 未知工具稳定错误码
 await assert.rejects(
@@ -368,7 +376,7 @@ assert.equal(host.getRunningInstances('session-limit').length, 0)
   const iframeTools = await iframeWindow.FDE2E_WEBMCP.listTools()
   assert.equal(iframeTools.filter((t) => t.source === 'html').length, 7, '7 html_* tools')
   assert.ok(iframeTools.every((t) => t.source === 'html' || t.source === 'app'), 'only html/app tools visible')
-  for (const hidden of ['probe_echo', 'trade_publish', 'trade_order_decrypt', 'trade_create_product', 'trade_list_orders', 'trade_query_subscriptions', 'someevents_sub', 'someevents_query_sub', 'someevents_list', 'someevents_unsub', 'miniapp_list', 'miniapp_delete', 'miniapp_get', 'miniapp_create', 'miniapp_update', 'miniapp_run', 'miniapp_stop', 'miniapp_list_running', 'session_list', 'session_send_message', 'session_stop', 'session_set_background']) {
+  for (const hidden of ['probe_echo', 'trade_publish', 'trade_order_decrypt', 'trade_create_product', 'trade_list_orders', 'trade_query_subscriptions', 'someevents_sub', 'someevents_query_sub', 'someevents_list', 'someevents_unsub', 'miniapp_list', 'miniapp_delete', 'miniapp_get', 'miniapp_create', 'miniapp_update', 'miniapp_run', 'miniapp_stop', 'miniapp_list_running', 'session_list', 'session_send_message', 'session_stop', 'session_set_background', 'contacts_list', 'contacts_get', 'contacts_add', 'contacts_remove', 'contacts_my_card', 'dm_list_threads', 'dm_get_messages', 'dm_send_message', 'dm_send_miniapp', 'dm_mark_read', 'dm_edit_message', 'dm_delete_message', 'dm_recall_message', 'dm_retry_message', 'dm_get_status']) {
     assert.ok(!iframeTools.some((t) => t.name === hidden), `${hidden} must not be visible to iframe`)
   }
   const callRaw = (name, args = {}) => new Promise((resolve) => {
@@ -390,6 +398,9 @@ assert.equal(host.getRunningInstances('session-limit').length, 0)
     'someevents_query_sub', 'someevents_list', 'someevents_unsub', 'someevents_sub', 'someevents_publish',
     'miniapp_list', 'miniapp_get', 'miniapp_create', 'miniapp_update', 'miniapp_delete', 'miniapp_run', 'miniapp_stop', 'miniapp_list_running',
     'session_list', 'session_send_message', 'session_stop', 'session_set_background',
+    'contacts_list', 'contacts_get', 'contacts_add', 'contacts_remove', 'contacts_my_card',
+    'dm_list_threads', 'dm_get_messages', 'dm_send_message', 'dm_send_miniapp', 'dm_mark_read',
+    'dm_edit_message', 'dm_delete_message', 'dm_recall_message', 'dm_retry_message', 'dm_get_status',
   ]
   for (const name of forbiddenNames) {
     const res = await callRaw(name, { id: 'x' })
