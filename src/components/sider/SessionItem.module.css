@@ -47,47 +47,46 @@
   line-height: 18px;
 }
 
-.bgBadge {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-  gap: 4px;
-  padding: 0 6px;
-  border-radius: 4096px;
-  border: 1px solid var(--dsw-alias-brand-primary);
-  font-size: 10px;
-  line-height: 16px;
-  white-space: nowrap;
-  color: var(--dsw-alias-brand-primary);
-}
-
-.bgDot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background-color: currentColor;
-}
-
-.streamDot {
+/* 单一会话状态点（Owner 2026-12-30）：默认品牌蓝；输出中呼吸；未读绿；异常红；等待输入橙。
+   颜色全部走主题令牌（theme.css alias），暗色/亮色一致；prefers-reduced-motion 关闭动画。 */
+.statusDot {
   flex-shrink: 0;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background-color: var(--dsw-alias-brand-primary);
-  animation: pulse 1.2s ease-in-out infinite;
+
+  &[data-status='streaming'] {
+    background-color: var(--dsw-alias-brand-primary);
+    animation: breathing 1.4s ease-in-out infinite;
+  }
+
+  &[data-status='unread'] {
+    background-color: var(--dsw-alias-state-success-primary);
+  }
+
+  &[data-status='error'] {
+    background-color: var(--dsw-alias-state-error-primary);
+  }
+
+  &[data-status='waiting-input'] {
+    background-color: var(--dsw-alias-state-warning-primary);
+  }
 
   @media (prefers-reduced-motion: reduce) {
     animation: none;
   }
 }
 
-@keyframes pulse {
+@keyframes breathing {
   0%,
   100% {
-    opacity: 0.4;
+    opacity: 0.35;
+    transform: scale(0.82);
   }
   50% {
     opacity: 1;
+    transform: scale(1);
   }
 }
 

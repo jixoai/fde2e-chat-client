@@ -4,7 +4,8 @@
  * - session_send_message：向指定会话注入一条用户消息并触发 AI 回复（优先走跨会话全局订阅
  *   session:inbox 广播，并在本地同 messageId 去重兜底；未连接时直接本地路由）；
  * - session_stop：停止指定会话正在生成的回复；
- * - session_set_background：手动 pin / unpin 会话的后台运行属性（pin 后可被 list 看到）。
+ * - session_set_background：手动 pin / unpin 会话的后台运行属性（pin 后可被 list 看到）；
+ * - session_request_user_input：标记/清除会话「等待用户输入」（侧栏状态点橙色；供 AI 工具/未来澄清&审批链路接入）。
  */
 import { registerTool, WebMcpToolError, type WebMcpTool } from '../webmcp/registry.js'
 import type { ToolExecContext } from '../webmcp/context.js'
@@ -252,6 +253,49 @@ export const createSessionTools = (): WebMcpTool[] => [
       return { ok: true, sessionId, background: isBackgroundSession(sessionId) }
     },
   },
+  {
+    name: 'session_request_user_input',
+    source: 'custom',
+    description:
+      '标记指定会话「等待用户输入」（侧栏状态点橙色 waiting-input；仅内存）。参数 sessionId、可选 prompt（提示文案，随状态点 tooltip 展示，≤2000 字符）、可选 waiting（默认 true；false 清除）。用户在该会话发送下一条消息或新回复开始时自动清除。返回 {ok:true, sessionId, waitingInput, prompt?} 或 {error:"SESSION_NOT_FOUND"|"E_VALIDATION"}。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', minLength: 1, maxLength: 128 },
+        prompt: { type: 'string', maxLength: 2000 },
+        waiting: { type: 'boolean' },
+      },
+      required: ['sessionId'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false },
+    execute: async (args) => {
+      const sessionId = str(args.sessionId)
+      if (!sessionId) {
+        throw new WebMcpToolError('E_VALIDATION', 'sessionId 不能为空')
+      }
+      if (args.waiting !== undefined && typeof args.waiting !== 'boolean') {
+        throw new WebMcpToolError('E_VALIDATION', 'waiting 必须是布尔值')
+      }
+      if (args.prompt !== undefined && typeof args.prompt !== 'string') {
+        throw new WebMcpToolError('E_VALIDATION', 'prompt 必须是字符串')
+      }
+      const chatting = await chatState()
+      const state = chatting.useChatStore.getState()
+      if (!state.sessions.some((session) => session.id === sessionId)) {
+        return { error: 'SESSION_NOT_FOUND', message: '会话不存在', sessionId }
+      }
+      const waiting = args.waiting !== false
+      const prompt = typeof args.prompt === 'string' ? args.prompt.trim().slice(0, 2000) : ''
+      chatting.setSessionWaitingInput(sessionId, waiting, prompt || undefined)
+      return {
+        ok: true,
+        sessionId,
+        waitingInput: waiting,
+        ...(waiting && prompt ? { prompt } : {}),
+      }
+    },
+  },
 ]
 
 let registered = false
@@ -272,6 +316,7 @@ export const SESSION_TOOL_NAMES = [
   'session_send_message',
   'session_stop',
   'session_set_background',
+  'session_request_user_input',
 ] as const
 
 export { useBackgroundSessions, SESSION_INBOX_FROM }

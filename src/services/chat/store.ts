@@ -107,6 +107,12 @@ type ChatState = {
   activeId: string | null
   /** 正在生成回复的会话 */
   streaming: Record<string, AbortController>
+  /** 回复在后台（非激活会话）完成、用户尚未查看的会话（仅内存） */
+  unreadSessions: Record<string, boolean>
+  /** 回复最终失败（status==='error'）的会话（仅内存；新回复开始/成功完成时清除） */
+  sessionErrors: Record<string, boolean>
+  /** 等待用户输入的会话（仅内存；新消息/新回复开始时清除） */
+  waitingInputSessions: Record<string, { prompt?: string }>
 }
 
 export const useChatStore = create<ChatState>(() => ({
@@ -119,9 +125,20 @@ export const useChatStore = create<ChatState>(() => ({
   sessionSaveErrors: {},
   activeId: null,
   streaming: {},
+  unreadSessions: {},
+  sessionErrors: {},
+  waitingInputSessions: {},
 }))
 
 const { getState: get, setState: set } = useChatStore
+
+/** 返回移除 id 后的 Record；不存在时原样返回（保持引用稳定） */
+const omitSessionKey = <T>(record: Record<string, T>, id: string): Record<string, T> => {
+  if (!Object.hasOwn(record, id)) {
+    return record
+  }
+  return Object.fromEntries(Object.entries(record).filter(([key]) => key !== id))
+}
 
 const sortSessions = (sessions: SessionSummary[]) =>
   [...sessions].sort((a, b) => b.updatedAt - a.updatedAt)
@@ -470,6 +487,9 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
       sessionLoadErrors: {},
       sessionSaveErrors: {},
       activeId: null,
+      unreadSessions: {},
+      sessionErrors: {},
+      waitingInputSessions: {},
     })
     return summaries.length
   } finally {
@@ -537,10 +557,37 @@ export const ensureActiveSession = async (titleHint?: string): Promise<string | 
 export const selectSession = (id: string) => {
   if (!get().importingHistory && get().sessions.some((session) => session.id === id)) {
     touchSession(id)
-    set({ activeId: id })
+    set((state) => ({
+      activeId: id,
+      // 选中会话即视为已读
+      unreadSessions: omitSessionKey(state.unreadSessions, id),
+    }))
     void ensureSessionLoaded(id)
     trimSessionCache()
   }
+}
+
+/**
+ * 设置会话「等待用户输入」状态（供 session_request_user_input 工具与未来审批/澄清工具接入）：
+ * - waiting=true：标记该会话等待用户输入（侧栏状态点橙色，waiting-input 优先级仅次于 error）；
+ * - waiting=false：清除；用户在该会话发送下一条消息（streamReply 开始）时也会自动清除。
+ */
+export const setSessionWaitingInput = (sessionId: string, waiting: boolean, prompt?: string): void => {
+  if (!sessionId || !get().sessions.some((session) => session.id === sessionId)) {
+    return
+  }
+  set((state) => {
+    if (!waiting) {
+      return { waitingInputSessions: omitSessionKey(state.waitingInputSessions, sessionId) }
+    }
+    const normalizedPrompt = prompt?.trim() ?? ''
+    return {
+      waitingInputSessions: {
+        ...state.waitingInputSessions,
+        [sessionId]: normalizedPrompt ? { prompt: normalizedPrompt } : {},
+      },
+    }
+  })
 }
 
 export const renameSession = (id: string, title: string) => {
@@ -602,6 +649,9 @@ const removeSessionData = async (id: string): Promise<boolean> => {
       sessionSaveErrors: Object.fromEntries(
         Object.entries(state.sessionSaveErrors).filter(([key]) => key !== id)
       ),
+      unreadSessions: omitSessionKey(state.unreadSessions, id),
+      sessionErrors: omitSessionKey(state.sessionErrors, id),
+      waitingInputSessions: omitSessionKey(state.waitingInputSessions, id),
       activeId: state.activeId === id ? null : state.activeId,
     }))
     return true
@@ -1430,7 +1480,12 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     noteSessionActivity(sessionId)
   }
   const controller = new AbortController()
-  set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
+  set((state) => ({
+    streaming: { ...state.streaming, [sessionId]: controller },
+    // 新回复开始：清除等待用户输入与上一次的会话异常（下一次失败再标红）
+    waitingInputSessions: omitSessionKey(state.waitingInputSessions, sessionId),
+    sessionErrors: omitSessionKey(state.sessionErrors, sessionId),
+  }))
   let reply = initial
   let frame = 0
   const flush = () => {
@@ -1595,14 +1650,31 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     streamFlushes.delete(sessionId)
     cancelAnimationFrame(frame)
     updateReply(sessionId, reply)
+    const sessionExists = get().sessions.some((session) => session.id === sessionId)
     set((state) => ({
       streaming: Object.fromEntries(
         Object.entries(state.streaming).filter(([id]) => id !== sessionId)
       ),
+      // 状态点来源（优先级 error > waiting-input > streaming > unread > default）：
+      // - error：回复最终 status==='error'（AI-API 异常）→ 标红；用户停止(stopped)/正常完成不算；
+      // - unread：回复正常完成（done）且会话不是当前激活会话 → 标未读（选中会话时清除）；
+      //   streaming 期间不标 unread（优先级 streaming > unread）。
+      ...(sessionExists
+        ? {
+            sessionErrors:
+              reply.status === 'error'
+                ? { ...state.sessionErrors, [sessionId]: true }
+                : omitSessionKey(state.sessionErrors, sessionId),
+            unreadSessions:
+              reply.status === 'done' && state.activeId !== sessionId
+                ? { ...state.unreadSessions, [sessionId]: true }
+                : state.unreadSessions,
+          }
+        : {}),
     }))
     persist(sessionId)
     // P1-5：已删除会话不再因流结束被重新加入后台运行
-    if (get().sessions.some((session) => session.id === sessionId)) {
+    if (sessionExists) {
       noteSessionActivity(sessionId)
     }
   }

@@ -12,7 +12,7 @@
  * 7) session_list 含 background/streaming/runningApps
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -29,6 +29,7 @@ writeFileSync(
   `export * as chatStore from '${root}/src/services/chat/store.ts'
 export * as background from '${root}/src/services/chat/backgroundSessions.ts'
 export * as sessionTools from '${root}/src/services/chat/sessionTools.ts'
+export * as sessionStatus from '${root}/src/services/chat/sessionStatus.ts'
 export * as host from '${root}/src/services/miniapp/host.ts'
 export * as storage from '${root}/src/services/miniapp/storage.ts'
 export * as manager from '${root}/src/services/miniapp/managerTools.ts'
@@ -130,6 +131,7 @@ const {
   dbMock,
   idbMock,
   sessionTools,
+  sessionStatus,
   context,
   miniappTools,
 } = mod
@@ -213,9 +215,9 @@ config.useRuntimeConfig.setState({
   for (const name of sessionTools.SESSION_TOOL_NAMES) {
     assert.ok(names.includes(name), `missing ${name}`)
   }
-  // 工具数：24 trade + 5 someevents + 14 miniapp + 4 session + 7 html（chat store 注册）
-  //       + 5 contacts + 10 dm = 69
-  assert.equal(registry.getRegisteredTools().length, 69, 'tool count 69 (24 trade + 5 events + 14 miniapp + 4 session + 7 html + 5 contacts + 10 dm)')
+  // 工具数：24 trade + 5 someevents + 14 miniapp + 5 session + 7 html（chat store 注册）
+  //       + 5 contacts + 10 dm = 70
+  assert.equal(registry.getRegisteredTools().length, 70, 'tool count 70 (24 trade + 5 events + 14 miniapp + 5 session + 7 html + 5 contacts + 10 dm)')
   assert.ok(summaries.some((t) => t.name === 'miniapp_list' && t.source === 'custom'))
   console.log('OK 2: 注册表工具清单与 listTools 可见')
 }
@@ -347,6 +349,12 @@ globalThis.fetch = async (url, init) => {
   if (u.includes('/v1/messages')) {
     if (fetchMode === 'hold') {
       return new ReadableStreamResponse()
+    }
+    if (fetchMode === 'error') {
+      return new Response(
+        JSON.stringify({ error: { message: 'probe api failure' } }),
+        { status: 500, headers: { 'Content-Type': 'application/json' } }
+      )
     }
     return sseResponse(sseFrames('ok-reply'))
   }
@@ -1201,6 +1209,204 @@ background.closeBackgroundSession(S1)
     'pushChat message appended after load'
   )
   console.log('OK 19: pushChat 显式目标会话未加载时自动加载')
+}
+
+// ---------------------------------------------------------------------------
+// 20. 会话状态点（Owner 2026-12-30）：优先级归约 + unread/error/waiting-input 来源与清除
+//     + session_request_user_input 工具 + 文案/静态 CSS 断言
+// ---------------------------------------------------------------------------
+{
+  // 优先级固定：error > waiting-input > streaming > unread > default（全组合按 resolveSessionStatus 校验）
+  const resolve = sessionStatus.resolveSessionStatus
+  assert.equal(resolve({}), 'default')
+  assert.equal(resolve({ unread: true }), 'unread')
+  assert.equal(resolve({ streaming: true }), 'streaming')
+  assert.equal(resolve({ waitingInput: true }), 'waiting-input')
+  assert.equal(resolve({ error: true }), 'error')
+  assert.equal(resolve({ streaming: true, unread: true }), 'streaming', 'streaming > unread')
+  assert.equal(resolve({ waitingInput: true, streaming: true }), 'waiting-input', 'waiting-input > streaming')
+  assert.equal(resolve({ waitingInput: true, unread: true }), 'waiting-input', 'waiting-input > unread')
+  assert.equal(resolve({ error: true, waitingInput: true }), 'error', 'error > waiting-input')
+  assert.equal(resolve({ error: true, streaming: true, unread: true, waitingInput: true }), 'error', 'error highest')
+  assert.deepEqual(sessionStatus.SESSION_STATUS_PRIORITY, ['error', 'waiting-input', 'streaming', 'unread', 'default'])
+  assert.equal(sessionStatus.sessionStatusLabelKey('default'), 'sessionStatusDefault')
+  assert.equal(sessionStatus.sessionStatusLabelKey('streaming'), 'sessionStatusStreaming')
+  assert.equal(sessionStatus.sessionStatusLabelKey('unread'), 'sessionStatusUnread')
+  assert.equal(sessionStatus.sessionStatusLabelKey('error'), 'sessionStatusError')
+  assert.equal(sessionStatus.sessionStatusLabelKey('waiting-input'), 'sessionStatusWaitingInput')
+
+  // 新建会话：先在 active 时完成一次回复 → 不标 unread、无 error
+  chatStore.newChat()
+  const sRes = await chatStore.runHostChat('状态点会话 H')
+  assert.equal(sRes.ok, true)
+  const H = sRes.sessionId
+  assert.equal(chat.getState().activeId, H)
+  assert.equal(chat.getState().unreadSessions[H], undefined, 'active session reply does not become unread')
+  assert.equal(chat.getState().sessionErrors[H], undefined)
+
+  // 另建一个活跃会话 K，使 H 处于后台（非激活）；H 完成回复 → unread；选中 H → 清除
+  chatStore.newChat()
+  const kRes = await chatStore.runHostChat('状态点活跃会话 K')
+  assert.equal(kRes.ok, true)
+  const K = kRes.sessionId
+  assert.equal(chat.getState().activeId, K)
+  assert.notEqual(chat.getState().activeId, H)
+  assert.equal(chat.getState().unreadSessions[H], undefined)
+  const bgRes = await chatStore.runHostChat('后台完成回复', { sessionId: H })
+  assert.equal(bgRes.ok, true, JSON.stringify(bgRes))
+  assert.equal(chat.getState().activeId, K, 'explicit sessionId does not switch activeId')
+  assert.equal(chat.getState().unreadSessions[H], true, 'background finished reply marks unread')
+  chatStore.selectSession(H)
+  assert.equal(chat.getState().activeId, H)
+  assert.equal(chat.getState().unreadSessions[H], undefined, 'selectSession clears unread')
+
+  // 后台会话回复失败（AI-API 500）→ error；下次新回复开始/成功清除；用户主动停止不算 error
+  chatStore.selectSession(K)
+  fetchMode = 'error'
+  const errRes = await chatStore.runHostChat('后台失败回复', { sessionId: H })
+  fetchMode = 'ok'
+  assert.equal(errRes.ok, false)
+  assert.equal(chat.getState().sessionErrors[H], true, 'status===error marks session error')
+  assert.equal(chat.getState().unreadSessions[H], undefined, 'failed reply does not mark unread')
+  // 新回复开始即清除 error（held 流在 finally 前已清除）
+  fetchMode = 'hold'
+  const recoverRun = chatStore.runHostChat('恢复回复', { sessionId: H })
+  await new Promise((r) => setTimeout(r, 40))
+  assert.equal(chat.getState().sessionErrors[H], undefined, 'new stream start clears session error')
+  if (streamHold) {
+    streamHold.enqueue(new TextEncoder().encode(
+      `event: message\ndata: ${JSON.stringify({ type: 'message_start', message: { id: 'm-rec', model: 'probe-model', usage: {} } })}\n\n` +
+      `event: message\ndata: ${JSON.stringify({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } })}\n\n` +
+      `event: message\ndata: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'recovered' } })}\n\n` +
+      `event: message\ndata: ${JSON.stringify({ type: 'content_block_stop', index: 0 })}\n\n` +
+      `event: message\ndata: ${JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null } })}\n\n` +
+      `event: message\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`
+    ))
+    streamHold.close()
+    streamHold = null
+  }
+  fetchMode = 'ok'
+  const recoverRes = await recoverRun
+  assert.equal(recoverRes.ok, true, JSON.stringify(recoverRes))
+  assert.equal(chat.getState().sessionErrors[H], undefined, 'successful reply keeps error cleared')
+  // 后台成功完成会标 unread（H 非激活）；先选中 H 清除，再测 stopped 不产生 unread/error
+  assert.equal(chat.getState().unreadSessions[H], true, 'recovered background reply marks unread')
+  chatStore.selectSession(H)
+  assert.equal(chat.getState().unreadSessions[H], undefined)
+  // 用户主动停止（stopped）不算 error、也不算 unread
+  chatStore.selectSession(K)
+  fetchMode = 'hold'
+  const stopRun = chatStore.runHostChat('用户停止', { sessionId: H })
+  await new Promise((r) => setTimeout(r, 40))
+  chatStore.stopReply(H)
+  if (streamHold) {
+    try { streamHold.close() } catch {}
+    streamHold = null
+  }
+  await stopRun.catch(() => {})
+  fetchMode = 'ok'
+  assert.equal(chat.getState().sessionErrors[H], undefined, 'stopped reply is not an error')
+  assert.equal(chat.getState().unreadSessions[H], undefined, 'stopped reply is not unread')
+
+  // waiting-input：action + 工具设置/清除；新回复开始自动清除
+  chatStore.selectSession(H)
+  chatStore.setSessionWaitingInput(H, true, '请确认是否继续')
+  assert.deepEqual(chat.getState().waitingInputSessions[H], { prompt: '请确认是否继续' })
+  chatStore.setSessionWaitingInput(H, false)
+  assert.equal(chat.getState().waitingInputSessions[H], undefined)
+  const reqOut = JSON.parse((await registry.executeTool('session_request_user_input', { sessionId: H, prompt: '请选择方案 A/B' })).text)
+  assert.equal(reqOut.ok, true, JSON.stringify(reqOut))
+  assert.equal(reqOut.waitingInput, true)
+  assert.equal(reqOut.prompt, '请选择方案 A/B')
+  assert.deepEqual(chat.getState().waitingInputSessions[H], { prompt: '请选择方案 A/B' })
+  // 工具清除
+  const reqClear = JSON.parse((await registry.executeTool('session_request_user_input', { sessionId: H, waiting: false })).text)
+  assert.equal(reqClear.ok, true)
+  assert.equal(reqClear.waitingInput, false)
+  assert.equal(chat.getState().waitingInputSessions[H], undefined)
+  // 不存在会话 / 非法 waiting
+  const reqMissing = JSON.parse((await registry.executeTool('session_request_user_input', { sessionId: 'no-such-session', prompt: 'x' })).text)
+  assert.equal(reqMissing.error, 'SESSION_NOT_FOUND')
+  const reqBad = await registry.executeTool('session_request_user_input', { sessionId: H, waiting: 'yes' })
+  assert.equal(reqBad.ok, false)
+  assert.equal(reqBad.error, 'E_VALIDATION')
+  // 新回复开始自动清除 waiting-input
+  const reqAgain = JSON.parse((await registry.executeTool('session_request_user_input', { sessionId: H, prompt: '等待中' })).text)
+  assert.equal(reqAgain.ok, true)
+  assert.ok(chat.getState().waitingInputSessions[H])
+  chatStore.selectSession(K)
+  fetchMode = 'hold'
+  const waitingRun = chatStore.runHostChat('触发新回复', { sessionId: H })
+  await new Promise((r) => setTimeout(r, 40))
+  assert.equal(chat.getState().waitingInputSessions[H], undefined, 'new stream start clears waiting-input')
+  if (streamHold) {
+    streamHold.enqueue(new TextEncoder().encode(
+      `event: message\ndata: ${JSON.stringify({ type: 'message_start', message: { id: 'm-w', model: 'probe-model', usage: {} } })}\n\n` +
+      `event: message\ndata: ${JSON.stringify({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } })}\n\n` +
+      `event: message\ndata: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'w' } })}\n\n` +
+      `event: message\ndata: ${JSON.stringify({ type: 'content_block_stop', index: 0 })}\n\n` +
+      `event: message\ndata: ${JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null } })}\n\n` +
+      `event: message\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`
+    ))
+    streamHold.close()
+    streamHold = null
+  }
+  fetchMode = 'ok'
+  await waitingRun.catch(() => {})
+
+  // 事件注入/后台 push-chat 产生回复也算 unread（后台非激活会话场景已由 runHostChat 显式 sessionId 覆盖）
+  chatStore.selectSession(K)
+  const pushed = await chatStore.pushChatFromMiniApp('pushchat 后台回复', undefined, H)
+  assert.equal(pushed, true)
+  await new Promise((r) => setTimeout(r, 120))
+  assert.equal(chat.getState().unreadSessions[H], true, 'pushChat background reply marks unread')
+
+  // 删除会话清理未读/异常/等待输入状态
+  chatStore.setSessionWaitingInput(H, true, '删除前')
+  const removed = await chatStore.removeSession(H)
+  assert.equal(removed, true)
+  assert.equal(chat.getState().unreadSessions[H], undefined, 'removeSession clears unread')
+  assert.equal(chat.getState().sessionErrors[H], undefined, 'removeSession clears sessionErrors')
+  assert.equal(chat.getState().waitingInputSessions[H], undefined, 'removeSession clears waitingInputSessions')
+
+  // 静态断言：SessionItem 单状态点 data-status 五态 + CSS 令牌/prefers-reduced-motion；zh/en 文案无旧「后台运行」分区/徽标残留
+  const sessionItemSrc = readFileSync(path.join(root, 'src/components/sider/SessionItem.tsx'), 'utf8')
+  const sessionItemCss = readFileSync(path.join(root, 'src/components/sider/SessionItem.module.css'), 'utf8')
+  const zhSrc = readFileSync(path.join(root, 'src/i18n/zh.ts'), 'utf8')
+  const enSrc = readFileSync(path.join(root, 'src/i18n/en.ts'), 'utf8')
+  assert.ok(sessionItemSrc.includes('data-testid="session-status-dot"'), 'single status dot testid')
+  assert.ok(sessionItemSrc.includes('data-status={status}'), 'status dot carries data-status')
+  assert.ok(!sessionItemSrc.includes('session-bg-badge'), 'old bg badge removed')
+  assert.ok(!sessionItemSrc.includes('styles.streamDot'), 'old streamDot removed')
+  assert.ok(!sessionItemSrc.includes('styles.bgBadge'), 'old bgBadge removed')
+  assert.ok(!sessionItemCss.includes('.streamDot'), 'old streamDot CSS removed')
+  assert.ok(!sessionItemCss.includes('.bgBadge'), 'old bgBadge CSS removed')
+  assert.ok(sessionItemSrc.includes('resolveSessionStatus'), 'SessionItem resolves status via priority helper')
+  for (const status of ['default', 'streaming', 'unread', 'error', 'waiting-input']) {
+    assert.ok(
+      status === 'default' || sessionItemCss.includes(`[data-status='${status}']`),
+      `CSS has data-status selector for ${status}`
+    )
+  }
+  assert.ok(sessionItemCss.includes('--dsw-alias-brand-primary'), 'default/streaming uses brand token')
+  assert.ok(sessionItemCss.includes('--dsw-alias-state-success-primary'), 'unread uses success token')
+  assert.ok(sessionItemCss.includes('--dsw-alias-state-error-primary'), 'error uses error token')
+  assert.ok(sessionItemCss.includes('--dsw-alias-state-warning-primary'), 'waiting-input uses warning token')
+  assert.ok(sessionItemCss.includes('prefers-reduced-motion: reduce'), 'reduced motion disables breathing')
+  assert.ok(sessionItemCss.includes('animation: breathing'), 'streaming breathes')
+  assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(sessionItemCss.replace(/\/\*[\s\S]*?\*\//g, '')), 'no hardcoded hex in SessionItem CSS')
+  // 文案改名：zh/en 同步、无旧「后台运行」/Background running 分区与徽标残留
+  assert.ok(zhSrc.includes("backgroundSectionTitle: '运行中'"), 'zh section renamed to 运行中')
+  assert.ok(enSrc.includes("backgroundSectionTitle: 'Running'"), 'en section renamed to Running')
+  assert.ok(zhSrc.includes("sessionBackgroundBadge: '·'"), 'zh badge is dot')
+  assert.ok(enSrc.includes("sessionBackgroundBadge: '·'"), 'en badge is dot')
+  for (const oldText of ["'后台运行'", "'固定到后台运行'", "'取消后台运行'", "'关闭后台运行'", "'关闭后台运行（会话保留在普通列表）'"]) {
+    assert.ok(!zhSrc.includes(oldText), `zh no old wording ${oldText}`)
+  }
+  for (const oldText of ["'Background running'", "'Pin to background'", "'Unpin from background'", "'Close background run'", "'Close background run (chat stays in the normal list)'"]) {
+    assert.ok(!enSrc.includes(oldText), `en no old wording ${oldText}`)
+  }
+  console.log('OK 20: 状态点优先级/未读/异常/等待输入/工具/文案与静态 CSS 断言')
 }
 
 globalThis.fetch = baseFetch

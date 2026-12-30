@@ -8,7 +8,12 @@ import {
   IconPinOutline16,
   IconTrashOutline16,
 } from '../base/icons.js'
-import { renameSession, selectSession } from '../../services/chat/store.js'
+import { renameSession, selectSession, useChatStore } from '../../services/chat/store.js'
+import {
+  resolveSessionStatus,
+  sessionStatusLabelKey,
+  type SessionStatus,
+} from '../../services/chat/sessionStatus.js'
 import {
   closeBackgroundSession,
   pinBackgroundSession,
@@ -32,9 +37,9 @@ export const SessionItem = memo(function SessionItem({
   session: SessionSummary
   active: boolean
   onDelete: () => void
-  /** 位于「后台运行」分区时显示后台徽标与关闭后台运行按钮 */
+  /** 位于「运行中」分区时显示状态点与关闭运行中按钮 */
   background?: boolean
-  /** 该会话正在生成回复（可选状态点） */
+  /** 该会话正在生成回复（状态点呼吸） */
   streaming?: boolean
   /** 该会话正在运行的小程序数量（可选徽标） */
   runningApps?: number
@@ -42,6 +47,25 @@ export const SessionItem = memo(function SessionItem({
   const t = useTranslate()
   const [editing, setEditing] = useState(false)
   const isBackground = useBackgroundSessions((state) => state.ids.includes(session.id))
+  // 会话状态点来源（优先级见 sessionStatus.ts：error > waiting-input > streaming > unread > default）
+  const unread = useChatStore((state) => state.unreadSessions[session.id] === true)
+  const hasError = useChatStore(
+    (state) =>
+      state.sessionErrors[session.id] === true || state.sessionLoadErrors[session.id] === true
+  )
+  const waitingInputEntry = useChatStore((state) =>
+    Object.hasOwn(state.waitingInputSessions, session.id)
+      ? state.waitingInputSessions[session.id]
+      : undefined
+  )
+  const waitingInput = waitingInputEntry !== undefined
+  const status: SessionStatus = resolveSessionStatus({ error: hasError, waitingInput, streaming, unread })
+  // 状态点只替代原「运行中分区徽标 + streamDot」：运行中分区的会话始终显示；普通列表仅在
+  // 有状态信号（输出中/未读/异常/等待输入）时显示，避免给全部普通会话铺蓝点。
+  const showStatusDot = background || status !== 'default'
+  const statusLabel = t(sessionStatusLabelKey(status))
+  const statusTitle =
+    status === 'waiting-input' && waitingInputEntry?.prompt ? waitingInputEntry.prompt : statusLabel
   const displayTitle = session.title || t('untitledChat')
 
   if (editing) {
@@ -82,17 +106,14 @@ export const SessionItem = memo(function SessionItem({
       onClick={selectCurrent}
     >
       <div className={styles.titleRow}>
-        {background ? (
-          <span className={styles.bgBadge} data-testid="session-bg-badge">
-            <span className={styles.bgDot} aria-hidden="true" />
-            {t('sessionBackgroundBadge')}
-          </span>
-        ) : null}
-        {streaming ? (
+        {showStatusDot ? (
           <span
-            className={styles.streamDot}
-            aria-label={t('messageThinking')}
-            title={t('messageThinking')}
+            className={styles.statusDot}
+            data-testid="session-status-dot"
+            data-status={status}
+            role="status"
+            aria-label={statusLabel}
+            title={statusTitle}
           />
         ) : null}
         <div className={styles.title}>{displayTitle}</div>

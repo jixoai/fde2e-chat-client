@@ -39,7 +39,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const backgroundSessions = useMemo(() => {
     const byId = new Map(sessions.map((session) => [session.id, session]))
     const list: SessionSummary[] = []
-    // 最新加入后台运行的会话排在最上面
+    // 最新加入运行中分区的会话排在最上面
     for (let i = backgroundIds.length - 1; i >= 0; i -= 1) {
       const found = byId.get(backgroundIds[i] ?? '')
       if (found) {
