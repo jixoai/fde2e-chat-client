@@ -612,3 +612,59 @@ export const IconNoticeHintOutline16 = () => (
     <path d="M6.5 12.4h3M7.1 14h1.8" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
   </svg>
 )
+
+/** 消息：圆角对话气泡（单色 16px currentColor） */
+export const IconMessageOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path
+      d="M8 1.6c-3.6 0-6.4 2.6-6.4 5.9 0 1.35.47 2.6 1.28 3.6L2.2 13.9l3.01-.95c.85.3 1.8.45 2.79.45 3.6 0 6.4-2.6 6.4-5.9S11.6 1.6 8 1.6Z"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinejoin="round"
+    />
+    <circle cx="5.4" cy="7.5" r="0.9" fill="currentColor" />
+    <circle cx="8" cy="7.5" r="0.9" fill="currentColor" />
+    <circle cx="10.6" cy="7.5" r="0.9" fill="currentColor" />
+  </svg>
+)
+
+/** 添加：加号（单色 16px currentColor） */
+export const IconPlusOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path d="M7.35 2.5h1.3v4.85h4.85v1.3H8.65v4.85h-1.3V8.65H2.5V7.35h4.85V2.5Z" fill="currentColor" />
+  </svg>
+)
+
+/** 返回：左箭头（单色 16px currentColor） */
+export const IconArrowLeftOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path
+      d="M7.1 3.2 2.3 8l4.8 4.8.95-.95L4.6 8.6h8.9V7.4H4.6l3.45-3.25-.95-.95Z"
+      fill="currentColor"
+    />
+  </svg>
+)
+
+/** 已读：双对勾（单色 16px currentColor） */
+export const IconCheckDoubleOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path
+      d="M6.5 11.3 2.2 7l1-1 3.3 3.3L12.4 3.4l1 1-6.9 6.9Z"
+      fill="currentColor"
+    />
+    <path
+      d="M12.9 11.3 9.2 7.6l.95-.95 2.75 2.75 3.5-3.5.95.95-4.45 4.45Z"
+      fill="currentColor"
+    />
+  </svg>
+)
+
+/** 撤回：向左回转箭头（单色 16px currentColor） */
+export const IconRecallOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path
+      d="M6.4 3.2 2.2 7.4l4.2 4.2.95-.95L4.6 7.9h4.6c2.05 0 3.6 1.55 3.6 3.5v.6h1.3v-.6c0-2.7-2.15-4.7-4.9-4.7H4.6l2.75-2.55-.95-.95Z"
+      fill="currentColor"
+    />
+  </svg>
+)

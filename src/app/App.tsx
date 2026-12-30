@@ -36,6 +36,7 @@ import { MiniAppPanel } from '../components/miniapp/MiniAppPanel.js'
 import { MiniAppDebug } from '../components/miniapp/MiniAppDebug.js'
 import { TradePanel } from '../components/trade/TradePanel.js'
 import { TradeDialogs } from '../components/trade/TradeDialogs.js'
+import { MessagesPanel } from '../components/dm/MessagesPanel.js'
 import { Toast } from '../components/base/Toast.js'
 import { Function } from 'kubai-icons-react'
 import { Tooltip } from '../components/base/Tooltip.js'
@@ -283,6 +284,7 @@ export const App = () => {
       <MiniAppDebug />
       <TradePanel />
       <TradeDialogs />
+      <MessagesPanel />
       <Toast />
     </>
   )

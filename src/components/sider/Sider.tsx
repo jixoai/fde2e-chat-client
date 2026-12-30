@@ -1,7 +1,7 @@
 import clsx from 'clsx'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import { IconAccountOutline16, IconPanelLeftOutline16, IconSettingsOutline16, IconTradeOutline16, NewChatIcon } from '../base/icons.js'
+import { IconAccountOutline16, IconMessageOutline16, IconPanelLeftOutline16, IconSettingsOutline16, IconTradeOutline16, NewChatIcon } from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
 import { newChat, removeSession, useChatStore } from '../../services/chat/store.js'
@@ -15,7 +15,8 @@ import { showToast } from '../base/toastState.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { HIVE_ENABLED, useRuntimeConfig } from '../../services/config.js'
 import { openHiveAccount, openHiveLogin } from '../auth/hiveAuthState.js'
-import { openTradePanel } from '../trade/tradeUiState.js'
+import { closeTradePanel, openTradePanel } from '../trade/tradeUiState.js'
+import { closeMessagesPanel, openMessagesPanel } from '../dm/dmUiState.js'
 import { BrandMark } from '../base/BrandMark.js'
 import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
 import { SessionItem } from './SessionItem.js'
@@ -146,8 +147,26 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         <button
           type="button"
           className={styles.settings}
+          data-testid="open-messages-panel"
+          onClick={() => {
+            closeTradePanel()
+            openMessagesPanel()
+            if (mobile) {
+              closeMobileSider()
+            }
+          }}
+        >
+          <span className={styles.settingsIcon}>
+            <IconMessageOutline16 />
+          </span>
+          <span className={styles.settingsLabel}>{t('dmEntry')}</span>
+        </button>
+        <button
+          type="button"
+          className={styles.settings}
           data-testid="open-trade-panel"
           onClick={() => {
+            closeMessagesPanel()
             openTradePanel()
             if (mobile) {
               closeMobileSider()
