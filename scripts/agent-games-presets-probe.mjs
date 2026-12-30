@@ -456,6 +456,7 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       assert.equal(moveEvent.notice.name, '红方走棋', `xiangqi human move event name: ${JSON.stringify(moveEvent.notice)}`)
       assert.ok(moveEvent.notice.shortDescription.includes('红方'), `xiangqi move event shortDescription: ${moveEvent.notice.shortDescription}`)
       assert.ok(moveEvent.notice.description.includes('FEN：'), 'xiangqi move event description includes FEN')
+      assert.ok(!/请调用.*工具/.test(moveEvent.notice.description), 'xiangqi human event description 不得含工具调用指令')
       assert.equal(moveEvent.options.run, false, '人类走棋事件 run:false（仅写卡片不触发模型行动）')
       assert.equal(moveEvent.notice.instanceId, '11111111-1111-4111-8111-111111111111', 'xiangqi event includes instanceId from FDE2E_HOST.instanceId')
       const notice = noticesAfterHuman[1].notice
@@ -466,6 +467,7 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       assert.ok(notice.description.includes('FEN：'), 'xiangqi description includes FEN')
       assert.ok(!/思考中/.test(notice.text) && !/思考中/.test(notice.description), 'xiangqi notice 不再含「思考中」状态文案')
       assert.ok(notice.command.includes('请调用本小程序的 move 语义工具'), 'notice.command 应指示调用 move 语义工具')
+      assert.ok(!/请调用.*语义工具|请调用.*工具/.test(notice.description), 'xiangqi description 不得含工具调用指令（只放 command）')
       assert.ok(notice.command.includes('app_*_analyze'), 'notice.command 应提及 analyze 工具')
       assert.ok(notice.command.includes('FEN：'), 'notice.command 应含 FEN')
       assert.ok(notice.command.includes('instanceId=11111111-1111-4111-8111-111111111111'), 'xiangqi command 应提示带 instanceId=<uuid>')
@@ -553,6 +555,7 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       assert.equal(gmHumanEvent.notice.kind, 'move')
       assert.ok(gmHumanEvent.notice.shortDescription.includes('黑方') && gmHumanEvent.notice.shortDescription.includes('第 1 手'), `gomoku human move shortDescription: ${gmHumanEvent.notice.shortDescription}`)
       assert.ok(gmHumanEvent.notice.description.includes('当前棋盘'), 'gomoku human move description includes board')
+      assert.ok(!/请调用.*工具/.test(gmHumanEvent.notice.description), 'gomoku human event description 不得含工具调用指令')
       assert.equal(gmHumanEvent.options.run, false, '人类落子事件 run:false')
       assert.equal(gmHumanEvent.notice.instanceId, '22222222-2222-4222-8222-222222222222', 'gomoku event includes instanceId')
       const gmNotice = gmNotices.find((item) => item.notice.name === '白方落子').notice
@@ -563,6 +566,7 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       assert.ok(gmNotice.description.includes('当前棋盘'), 'gomoku AI notice description includes board')
       assert.ok(!/思考中/.test(gmNotice.text) && !/思考中/.test(gmNotice.description), 'gomoku AI notice 不再含「思考中」')
       assert.ok(gmNotice.command.includes('请调用本小程序的 place 语义工具'), 'gomoku command 应指示调用 place')
+      assert.ok(!/请调用.*语义工具|请调用.*工具/.test(gmNotice.description), 'gomoku description 不得含工具调用指令')
       assert.ok(gmNotice.command.includes('app_*_analyze'), 'gomoku command 应提及 analyze')
       assert.ok(gmNotice.command.includes('instanceId=22222222-2222-4222-8222-222222222222'), 'gomoku command 应提示带 instanceId=<uuid>')
       assert.ok(Buffer.byteLength(gmNotice.command, 'utf8') <= 2048, `gomoku command ≤ 2KB: ${Buffer.byteLength(gmNotice.command, 'utf8')}`)

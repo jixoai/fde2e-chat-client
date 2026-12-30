@@ -7498,7 +7498,7 @@ html[data-game="guandan"] .top-right {
     const phaseName = game.phase === "tribute" ? "进贡" : game.phase === "returning" ? "还贡" : "出牌";
     const name = seatName(actor) + phaseName;
     const shortDesc = "轮到" + seatName(actor) + phaseName + " · 手牌 " + game.hands[actor].length + " 张 · 级牌 " + rankLabel(game.levelRank);
-    const desc = shortDesc + "（" + seatName(actor) + "为智能体（AI），请调用 " + (game.phase === "tribute" ? "tribute" : game.phase === "returning" ? "return" : "play/pass") + " 语义工具）；各座位手牌 " + game.hands.map((hand, seat) => seatName(seat) + " " + hand.length + " 张").join("、") + (game.lastPlay ? "；上一手 " + seatName(game.lastPlay.seat) + " " + comboLabel(game.lastPlay.combo) : "");
+    const desc = shortDesc + "（" + seatName(actor) + "为智能体（AI））；各座位手牌 " + game.hands.map((hand, seat) => seatName(seat) + " " + hand.length + " 张").join("、") + (game.lastPlay ? "；上一手 " + seatName(game.lastPlay.seat) + " " + comboLabel(game.lastPlay.combo) : "");
     const payload = { app: "guandan-3d", name, shortDescription: shortDesc, description: desc, text: shortDesc, kind: "move", command };
     const id = currentInstanceId();
     if (id) payload.instanceId = id;

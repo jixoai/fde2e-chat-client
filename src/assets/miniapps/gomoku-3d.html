@@ -2293,7 +2293,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
         ...(currentInstanceId() ? { instanceId: currentInstanceId() } : {}),
         name: "白方落子",
         shortDescription: "轮到白方落子 · 第 " + (state.history.length + 1) + " 手",
-        description: "轮到白方落子（白方为智能体（AI），请调用 place 工具落子）；当前棋盘（B=黑，W=白，.=空）：\n" + buildBoardRowsText(state.cells),
+        description: "轮到白方落子（白方为智能体（AI））；当前棋盘（B=黑，W=白，.=空）：\n" + buildBoardRowsText(state.cells),
         text: "轮到白方落子 · 第 " + (state.history.length + 1) + " 手",
         kind: "move",
         command: buildAiNoticeCommand()
