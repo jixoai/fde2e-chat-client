@@ -72,17 +72,27 @@ if (testFiles.length === 0) {
 
 let status = 0
 try {
+  // P2-10：不能继承 NODE_TEST_CONTEXT（否则内层 `node --test` 被当成递归调用而 skip，外层恒 PASS 假绿）
+  const childEnv = { ...process.env }
+  delete childEnv.NODE_TEST_CONTEXT
   execFileSync(process.execPath, ['--test', ...testFiles], {
     cwd: root,
     stdio: 'inherit',
-    env: process.env,
+    env: childEnv,
   })
 } catch (error) {
-  status = typeof error.status === 'number' ? error.status : 1
+  status = typeof error.status === 'number' && error.status !== 0 ? error.status : 1
 } finally {
   rmSync(outDir, { recursive: true, force: true })
 }
 if (existsSync(outDir)) {
   rmSync(outDir, { recursive: true, force: true })
 }
-process.exit(status)
+if (status !== 0) {
+  // 在 `node --test scripts/lint-runtime.test.mjs` 外层也必须是失败（不能 exit 0 吞掉）
+  if (process.env.NODE_TEST_CONTEXT) {
+    throw new Error(`lint-runtime tests failed (exit ${status})`)
+  }
+  process.exit(status)
+}
+process.exitCode = 0

@@ -545,6 +545,62 @@ const HTML_EDIT = `<!doctype html>
   assert.ok(!dupHtml.includes('dup'))
   assert.equal((dupHtml.match(/ONE/g) ?? []).length, 2)
 
+  // ---------------------------------------------------------------
+  // P1-5：行范围替换不得被 readLineRange 的读上限（400 行/64KB）静默截断
+  // ---------------------------------------------------------------
+  {
+    const lines = ['<!doctype html>', '<html>', '<body>']
+    for (let i = 4; i <= 702; i += 1) {
+      lines.push(`<p>line-${i}</p>`)
+    }
+    lines.push('</body>', '</html>')
+    const bigHtml = lines.join('\n')
+    const bigCreated = await execute('miniapp_create', { html: bigHtml, name: 'big-range-app' })
+    assert.equal(bigCreated.outcome.ok, true, bigCreated.outcome.text)
+    const bigId = bigCreated.json.id
+    const bigTotal = (await execute('miniapp_read_metadata', { id: bigId })).json.lineCount
+    assert.ok(bigTotal >= 702, `big file line count (got ${bigTotal})`)
+    const rangeRep = await execute('miniapp_replace', { id: bigId, startLine: 1, endLine: 500, new: '<p>replacement-block</p>' })
+    assert.equal(rangeRep.outcome.ok, true, rangeRep.outcome.text)
+    assert.equal(rangeRep.json.ok, true, '500-line range replace succeeds')
+    assert.equal(rangeRep.json.replaced, 500, 'replaced must be 500 (not truncated to 400)')
+    const bigAfter = JSON.parse((await registry.executeTool('miniapp_get', { id: bigId, includeHtml: true })).text).html
+    assert.ok(bigAfter.includes('replacement-block'), 'new content present')
+    assert.ok(!bigAfter.includes('line-401'), 'old line 401 replaced (would survive if truncated at 400)')
+    assert.ok(!bigAfter.includes('line-500'), 'old line 500 replaced')
+    assert.ok(bigAfter.includes('line-501'), 'old line 501 survives')
+    assert.ok(bigAfter.includes('line-702'), 'old line 702 survives')
+    // 超过 MAX_REPLACE_LINES（2000）→ 明确 E_VALIDATION，不静默截断
+    const lines2 = ['<!doctype html>', '<html>', '<body>']
+    for (let i = 4; i <= 2100; i += 1) lines2.push(`<p>row-${i}</p>`)
+    lines2.push('</body>', '</html>')
+    const hugeCreated = await execute('miniapp_create', { html: lines2.join('\n'), name: 'huge-range-app' })
+    const hugeId = hugeCreated.json.id
+    const overRange = await execute('miniapp_replace', { id: hugeId, startLine: 1, endLine: 2001, new: 'x' })
+    assert.equal(overRange.json.error, 'E_VALIDATION', 'range > MAX_REPLACE_LINES → explicit E_VALIDATION')
+    assert.match(overRange.json.message, /最多替换/)
+  }
+
+  // ---------------------------------------------------------------
+  // P2-1：范围中 new:'' 删除该范围行（不留空行）
+  // ---------------------------------------------------------------
+  {
+    const delApp = await execute('miniapp_create', {
+      html: '<!doctype html>\n<html>\n<body>\n<p>a</p>\n<p>b</p>\n<p>c</p>\n</body>\n</html>',
+      name: 'delete-range-app',
+    })
+    const delId = delApp.json.id
+    const beforeCount = (await execute('miniapp_read_metadata', { id: delId })).json.lineCount
+    const delRes = await execute('miniapp_replace', { id: delId, startLine: 4, endLine: 4, new: '' })
+    assert.equal(delRes.outcome.ok, true, delRes.outcome.text)
+    assert.equal(delRes.json.replaced, 1)
+    assert.equal(delRes.json.totalLines, beforeCount - 1, 'new:"" middle range removes the line (line count - 1)')
+    const delHtml = JSON.parse((await registry.executeTool('miniapp_get', { id: delId, includeHtml: true })).text).html
+    const delLines = delHtml.split('\n')
+    assert.equal(delLines[3], '<p>b</p>', 'line after deleted range shifts into its slot (no blank line left)')
+    assert.ok(!delHtml.includes('<p>a</p>'), 'deleted line gone')
+  }
+
   console.log('OK 2: read_metadata / read_lines / replace（old+范围+all）/ insert / append（含错误码与原子性）')
 }
 
@@ -587,7 +643,30 @@ const HTML_EDIT = `<!doctype html>
   // 范围过滤（line 边界）
   assert.equal(lintBridge.diagnosticInLineRange(many[0], 1, 1), true)
   assert.equal(lintBridge.diagnosticInLineRange(many[0], 2, 5), false)
-  console.log('OK 3: lint 自动返回形状（0 诊断/不可用/截断/范围过滤）')
+  // P1-3：runner 抛错 → available:false（绝不伪装成 available:true, diagnostics:[] 干净结果）
+  lintBridge.setLintRunner(async () => {
+    throw new Error('simulated engine failure')
+  })
+  const threw = await lintBridge.lintForHtml(HTML_EDIT)
+  assert.equal(threw.available, false, 'throwing runner → available:false')
+  assert.equal(threw.count, 0)
+  assert.equal(threw.diagnostics.length, 0)
+  assert.ok(
+    typeof threw.error === 'string' && threw.error.includes('simulated engine failure'),
+    `throwing runner error preserved (got ${JSON.stringify(threw.error)})`
+  )
+  // 工具层：writeResult / read_metadata 同样反映 available:false + error
+  const metaThrew = await execute('miniapp_read_metadata', { id: created.json.id })
+  assert.equal(metaThrew.json.lint.available, false, 'read_metadata lint available:false on throw')
+  assert.ok(metaThrew.json.lint.error?.includes('simulated engine failure'))
+  // runner 返回 {diagnostics, error}（部分来源失败）→ available:false 且 error 保留
+  lintBridge.setLintRunner(async () => ({ diagnostics: [], error: 'biome wasm init failed' }))
+  const partial = await lintBridge.lintForHtml(HTML_EDIT)
+  assert.equal(partial.available, false, 'runner error → available:false')
+  assert.equal(partial.error, 'biome wasm init failed', 'LintResult.error preserved in summary')
+  // 恢复
+  lintBridge.setLintRunner(async () => ({ diagnostics: [] }))
+  console.log('OK 3: lint 自动返回形状（0 诊断/不可用/截断/范围过滤/runner throw→available:false）')
 }
 
 // ===========================================================================

@@ -100,7 +100,7 @@ const ENV_NOTE =
   '小程序运行在类手机窗口（移动端竖屏全屏约 390×844；桌面端约 480px 宽侧栏、高约 900）：默认按竖屏/窄屏做响应式适配（100dvh/svh、clamp、竖屏媒体查询），不要假设宽屏桌面；可用 FDE2E_HOST.env 获取实时容器尺寸。'
 
 const LINT_NOTE =
-  '结果自动附 lint 诊断 {available,count,bySeverity:{error,warning,info},diagnostics(前 20 条),truncated?}（source html|javascript|css，1-based 行号）。'
+  '结果自动附 lint 诊断 {available,count,bySeverity:{error,warning,info},diagnostics(前 20 条),truncated?,error?}（source html|javascript|css，1-based 行号）；lint 引擎不可用/抛错时 available:false 并保留 error，不会伪装成无诊断。'
 
 // ---------------------------------------------------------------------------
 // 源码行操作（1-based 行号；LF/CRLF 统一按 \n 拆分，保留原始换行类型）
@@ -595,7 +595,7 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
     description:
       `编辑小程序源码（两种模式，保持 id 不变；重新校验+注入+写库+同步运行实例；失败不修改原记录）：
 1) 精确文本替换：{id, old, new}（默认只替换首次出现；old 找不到返回 NOT_FOUND 且提示用 miniapp_read_lines 查看；可选 all:true 替换全部、occurrence:N 指定第 N 次）；
-2) 按行范围替换：{id, startLine, endLine, new}（或 range:{start,end}；1-based 闭区间，endLine 可为空串删除该范围；行号越界返回 E_VALIDATION）。
+2) 按行范围替换：{id, startLine, endLine, new}（或 range:{start,end}；1-based 闭区间；new 为空串删除该范围；范围最多 2000 行，超出返回 E_VALIDATION；行号越界返回 E_VALIDATION；不套用 read_lines 的 400 行/64KB 读上限）。
 返回 {ok:true,id,replaced,totalLines,lint} 或 {error:"MINIAPP_NOT_FOUND"|"E_VALIDATION"|"NOT_FOUND"|校验错误码,message}。${LINT_NOTE}${ENV_NOTE}`,
     inputSchema: {
       type: 'object',
@@ -691,49 +691,64 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
           replaced = 1
         }
       } else {
+        // 范围替换使用独立的范围解析：不套用 readLineRange 的读上限（400 行/64KB）截断，
+        // 超长范围必须完整替换或明确报错，绝不静默截断。
         const rangeStartRaw = args.range && typeof args.range === 'object'
           ? (args.range as { start?: unknown }).start
           : args.startLine
         const rangeEndRaw = args.range && typeof args.range === 'object'
           ? (args.range as { end?: unknown }).end
           : args.endLine
-        const range = readLineRange(record.html, rangeStartRaw, rangeEndRaw)
-        if (!range.ok) {
-          return { error: range.code, message: range.message }
-        }
-        // 范围替换不做越界 clamp：行号超出文件末尾一律 E_VALIDATION（避免静默截断范围导致误删/误改）
-        const requestedEnd = Number(
-          args.range && typeof args.range === 'object'
-            ? (args.range as { end?: unknown }).end
-            : args.endLine
-        )
-        if (!Number.isInteger(requestedEnd) || requestedEnd < range.start || requestedEnd > range.totalLines) {
-          return {
-            error: 'E_VALIDATION',
-            message: `endLine 超出范围：允许 ${range.start}..${range.totalLines}（文件共 ${range.totalLines} 行）`,
-          }
-        }
-        if (range.end - range.start + 1 > MAX_REPLACE_LINES) {
-          return {
-            error: 'E_VALIDATION',
-            message: `单次最多替换 ${MAX_REPLACE_LINES} 行（当前 ${range.end - range.start + 1} 行）`,
-          }
-        }
         const split = splitLines(record.html)
-        const before = split.lines.slice(0, range.start - 1)
-        const after = split.lines.slice(range.end)
-        const insertedLines = nextText.replace(/\r\n/g, '\n').split('\n')
-        // 允许 new 为空串且范围覆盖到文件末尾（纯删除）
-        const nextLines =
-          nextText === '' && range.end === split.lines.length
-            ? [...before]
-            : [...before, ...insertedLines, ...after]
+        const totalLines = split.lines.length
+        const startNum = typeof rangeStartRaw === 'number' ? rangeStartRaw : Number(rangeStartRaw)
+        if (!Number.isFinite(startNum) || !Number.isInteger(startNum) || startNum < 1) {
+          return { error: 'E_VALIDATION', message: 'startLine 必须是整数行号（≥1，1-based）' }
+        }
+        if (rangeEndRaw === undefined || rangeEndRaw === null) {
+          return { error: 'E_VALIDATION', message: '按行范围替换需要 endLine（或 range.end）' }
+        }
+        const endNum = typeof rangeEndRaw === 'number' ? rangeEndRaw : Number(rangeEndRaw)
+        if (!Number.isFinite(endNum) || !Number.isInteger(endNum)) {
+          return { error: 'E_VALIDATION', message: 'endLine 必须是整数行号' }
+        }
+        if (totalLines === 0) {
+          return { error: 'E_VALIDATION', message: '文件为空，没有可替换行' }
+        }
+        if (startNum > totalLines) {
+          return {
+            error: 'E_VALIDATION',
+            message: `startLine 超出范围：文件共 ${totalLines} 行（行号 1-based，≤ ${totalLines}）`,
+          }
+        }
+        if (endNum < startNum) {
+          return { error: 'E_VALIDATION', message: 'endLine 必须 ≥ startLine' }
+        }
+        if (endNum > totalLines) {
+          return {
+            error: 'E_VALIDATION',
+            message: `endLine 超出范围：允许 ${startNum}..${totalLines}（文件共 ${totalLines} 行）`,
+          }
+        }
+        const rangeCount = endNum - startNum + 1
+        if (rangeCount > MAX_REPLACE_LINES) {
+          return {
+            error: 'E_VALIDATION',
+            message: `单次最多替换 ${MAX_REPLACE_LINES} 行（当前请求 ${rangeCount} 行）`,
+          }
+        }
+        const before = split.lines.slice(0, startNum - 1)
+        const after = split.lines.slice(endNum)
+        // P2-1：new 为空串且命中文件末尾仍按范围删除；修正：空 new 一律删除该范围（不插入空行）
+        const deleteRange = nextText === ''
+        const insertedLines = deleteRange ? [] : nextText.replace(/\r\n/g, '\n').split('\n')
+        const nextLines = [...before, ...insertedLines, ...after]
         nextHtml = joinLines(
           nextLines,
           split.eol,
-          nextText === '' && range.end === split.lines.length ? false : split.trailingNewline
+          deleteRange && endNum === totalLines ? false : split.trailingNewline
         )
-        replaced = range.end - range.start + 1
+        replaced = rangeCount
       }
       const updated = await replaceMiniAppHtml(id, nextHtml)
       if (!updated.ok) {

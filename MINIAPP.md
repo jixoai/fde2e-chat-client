@@ -69,6 +69,10 @@ window.FDE2E_HOST.pushChat("来自小程序的消息", { system: "可选" });
 // triggers the model turn / enters model context (projection text unchanged), but it is NOT
 // rendered as a card in the chat message list (the UI filters hidden notices; no card click
 // focus). `hidden` is independent of `run` (hidden triggers normally use run:true).
+// HIDDEN + run:false semantics (explicit): the notice is written to the session as a user
+// message (and enters model context on later turns) but renders NO card and triggers NO model
+// turn — it is a model-context-only event. Use `run:false, hidden:false` for visible cards
+// without a turn, and `run:true, hidden:true` for invisible AI-turn triggers.
 // Resolves after the turn settles with { ok: true, sessionId, toolsCalled } (toolsCalled = number
 // of tool_use blocks in the assistant reply), or rejects with a stable error code:
 // CHAT_FAILED (invalid payload/normalization or model failure), CHAT_BUSY (session is
@@ -329,9 +333,10 @@ never restricted by the iframe whitelist):
   `message`, `location:{start:{line,column,offset},end?}`, optional `suggestion`/`fix`).
   No diagnostics → `{available:true,count:0,bySeverity:{error:0,warning:0,info:0},diagnostics:[]}`.
   The adapter (`src/services/miniapp/lintBridge.ts`) dynamically imports
-  `src/lint/index.ts`'s `lintHTML(html)` once the lint-runtime branch is merged; until then
-  (or on error) it reports `{available:false, diagnostics:[]}` and never fabricates
-  diagnostics. `setLintRunner(fn)` injects a runner for probes/tests. Tool results stay
+  `src/lint/index.ts`'s `lintHTML(html)` once the lint-runtime branch is merged; when the
+  runner is missing, throws, or returns `{error}`, it reports `{available:false, error?,
+  diagnostics:[]}` (with `error` preserved) and never fabricates diagnostics nor
+  pretends a clean result. `setLintRunner(fn)` injects a runner for probes/tests. Tool results stay
   clamped to 8KB; diagnostics are truncated to the first 20 with `count` always intact.
 - Background sessions: `session_list {backgroundOnly?}`, `session_send_message {sessionId, text, fromSessionId?}`,
   `session_stop {sessionId}`, `session_set_background {sessionId, background}`. Codes:

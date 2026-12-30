@@ -36,6 +36,8 @@ export type LintDiagnostic = {
 export type LintResult = {
   diagnostics: LintDiagnostic[]
   durationMs?: number
+  /** 部分/整体检查失败时的错误摘要（不得丢弃，配合 available:false） */
+  error?: string
 }
 
 export type LintRunner = (html: string) => Promise<LintResult> | LintResult
@@ -47,6 +49,8 @@ export type LintSummary = {
   bySeverity: { error: number; warning: number; info: number }
   diagnostics: LintDiagnostic[]
   truncated?: boolean
+  /** lint 引擎错误摘要（available:false 时给出原因，不伪装成干净结果） */
+  error?: string
 }
 
 /** 全文件诊断最多返回的条数（工具结果 8KB 上限内的稳定截断点） */
@@ -86,32 +90,54 @@ const resolveLintRunner = async (): Promise<LintRunner | null> => {
   }
 }
 
-/** 运行 lintHTML；模块不可用/抛错时返回 `{ available:false, diagnostics:[] }`（绝不编造） */
+const errorMessageOf = (error: unknown): string => {
+  if (error instanceof Error && error.message) {
+    return error.message.slice(0, 300)
+  }
+  if (typeof error === 'string' && error) {
+    return error.slice(0, 300)
+  }
+  return 'LINT_ENGINE_ERROR'
+}
+
+/**
+ * 运行 lintHTML；模块不可用/抛错/runner 返回 error 时返回 `available:false`
+ * （绝不把引擎失败伪装成 `available:true, diagnostics:[]` 的干净结果；保留 error 摘要）。
+ */
 export const runLint = async (html: string): Promise<{ available: boolean; result: LintResult }> => {
   const runner = await resolveLintRunner()
   if (!runner) {
-    return { available: false, result: { diagnostics: [] } }
+    return { available: false, result: { diagnostics: [], error: 'LINT_UNAVAILABLE' } }
   }
   try {
     const raw = await runner(html)
     const list = raw && Array.isArray(raw.diagnostics) ? raw.diagnostics : []
+    const engineError =
+      raw && typeof raw.error === 'string' && raw.error.trim() !== ''
+        ? raw.error.trim().slice(0, 300)
+        : undefined
     return {
-      available: true,
+      available: engineError === undefined,
       result: {
         diagnostics: list,
         ...(typeof raw?.durationMs === 'number' ? { durationMs: raw.durationMs } : {}),
+        ...(engineError !== undefined ? { error: engineError } : {}),
       },
     }
-  } catch {
-    return { available: true, result: { diagnostics: [] } }
+  } catch (error) {
+    return {
+      available: false,
+      result: { diagnostics: [], error: errorMessageOf(error) },
+    }
   }
 }
 
-export const emptyLintSummary = (available = false): LintSummary => ({
+export const emptyLintSummary = (available = false, error?: string): LintSummary => ({
   available,
   count: 0,
   bySeverity: { error: 0, warning: 0, info: 0 },
   diagnostics: [],
+  ...(error ? { error } : {}),
 })
 
 const countBySeverity = (diagnostics: LintDiagnostic[]): LintSummary['bySeverity'] => {
@@ -157,7 +183,9 @@ export const summarizeLint = (
   result: LintResult,
   options: { available?: boolean; limit?: number; filter?: (item: LintDiagnostic) => boolean } = {}
 ): LintSummary => {
-  const available = options.available !== false
+  // 结果自带 error 或 available 显式 false 时，摘要必须标记不可用并保留错误摘要
+  const error = typeof result.error === 'string' && result.error.trim() !== '' ? result.error : undefined
+  const available = options.available !== false && error === undefined
   const all = result.diagnostics ?? []
   const filtered = options.filter ? all.filter(options.filter) : all
   const limit = options.limit ?? LINT_SUMMARY_LIMIT
@@ -169,6 +197,7 @@ export const summarizeLint = (
     bySeverity,
     diagnostics: shown,
     ...(filtered.length > shown.length ? { truncated: true } : {}),
+    ...(error !== undefined ? { error } : {}),
   }
 }
 
