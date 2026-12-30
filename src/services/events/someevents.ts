@@ -15,6 +15,7 @@ import { create } from 'zustand'
 import { HIVE_ENABLED, useRuntimeConfig } from '../config.js'
 import { getHiveToken, useHiveSession } from '../hive.js'
 import { readServerSentEvents } from '../api/sse.js'
+import { dispatchDmRelay, hasDmRelayListener, setDmRelayListener } from '../dm/relayBus.js'
 import { deliverMiniAppEvent, noteMiniAppFrom } from '../miniapp/host.js'
 import {
   registerTool,
@@ -589,7 +590,7 @@ const connectEventsStream = async (): Promise<void> => {
       if (streamGen !== generation) {
         break
       }
-      // 心跳注释帧不会派发事件；仅处理 trade-event（或未命名但有 data 的帧）
+      // 心跳注释帧不会派发事件
       if (event.data.trim() === '') {
         continue
       }
@@ -597,6 +598,13 @@ const connectEventsStream = async (): Promise<void> => {
       try {
         payload = JSON.parse(event.data)
       } catch {
+        continue
+      }
+      // `event: dm-relay` 帧走独立瞬时通道（不落 event_log、无 SSE id 行）：
+      // 绝不进入 handleFrameData，也不更新 lastEventId/lastSeq/seenEventKeys（避免 relaySeq 污染补发游标）；
+      // 只交给 DM 服务（通过 relayBus 注册的 listener，避免循环依赖）。
+      if (event.event === 'dm-relay') {
+        await dispatchDmRelay(payload)
         continue
       }
       if (event.lastEventId) {
@@ -926,6 +934,29 @@ export type { WebMcpToolOutcome }
 
 /** 测试/调试：把 SSE 帧直接喂给分发器（不经过网络） */
 export const __handleLiveFrameForTest = handleFrameData
+
+/** 测试/调试：按 SSE event 名分发（event='dm-relay' 走 DM listener；其它走 handleFrameData） */
+export const __dispatchServerSentEventForTest = async (
+  event: { event: string; data: string; lastEventId?: string }
+): Promise<{ route: 'dm-relay' | 'frame' | 'ignored' }> => {
+  if (event.data.trim() === '') {
+    return { route: 'ignored' }
+  }
+  let payload: unknown
+  try {
+    payload = JSON.parse(event.data)
+  } catch {
+    return { route: 'ignored' }
+  }
+  if (event.event === 'dm-relay') {
+    await dispatchDmRelay(payload)
+    return { route: 'dm-relay' }
+  }
+  await handleFrameData(payload)
+  return { route: 'frame' }
+}
+
+export { setDmRelayListener, hasDmRelayListener }
 
 // 模块加载即注册 someevents_* 工具（幂等；ui/小程序/AI 共用同一注册表）
 registerSomeEventsTools()
