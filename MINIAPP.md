@@ -258,6 +258,18 @@ HTML/DOM tool results are marked untrusted and clamped to 8 KB.
   and `miniapp_stop` use the UUID. The system prompt lists `实例 UUID：<uuid>` per instance and
   asks the model to pass `instanceId=<uuid>` when several instances run concurrently; notice
   projections add an `[实例] <uuid>` line and commands embed `instanceId=<uuid>`.
+- **`miniapp_run` activates the target session's right-side panel** (Owner 2026-12-31):
+  after the run succeeds (including the idempotent re-open path), the tool calls
+  `activateMiniAppSessionPanel(instanceId, sessionId)` — selects the target session when it is
+  not the current `activeId` (`selectSession`), opens the panel (`setMiniAppPanelOpen(true)`;
+  desktop expands the right drawer, mobile shows the full-screen mini-app shell), and requests
+  focus for the instance (`requestMiniAppFocus`, which bumps `focusNonce`). `useMiniApp.focusedInstanceId`
+  mirrors the focused instance reactively so `MiniAppPanel` selects that tab and exits the list
+  view; the panel consumes a focus request by nonce, so unrelated instance updates (ready/semantic)
+  never close the list. Direct `runMiniAppInSession` callers (UI `openMiniApp`/panel/notice card,
+  `runHostChat` host-call paths) are unchanged and do not switch `activeId` or open the panel by
+  themselves; only the explicit `miniapp_run` tool performs the activation. A failed run (e.g.
+  `SESSION_NOT_FOUND`) does not switch sessions or open the panel.
 - Running an app in a session automatically puts that session into the sidebar's
   **Running** section (in-memory only, cleared on reload; pinned/closed via the sidebar
   menu or the `session_set_background` tool). Sessions with conversation activity also
@@ -335,6 +347,42 @@ never restricted by the iframe whitelist):
   Codes: `HTML_APP_UNAVAILABLE`, `INVALID_SELECTOR`, `TARGET_NOT_FOUND`,
   `SNAPDOM_UNAVAILABLE`, `SCREENSHOT_FAILED`, `SCREENSHOT_TOO_LARGE`, `HTML_APP_TIMEOUT`,
   `HTML_APP_STALE`.
+- **Screenshotting a hidden instance** (Owner 2026-12-31): when the target instance is not
+  currently rendered through a visible slot (holder `display:none`, panel closed, another
+  session active, mobile "back to chat", or the slot is not in the DOM), its iframe has zero
+  layout size and the SnapDOM capture could be blank/0×0. `requestMiniAppScreenshot` therefore
+  calls `frameHost.beginInstanceTempShow(instanceId)` before posting
+  `fde2e:miniapp:screenshot`: it temporarily renders the holder inside the permanent fixed
+  layer at viewport `(0,0)` using — in priority order — the instance's last shown slot size
+  (`lastShownRect`), its last reported `env` size, or the default phone-portrait viewport
+  `390×844` (`SCREENSHOT_DEFAULT_VIEWPORT`), with `opacity:0.01` + `pointer-events:none` to
+  suppress flicker/input interception, and waits two animation frames (`waitForTempShowPaint`)
+  so layout/paint settles before the capture message is posted. `restore()` runs in `finally`
+  after success, failure or timeout and returns the holder to `display:none` (the layer hides
+  again when nothing else is visible) without touching slot bindings or the iframe DOM node.
+  An instance that is already visible through a slot is left completely untouched
+  (`temp.show` active=false). Temp-show is ref-counted (`temp.show.count`) so concurrent
+  screenshots restore only on the last release. `getFrameHostSnapshot()` exposes
+  `tempVisible`/`tempShowCount`. The transient holder is only visible for the duration of the
+  capture (typically a few hundred ms) at the top-left of the viewport with near-zero opacity;
+  the snapshot restores the exact prior inline style.
+- **HTML-in-Canvas (evaluation only, not integrated)**: Chrome 157+ (Chromium 159 on this
+  machine) ships `HTML-in-Canvas` enabled by default: `<canvas content="drawable">` with
+  `drawable` children and `CanvasRenderingContext2D.drawElementImage(element, x, y)`, plus
+  WebGL `texElementSubImage2D` / WebGPU `drawElementImageToTexture`. It preserves live DOM
+  (CSS, fonts, form state) into a canvas bitmap without SVG `foreignObject` cloning. Firefox
+  has not implemented it and Safari/WebKit only has a positive standards position / early
+  work, so it cannot replace SnapDOM for this cross-browser product. The bundled
+  `@zumer/snapdom` 3.12.0 already **auto-detects** `drawElementImage` (`detectDrawApi`/
+  `tryCanvasEngine`) and uses it when available for raster `toBlob`/`toPng` calls, falling
+  back to the SVG `foreignObject` engine otherwise; however its auto path is gated on
+  `__raster` with an element-size threshold (`cw = 1e6` px²) and it refuses `documentElement`/
+  `body` roots, so the host's `documentElement` capture currently stays on the SVG engine.
+  Recommendation: keep the SVG/SnapDOM path as the baseline (it works in all target browsers and
+  inside the sandboxed iframe), do not opt into `engine:'html-in-canvas'` until the candidate is
+  a non-root drawable element and cross-browser support widens; revisit with an explicit
+  capability probe (`'drawElementImage' in ctx`) if a future capture target needs the native
+  engine.
 - Automatic lint diagnostics: `miniapp_read_metadata`, `miniapp_read_lines`,
   `miniapp_replace`/`insert`/`append`, `miniapp_create` and `miniapp_update` all return
   `lint: {available, count, bySeverity:{error,warning,info}, diagnostics: LintDiagnostic[]
@@ -509,7 +557,10 @@ race on one session.
   re-parenting an iframe reloads it in Chromium/WebKit — and `moveBefore` is
   Chromium-only). Hiding (panel close, switching session, toggling the list view, mobile
   "back to chat", switching tabs) sets the layer/holder to `display:none`; the same DOM
-  node, `contentWindow` and JS state survive and the page is **not reloaded**. Only
+  node, `contentWindow` and JS state survive and the page is **not reloaded**. Temporary
+  screenshot display (`beginInstanceTempShow` → `restore`, see the screenshot section) briefly
+  re-positions a hidden holder inside the same layer so the iframe gets real layout size, then
+  restores the hidden inline style. Only
   `stopMiniAppInstance`/`removeInstanceFrame` removes the node; source edits
   (`syncInstanceRecord` → `syncInstanceFrameRecord`) reload the document (bootstrap mount)
   only when `injectedHtml` changed.

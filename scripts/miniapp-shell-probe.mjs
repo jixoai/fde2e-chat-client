@@ -760,6 +760,11 @@ const HTML_EDIT = `<!doctype html>
     assert.ok(panel.includes(`"${id}"`), `MiniAppPanel missing data-testid ${id}`)
   }
   assert.ok(panel.includes('createPortal'), 'session picker/overlay use portal (outside overflow-hidden panel)')
+  assert.ok(panel.includes('state.focusedInstanceId'), 'panel subscribes to reactive focusedInstanceId (miniapp_run activation selects tab)')
+  assert.ok(panel.includes('setSelectedInstanceId(focusedInstanceId)'), 'panel selects the externally focused tab')
+  const hostSrcStatic = readFileSync(path.join(root, 'src/services/miniapp/host.ts'), 'utf8')
+  assert.ok(hostSrcStatic.includes('activateMiniAppSessionPanel') && hostSrcStatic.includes('setMiniAppPanelOpen(true)') && hostSrcStatic.includes('selectSession('), 'activation API opens panel + selects target session')
+  assert.ok(managerTools.includes('activateMiniAppSessionPanel(result.instanceId, result.sessionId)'), 'miniapp_run calls activation after successful run')
   assert.ok(frameHostSrc.includes("data-testid', 'miniapp-frame-layer'"), 'module-level frame layer testid')
   assert.ok(frameHostSrc.includes('display = \'none\'') || frameHostSrc.includes("display = 'none'"), 'stash hides via display:none (no unload)')
   assert.ok(frameHostSrc.includes('compW') && frameHostSrc.includes('scale('), 'DPR compensation present')
@@ -930,5 +935,358 @@ const HTML_EDIT = `<!doctype html>
   console.log('OK 7: 编辑重载等待（frameHost 生命周期状态机 + docId + waitForInstanceReady + 编辑工具写入后等待）')
 }
 
-console.log('PROBE PASS: miniapp-shell（env/screenshot 协议 + 编辑工具 + lint 自动返回 + iframe 白名单 + 移动端 shell 静态）全部通过')
+// ===========================================================================
+// 8. Owner 2026-12-31：截屏时临时显示被隐藏的实例（frameHost 临时展示状态机 + 截图流程）
+// ===========================================================================
+{
+  // 8a. 纯函数：截屏临时展示矩形（上次槽位 > 运行 env > 默认 390×844；放在视口 (0,0)）
+  const { resolveScreenshotTempRect, SCREENSHOT_DEFAULT_VIEWPORT } = frameHost
+  assert.deepEqual(
+    resolveScreenshotTempRect(null, null),
+    { left: 0, top: 0, width: 390, height: 844 },
+    'no history → default phone portrait viewport'
+  )
+  assert.equal(SCREENSHOT_DEFAULT_VIEWPORT.width, 390)
+  assert.equal(SCREENSHOT_DEFAULT_VIEWPORT.height, 844)
+  assert.deepEqual(
+    resolveScreenshotTempRect({ width: 480, height: 900 }, { width: 300, height: 600 }),
+    { left: 0, top: 0, width: 480, height: 900 },
+    'last shown slot rect takes precedence over env'
+  )
+  assert.deepEqual(
+    resolveScreenshotTempRect(null, { width: 300, height: 600 }),
+    { left: 0, top: 0, width: 300, height: 600 },
+    'env used when no last shown rect'
+  )
+  assert.deepEqual(
+    resolveScreenshotTempRect({ width: 0, height: 0 }, { width: 1, height: 1 }),
+    { left: 0, top: 0, width: 390, height: 844 },
+    'invalid sizes fall back to default'
+  )
+
+  // 8b. 最小 fake DOM：真实走 frameHost.ensureInstanceFrame / syncFrameLayer / attachMiniAppSlot /
+  //     beginInstanceTempShow / requestMiniAppScreenshot（隐藏→临时显示→恢复）
+  const prevDocument = globalThis.document
+  const prevWindow = globalThis.window
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevCancelRaf = globalThis.cancelAnimationFrame
+  class FakeEl {
+    constructor(tag, doc) {
+      this.tagName = String(tag).toUpperCase()
+      this.ownerDocument = doc
+      this.children = []
+      this.parentElement = null
+      this.attrs = {}
+      this.style = { cssText: '', display: '', left: '', top: '', width: '', height: '', opacity: '', pointerEvents: '', transform: '' }
+      this.listeners = new Map()
+      this.isConnected = false
+      this._rect = null
+      this.contentWindow = null
+    }
+    setAttribute(name, value) {
+      this.attrs[name] = String(value)
+      if (name === 'style') this.style.cssText = String(value)
+    }
+    getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null }
+    removeAttribute(name) { delete this.attrs[name] }
+    addEventListener(type, fn) {
+      const list = this.listeners.get(type) ?? []
+      list.push(fn)
+      this.listeners.set(type, list)
+    }
+    removeEventListener(type, fn) {
+      const list = this.listeners.get(type) ?? []
+      this.listeners.set(type, list.filter((x) => x !== fn))
+    }
+    dispatch(type, event = {}) {
+      for (const fn of this.listeners.get(type) ?? []) fn(event)
+    }
+    appendChild(child) {
+      if (child.parentElement) child.parentElement.removeChild(child)
+      child.parentElement = this
+      this.children.push(child)
+      const connect = (node, value) => {
+        node.isConnected = value
+        for (const c of node.children) connect(c, value)
+      }
+      connect(child, this.isConnected)
+      return child
+    }
+    removeChild(child) {
+      this.children = this.children.filter((c) => c !== child)
+      child.parentElement = null
+      const disconnect = (node) => {
+        node.isConnected = false
+        for (const c of node.children) disconnect(c)
+      }
+      disconnect(child)
+    }
+    remove() {
+      if (this.parentElement) this.parentElement.removeChild(this)
+      else this.isConnected = false
+    }
+    querySelector(sel) {
+      const want = String(sel).toUpperCase()
+      for (const child of this.children) {
+        if (child.tagName === want) return child
+        const nested = child.querySelector(sel)
+        if (nested) return nested
+      }
+      return null
+    }
+    setRect(rect) {
+      this._rect = rect
+      return this
+    }
+    getBoundingClientRect() {
+      if (!this._rect || !this.isConnected) return { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 }
+      const r = this._rect
+      return { ...r, right: r.left + r.width, bottom: r.top + r.height }
+    }
+  }
+  const doc = {
+    visibilityState: 'visible',
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector: () => null,
+    body: null,
+    createElement(tag) {
+      const el = new FakeEl(tag, doc)
+      if (String(tag).toLowerCase() === 'iframe') {
+        const posted = []
+        el.posted = posted
+        el.contentWindow = { posted, postMessage(msg) { posted.push(msg) } }
+      }
+      return el
+    },
+    getElementById(id) {
+      const find = (node) => {
+        if (node.attrs && node.attrs.id === id) return node
+        for (const c of node.children ?? []) {
+          const found = find(c)
+          if (found) return found
+        }
+        return null
+      }
+      return doc.body ? find(doc.body) : null
+    },
+  }
+  doc.body = new FakeEl('body', doc)
+  doc.body.isConnected = true
+  const winListeners = new Map()
+  const fakeWindow = {
+    innerWidth: 1440,
+    innerHeight: 900,
+    addEventListener(type, fn) {
+      const list = winListeners.get(type) ?? []
+      list.push(fn)
+      winListeners.set(type, list)
+    },
+    removeEventListener(type, fn) {
+      winListeners.set(type, (winListeners.get(type) ?? []).filter((x) => x !== fn))
+    },
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    visualViewport: { addEventListener() {}, removeEventListener() {} },
+  }
+  globalThis.document = doc
+  globalThis.window = fakeWindow
+  globalThis.requestAnimationFrame = (cb) => setTimeout(() => cb(Date.now()), 0)
+  globalThis.cancelAnimationFrame = (id) => clearTimeout(id)
+  try {
+    const shootSession = 'shot-session'
+    chatStore.useChatStore.setState({
+      ready: true,
+      sessions: [
+        ...chat.getState().sessions.filter((item) => item.id !== shootSession),
+        { id: shootSession, title: 'shot', createdAt: Date.now(), updatedAt: Date.now() },
+      ],
+      activeId: shootSession,
+      sessionCache: { ...chat.getState().sessionCache, [shootSession]: { id: shootSession, title: 'shot', createdAt: Date.now(), updatedAt: Date.now(), messages: [], rootMessageId: null } },
+    })
+    chatStore.useChatStore.setState({})
+    host.setActiveMiniAppSession(shootSession)
+    const shotRecord = {
+      id: 'shot-probe',
+      name: 'shot-probe',
+      html: '<!doctype html><html><body><p>shot</p></body></html>',
+      injectedHtml: '<!doctype html><html><body><p>shot</p></body></html>',
+      originalHash: 'h',
+      injectedHash: 'h',
+      runtimeVersion: runtime.MINIAPP_RUNTIME_VERSION,
+      originalBytes: 1,
+      createdAt: 0,
+      updatedAt: 0,
+    }
+    const shotRun = await host.runMiniAppInSession('shot-probe', shootSession, { record: shotRecord })
+    assert.equal(shotRun.ok, true, JSON.stringify(shotRun))
+    const instanceId = shotRun.instanceId
+    // 模拟 bootstrap 引导：boot → mount → load → ready，使 frameHost 实例进入已就绪
+    const iframe = frameHost.getInstanceFrame(instanceId)
+    assert.ok(iframe, 'frameHost created iframe in fake DOM')
+    const decodeSrc = decodeURIComponent(String(iframe.getAttribute('src') || ''))
+    const tokenMatch = decodeSrc.match(/"b-[^"]+"/)
+    assert.ok(tokenMatch, 'bootstrap data URL contains boot token')
+    const bootToken = JSON.parse(tokenMatch[0])
+    const frameListenerForMessage = () => {
+      // frameHost 的 window message 监听在 bindGlobalListeners 时挂到当时 fakeWindow
+      for (const fn of winListeners.get('message') ?? []) {
+        fn({ source: iframe.contentWindow, data: { type: 'fde2e:frame-host:boot', token: bootToken } })
+      }
+    }
+    frameListenerForMessage()
+    assert.equal(iframe.getAttribute('sandbox'), 'allow-scripts', 'bootstrap downgrades sandbox to allow-scripts')
+    iframe.dispatch('load', {})
+    frameHost.markInstanceFrameReadyMessage(instanceId, 'doc-shot-1')
+    host.attachMiniAppFrame(instanceId, iframe)
+    host.markMiniAppLoaded(instanceId)
+    assert.equal(host.isInstanceReady(instanceId), true, 'fake DOM instance ready')
+
+    const snapEntry = () => host.getFrameHostSnapshot().entries.find((e) => e.instanceId === instanceId)
+    const holder = () => iframe.parentElement
+    const sendShotResult = async (requestId, ok = true) => {
+      hostWindow.dispatchEvent({
+        type: 'message',
+        source: iframe.contentWindow,
+        data: ok
+          ? { type: 'fde2e:miniapp:screenshot-result', requestId, ok: true, dataUrl: 'data:image/png;base64,AAAA', width: 400, height: 700, bytes: 3 }
+          : { type: 'fde2e:miniapp:screenshot-result', requestId, ok: false, error: 'SCREENSHOT_FAILED' },
+      })
+    }
+    const nextScreenshotRequest = async () => {
+      for (let i = 0; i < 100; i += 1) {
+        const req = iframe.posted.find((m) => m.type === 'fde2e:miniapp:screenshot')
+        if (req) return req
+        await new Promise((r) => setTimeout(r, 25))
+      }
+      return null
+    }
+
+    // (1) 无槽位（面板关闭 / 切会话 / 返回会话）：实例 stashed 隐藏；截图期间临时显示，完成后恢复
+    assert.equal(snapEntry().stashed, true, 'stashed without slot')
+    assert.equal(snapEntry().visible, false)
+    assert.equal(holder().style.display, 'none')
+    iframe.posted.length = 0
+    let pendingShot = host.requestMiniAppScreenshot({ instanceId })
+    let req = await nextScreenshotRequest()
+    assert.ok(req, 'screenshot request posted while hidden')
+    assert.equal(snapEntry().tempVisible, true, 'hidden instance temporarily shown during screenshot')
+    assert.equal(snapEntry().visible, true, 'holder rendered during temp show')
+    assert.equal(holder().style.display, 'block', 'temp show makes holder displayed')
+    assert.equal(holder().getAttribute('data-temp-show'), '1', 'temp show marker set')
+    assert.equal(snapEntry().stashed, true, 'slot binding remains stashed (not re-bound)')
+    assert.equal(holder().style.opacity, '0.01', 'temp show suppressed flicker via opacity')
+    assert.equal(holder().style.pointerEvents, 'none', 'temp show does not intercept pointer')
+    assert.equal(holder().style.width, '390px', 'default temp width 390 (no history)')
+    assert.equal(holder().style.height, '844px', 'default temp height 844 (no history)')
+    assert.equal(host.getFrameHostSnapshot().layerVisible, true, 'frame layer visible during temp show')
+    await sendShotResult(req.requestId)
+    const shotOk = await pendingShot
+    assert.equal(shotOk.instanceId, instanceId, 'screenshot resolves with instance result')
+    assert.ok(shotOk.dataUrl.startsWith('data:image/png;base64,'), 'screenshot returns PNG dataURL')
+    assert.equal(snapEntry().tempVisible, false, 'temp show restored after screenshot')
+    assert.equal(snapEntry().stashed, true, 'instance back to stashed after screenshot')
+    assert.equal(holder().getAttribute('data-temp-show'), null, 'temp show marker cleared')
+    assert.equal(holder().style.display, 'none', 'holder hidden again after screenshot')
+    assert.equal(holder().style.opacity, '', 'opacity restored')
+    assert.equal(holder().style.pointerEvents, '', 'pointer-events restored')
+    assert.equal(host.getFrameHostSnapshot().layerVisible, false, 'layer hidden again when nothing visible')
+
+    // (2) 槽位曾可见（记录 lastShownRect）后隐藏：截图临时展示复用上次槽位尺寸
+    const slot = doc.createElement('div')
+    slot.isConnected = true
+    slot.setRect({ left: 120, top: 40, width: 400, height: 700 })
+    frameHost.attachMiniAppSlot(instanceId, slot)
+    assert.equal(snapEntry().visible, true, 'slot visible')
+    frameHost.syncFrameLayer()
+    assert.equal(holder().style.width, '400px')
+    frameHost.attachMiniAppSlot(instanceId, null)
+    assert.equal(snapEntry().stashed, true, 'slot detached → stashed')
+    iframe.posted.length = 0
+    pendingShot = host.requestMiniAppScreenshot({ instanceId })
+    req = await nextScreenshotRequest()
+    assert.ok(req, 'screenshot request posted for previously-shown instance')
+    assert.equal(snapEntry().tempVisible, true)
+    assert.equal(holder().style.width, '400px', 'temp show reuses last shown slot width')
+    assert.equal(holder().style.height, '700px', 'temp show reuses last shown slot height')
+    assert.equal(holder().style.left, '0px', 'temp show positioned in viewport (0,0)')
+    await sendShotResult(req.requestId, false)
+    const shotFail = await pendingShot.then(() => null, (error) => error)
+    assert.equal(shotFail?.code, 'HTML_APP_ERROR', 'failed screenshot rejects')
+    assert.equal(snapEntry().tempVisible, false, 'failure still restores hidden state')
+    assert.equal(holder().style.display, 'none', 'holder hidden again after failed screenshot')
+
+    // (3) 本来可见的实例：截图不改可见状态、不打临时展示标记
+    frameHost.attachMiniAppSlot(instanceId, slot)
+    frameHost.syncFrameLayer()
+    const beforeVisible = holder().style.cssText
+    assert.equal(snapEntry().visible, true)
+    assert.equal(snapEntry().stashed, false)
+    iframe.posted.length = 0
+    pendingShot = host.requestMiniAppScreenshot({ instanceId })
+    req = await nextScreenshotRequest()
+    assert.ok(req, 'screenshot request posted for visible instance')
+    assert.equal(snapEntry().tempVisible, false, 'visible instance not temp-shown')
+    assert.equal(holder().getAttribute('data-temp-show'), null)
+    assert.equal(holder().style.cssText, beforeVisible, 'visible instance holder style untouched')
+    await sendShotResult(req.requestId)
+    assert.equal((await pendingShot).instanceId, instanceId, 'visible instance screenshot resolves')
+    assert.equal(snapEntry().visible, true, 'visible instance stays visible after screenshot')
+    assert.equal(holder().style.cssText, beforeVisible, 'holder style still untouched after screenshot')
+    frameHost.attachMiniAppSlot(instanceId, null)
+
+    // (4) ref-count：并发两次临时展示，第一次 restore 仍保持可见，最后一次才恢复隐藏
+    const t1 = frameHost.beginInstanceTempShow(instanceId)
+    const t2 = frameHost.beginInstanceTempShow(instanceId)
+    assert.equal(t1.active, true)
+    assert.equal(t2.active, true)
+    assert.equal(snapEntry().tempVisible, true)
+    assert.equal(snapEntry().tempShowCount, 2, 'ref-counted temp show')
+    t1.restore()
+    assert.equal(snapEntry().tempVisible, true, 'one restore keeps temp show while other active')
+    assert.equal(holder().style.display, 'block')
+    t2.restore()
+    assert.equal(snapEntry().tempVisible, false, 'last restore ends temp show')
+    assert.equal(holder().style.display, 'none')
+    // 重复 restore 幂等
+    t1.restore()
+    assert.equal(snapEntry().tempVisible, false)
+    // 无 frameHost 记录/未知 id → active:false 不抛错
+    const unknownTemp = frameHost.beginInstanceTempShow('no-such-instance')
+    assert.equal(unknownTemp.active, false)
+    unknownTemp.restore()
+
+    // (5) 可见实例 beginInstanceTempShow 返回 active:false（不动样式）
+    frameHost.attachMiniAppSlot(instanceId, slot)
+    frameHost.syncFrameLayer()
+    const visibleTemp = frameHost.beginInstanceTempShow(instanceId)
+    assert.equal(visibleTemp.active, false, 'visible instance needs no temp show')
+    visibleTemp.restore()
+    assert.equal(snapEntry().tempVisible, false)
+    assert.equal(snapEntry().visible, true)
+    frameHost.attachMiniAppSlot(instanceId, null)
+
+    host.stopMiniAppInstance(instanceId)
+    // 清理残留 frame/interval/计时器，还原全局 DOM 垫片
+    frameHost.disposeAllInstanceFrames()
+  } finally {
+    globalThis.document = prevDocument
+    globalThis.window = prevWindow
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.cancelAnimationFrame = prevCancelRaf
+    host.stopAllMiniApps()
+    host.setActiveMiniAppSession(null)
+  }
+
+  // 静态：截图流程 finally 恢复 + 静态断言 frameHost 有临时展示实现
+  const hostSrc = readFileSync(path.join(root, 'src/services/miniapp/host.ts'), 'utf8')
+  const frameHostSrc = readFileSync(path.join(root, 'src/services/miniapp/frameHost.ts'), 'utf8')
+  const shotStart = hostSrc.indexOf('export const requestMiniAppScreenshot')
+  const shotSlice = hostSrc.slice(shotStart, hostSrc.indexOf('const abortInstanceScreenshots'))
+  assert.ok(shotSlice.includes('beginInstanceTempShow') && shotSlice.includes('waitForTempShowPaint'), 'screenshot uses temp show + paint wait')
+  assert.ok(shotSlice.includes('finally') && shotSlice.includes('temp.restore()'), 'screenshot restores temp show in finally')
+  assert.ok(frameHostSrc.includes("holder.style.opacity = '0.01'") && frameHostSrc.includes("holder.style.pointerEvents = 'none'"), 'temp show suppresses flicker and pointer interception')
+  console.log('OK 8: 截屏临时显示被隐藏的实例（默认/上次槽位尺寸、恢复隐藏、可见实例不动、ref-count 并发、失败恢复）')
+}
+
+console.log('PROBE PASS: miniapp-shell（env/screenshot 协议 + 编辑工具 + lint 自动返回 + iframe 白名单 + 移动端 shell 静态 + 截屏临时显示）全部通过')
 process.exit(0)

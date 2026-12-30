@@ -24,6 +24,7 @@ import {
   getRunningInstances,
   getSessionInstances,
   loadMiniApps,
+  activateMiniAppSessionPanel,
   requestMiniAppScreenshot,
   runMiniAppInSession,
   waitForAppInstancesReady,
@@ -464,6 +465,8 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
       if (!result.ok) {
         return { error: result.code, message: result.message }
       }
+      // Owner 2026-12-31：运行后激活对应会话右侧面板（切到目标会话 + 打开面板 + 聚焦实例）
+      await activateMiniAppSessionPanel(result.instanceId, result.sessionId)
       return { ok: true, sessionId: result.sessionId, instanceId: result.instanceId, appId: id, name: result.name }
     },
   },

@@ -123,6 +123,22 @@ type FrameEntry = {
   readyWaiters: Set<(ready: boolean) => void>
   /** iframe load 后的兜底就绪计时器 */
   readySettleTimer: ReturnType<typeof setTimeout> | null
+  /** 上次可见时的槽位尺寸（隐藏后截图临时展示复用，避免 default 尺寸与用户实际看到的不一致） */
+  lastShownRect: { width: number; height: number } | null
+  /** 截屏临时展示（ref-count；仅当实例因 display:none/无槽位不可见时启用） */
+  tempShow: {
+    count: number
+    rect: { left: number; top: number; width: number; height: number }
+    saved: {
+      display: string
+      left: string
+      top: string
+      width: string
+      height: string
+      opacity: string
+      pointerEvents: string
+    }
+  } | null
   /** 已见过/接受过的文档 docId（用于丢弃旧文档迟到的 ready/semantic 公告） */
   knownDocIds: Set<string>
   /** 当前文档 docId（最近接受的） */
@@ -475,6 +491,53 @@ const postEnvHint = (entry: FrameEntry): void => {
   }
 }
 
+/** 截屏临时展示默认尺寸（类手机竖屏视口；实例从未显示过且无 env/槽位记录时使用） */
+export const SCREENSHOT_DEFAULT_VIEWPORT = { width: 390, height: 844 } as const
+
+export type MiniAppScreenshotRect = { left: number; top: number; width: number; height: number }
+
+/**
+ * 截屏临时展示矩形（纯函数，探针可测）：
+ * - 优先复用实例此前可见时的槽位尺寸（用户实际看到的布局）；
+ * - 其次复用运行时上报的 env 尺寸；
+ * - 再次调用方 fallback；最后 390×844 类手机视口。
+ * 一律放在视口左上角 (0,0)（必须在视口内，离屏/不可见会导致浏览器不布局），由 holder 的
+ * opacity:0.01 + pointer-events:none 抑制闪现与误触。
+ */
+export const resolveScreenshotTempRect = (
+  lastShown: { width: number; height: number } | null | undefined,
+  lastEnv: { width: number; height: number } | null | undefined,
+  fallback?: { width: number; height: number } | null
+): MiniAppScreenshotRect => {
+  const pick = (width: unknown, height: unknown): { width: number; height: number } | null => {
+    const w = Number(width)
+    const h = Number(height)
+    return Number.isFinite(w) && Number.isFinite(h) && w >= 2 && h >= 2
+      ? { width: Math.round(w), height: Math.round(h) }
+      : null
+  }
+  const base =
+    pick(lastShown?.width, lastShown?.height) ??
+    pick(lastEnv?.width, lastEnv?.height) ??
+    pick(fallback?.width, fallback?.height) ??
+    SCREENSHOT_DEFAULT_VIEWPORT
+  return { left: 0, top: 0, width: base.width, height: base.height }
+}
+
+/** 槽位当前是否真实可见（已连接 + 有效矩形）；不可见/未挂载返回 null */
+const slotRectFor = (entry: FrameEntry): { left: number; top: number; width: number; height: number } | null => {
+  const slot = entry.slot
+  const connected = !!slot && slot.isConnected && !!(layer && layer.isConnected)
+  if (!connected || !slot) {
+    return null
+  }
+  const bounding = slot.getBoundingClientRect()
+  if (bounding.width >= 2 && bounding.height >= 2) {
+    return { left: bounding.left, top: bounding.top, width: bounding.width, height: bounding.height }
+  }
+  return null
+}
+
 /** 按当前槽位矩形成员同步所有 holder 的可见性与位置；不动 DOM 父子关系（保活） */
 export const syncFrameLayer = (): void => {
   if (!hasDom()) {
@@ -482,14 +545,14 @@ export const syncFrameLayer = (): void => {
   }
   let anyVisible = false
   for (const entry of frames.values()) {
-    const slot = entry.slot
-    const connected = !!slot && slot.isConnected && !!(layer && layer.isConnected)
-    let rect: DOMRect | null = null
-    if (connected && slot) {
-      const bounding = slot.getBoundingClientRect()
-      if (bounding.width >= 2 && bounding.height >= 2) {
-        rect = bounding
-      }
+    const slotRect = slotRectFor(entry)
+    let rect: { left: number; top: number; width: number; height: number } | null = slotRect
+    if (slotRect) {
+      // 仅记录真实槽位尺寸，供隐藏后截屏临时展示复用
+      entry.lastShownRect = { width: slotRect.width, height: slotRect.height }
+    } else if (entry.tempShow) {
+      // 截屏临时展示：无槽位（面板收起/切会话等）时也按临时矩形渲染 iframe
+      rect = { ...entry.tempShow.rect }
     }
     if (!rect) {
       hideEntry(entry)
@@ -625,6 +688,8 @@ export const ensureInstanceFrame = (
     lifecycle: initialFrameLifecycle(),
     readyWaiters: new Set(),
     readySettleTimer: null,
+    lastShownRect: null,
+    tempShow: null,
     knownDocIds: new Set(),
     lastDocId: null,
     dataMode: false,
@@ -730,6 +795,117 @@ export const applyInstanceEnv = (instanceId: string, env: MiniAppFrameEnv): void
   entry.lastEnv = env
   observeScale(entry, env)
 }
+
+/** 截屏临时展示句柄：active=true 表示本次确实把隐藏实例临时挂到了可渲染位置 */
+export type InstanceTempShowHandle = {
+  active: boolean
+  rect: MiniAppScreenshotRect | null
+  restore: () => void
+}
+
+const NOOP_TEMP_SHOW = (): InstanceTempShowHandle => ({ active: false, rect: null, restore: () => {} })
+
+/**
+ * 截屏前临时展示被隐藏的实例（Owner 2026-12-31）：holder display:none / 面板关闭 / 切会话 /
+ * 槽位不在 DOM 时 iframe 布局尺寸为 0，SnapDOM 截出来可能空白或 0×0。
+ * - 实例已经通过槽位可见 → 不动任何样式，返回 active=false；
+ * - 否则在固定层里把 holder 临时显示到视口内 (0,0)、使用上次槽位尺寸（或 env / 默认 390×844），
+ *   保存原 inline style，holder 设 opacity:0.01 + pointer-events:none 抑制闪现/误触；
+ * - ref-count：同一实例并发截图多次开始/结束，最后一次 restore 才恢复原样式（syncFrameLayer 决定）；
+ * - restore 后调用 syncFrameLayer 恢复 display:none / 整层隐藏（不改 slot 绑定）。
+ */
+export const beginInstanceTempShow = (instanceId: string): InstanceTempShowHandle => {
+  if (!hasDom()) {
+    return NOOP_TEMP_SHOW()
+  }
+  const entry = frames.get(instanceId)
+  if (!entry) {
+    return NOOP_TEMP_SHOW()
+  }
+  if (slotRectFor(entry)) {
+    // 已可见：无需临时展示，也不改用户可见状态
+    return NOOP_TEMP_SHOW()
+  }
+  let restored = false
+  const restore = () => {
+    if (restored) {
+      return
+    }
+    restored = true
+    endInstanceTempShow(entry)
+  }
+  if (entry.tempShow) {
+    entry.tempShow.count += 1
+    return { active: true, rect: { ...entry.tempShow.rect }, restore }
+  }
+  const rect = resolveScreenshotTempRect(
+    entry.lastShownRect,
+    entry.lastEnv ? { width: entry.lastEnv.width, height: entry.lastEnv.height } : null
+  )
+  const holder = entry.holder
+  const saved = {
+    display: holder.style.display,
+    left: holder.style.left,
+    top: holder.style.top,
+    width: holder.style.width,
+    height: holder.style.height,
+    opacity: holder.style.opacity,
+    pointerEvents: holder.style.pointerEvents,
+  }
+  entry.tempShow = { count: 1, rect, saved }
+  holder.setAttribute('data-temp-show', '1')
+  holder.style.opacity = '0.01'
+  holder.style.pointerEvents = 'none'
+  syncFrameLayer()
+  return { active: true, rect: { ...rect }, restore }
+}
+
+const endInstanceTempShow = (entry: FrameEntry): void => {
+  const state = entry.tempShow
+  if (!state) {
+    return
+  }
+  state.count -= 1
+  if (state.count > 0) {
+    return
+  }
+  const saved = state.saved
+  entry.tempShow = null
+  // 实例可能已被 stop/remove：仅当 entry 仍登记时恢复其 inline style 并重算层可见性
+  if (frames.get(entry.instanceId) === entry) {
+    entry.holder.removeAttribute('data-temp-show')
+    entry.holder.style.display = saved.display
+    entry.holder.style.left = saved.left
+    entry.holder.style.top = saved.top
+    entry.holder.style.width = saved.width
+    entry.holder.style.height = saved.height
+    entry.holder.style.opacity = saved.opacity
+    entry.holder.style.pointerEvents = saved.pointerEvents
+  }
+  syncFrameLayer()
+}
+
+/** 等一帧/两帧渲染（截屏临时展示后让布局/绘制落定）；无 rAF 的 Node 探针 50ms 兜底 */
+export const waitForTempShowPaint = (): Promise<void> =>
+  new Promise((resolve) => {
+    let settled = false
+    const finish = () => {
+      if (settled) {
+        return
+      }
+      settled = true
+      resolve()
+    }
+    const timer = setTimeout(finish, 50)
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          clearTimeout(timer)
+          finish()
+        })
+      })
+    }
+  })
 
 /** 实例停止：从层中移除 iframe（真正销毁） */
 export const removeInstanceFrame = (instanceId: string): void => {
@@ -888,6 +1064,8 @@ export const getFrameHostSnapshot = (): {
     iframeSame: boolean
     visible: boolean
     stashed: boolean
+    tempVisible: boolean
+    tempShowCount: number
     compW: number
     compH: number
     rect: { left: number; top: number; width: number; height: number } | null
@@ -912,6 +1090,8 @@ export const getFrameHostSnapshot = (): {
       iframeSame: entry.holder.querySelector('iframe') === entry.iframe,
       visible: entry.visible,
       stashed: entry.holder.getAttribute('data-stashed') !== '0' || entry.holder.style.display === 'none',
+      tempVisible: !!entry.tempShow,
+      tempShowCount: entry.tempShow?.count ?? 0,
       compW: entry.compW,
       compH: entry.compH,
       rect: entry.rect ? { ...entry.rect } : null,
