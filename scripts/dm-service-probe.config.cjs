@@ -45,6 +45,8 @@ module.exports = {
         type: 'javascript/auto',
       },
       { test: /\.html$/, type: 'asset/source' },
+      // lint runtime 的 Biome WASM（动态 import 的 lint/index 会带入 worker -> wasm URL）
+      { test: /\.wasm$/, type: 'asset/resource' },
     ],
   },
   plugins: [
