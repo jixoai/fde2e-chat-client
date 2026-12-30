@@ -72,9 +72,7 @@ const resolveLintRunner = async (): Promise<LintRunner | null> => {
     return cachedRunner
   }
   try {
-    // lint-runtime 分支合入前该模块不存在（rspack 仅 warning、运行时动态 import reject）。
-    // 可选模块：lint-runtime 合并后为 src/lint/index.ts；@ts-expect-error 届时若类型可用会提示可移除
-    // @ts-expect-error optional module resolves after lint-runtime branch merge
+    // 懒加载 src/lint/index.ts 的 lintHTML（Worker + WASM 在首次调用时初始化）
     const mod: LintModuleShape = await import('../../lint/index.js')
     if (mod && typeof mod.lintHTML === 'function') {
       cachedRunner = mod.lintHTML
