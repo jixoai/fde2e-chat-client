@@ -324,7 +324,7 @@ export const createDmTools = (): WebMcpTool[] => {
       name: 'contacts_my_card',
       source: 'contacts',
       description:
-        '读取本人身份名片/二维码内容（只含账号链接 <origin>/#/add?u=<username>，不含任何公钥；结果不含私钥/密码）。返回 {accountId, username, displayName?, link, payload, registered, hint?}。',
+        '读取本人身份名片/二维码内容（只含账号链接 <origin>/#/add?u=<username>，不含任何公钥；结果不含私钥/密码）。返回 {accountId, username, displayName?, link, registered, hint?}。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true },
       execute: async () => {

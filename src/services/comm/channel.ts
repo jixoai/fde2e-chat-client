@@ -21,6 +21,10 @@ export const channelIdFromSignPub = (signPubKey: string): string =>
 export const channelPayloadHash = (payload: unknown): string =>
   bytesToBase64Url(sha3_256(utf8(JSON.stringify(payload ?? null))))
 
+/** 按 payload 原始 JSON 字节计算哈希（P2-2：接收端保留原始文本，避免非 JS 发送方/整数键重排导致验签失败） */
+export const channelPayloadHashRaw = (rawPayloadText: string): string =>
+  bytesToBase64Url(sha3_256(utf8(rawPayloadText)))
+
 export const channelSigningString = (fields: {
   channel: string
   seq: number
@@ -88,18 +92,29 @@ export const isChannelFrameShape = (value: unknown): value is ChannelFrame => {
   }
 }
 
-/** 验签频道帧：形状/频道 id 一致/sig 对签名串校验通过 */
-export const verifyChannelFrame = (frame: ChannelFrame): boolean => {
+/**
+ * 验签频道帧：形状/频道 id 一致/sig 对签名串校验通过。
+ * `options.rawPayloadText`：原始帧 JSON 中的 payload 字节文本（若提供则优先用于哈希，等同于 Hive RawMessage）；
+ * 未提供时回退 `JSON.stringify(frame.payload)`（与 JS 发送方 buildChannelFrame 一致）。
+ */
+export const verifyChannelFrame = (
+  frame: ChannelFrame,
+  options: { rawPayloadText?: string } = {}
+): boolean => {
   if (!isChannelFrameShape(frame)) {
     return false
   }
+  const payloadHash =
+    typeof options.rawPayloadText === 'string'
+      ? channelPayloadHashRaw(options.rawPayloadText)
+      : channelPayloadHash(frame.payload)
   return verifyCanonicalSignature(
     frame.signPubKey,
     channelSigningString({
       channel: frame.channel,
       seq: frame.seq,
       ts: frame.ts,
-      payloadHash: channelPayloadHash(frame.payload),
+      payloadHash,
     }),
     frame.sig
   )
@@ -119,8 +134,12 @@ export const extractChannelAllowList = (frame: ChannelFrame): string[] | null =>
 }
 
 /** 按频道公钥验签 + 本地白名单过滤（allow 缺省=不启用白名单） */
-export const isChannelFrameAllowed = (frame: ChannelFrame, allow: readonly string[] | null): boolean => {
-  if (!verifyChannelFrame(frame)) {
+export const isChannelFrameAllowed = (
+  frame: ChannelFrame,
+  allow: readonly string[] | null,
+  options: { rawPayloadText?: string } = {}
+): boolean => {
+  if (!verifyChannelFrame(frame, options)) {
     return false
   }
   if (!allow || allow.length === 0) {

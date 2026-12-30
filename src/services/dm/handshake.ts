@@ -308,6 +308,15 @@ const ownAccount = (): { id: string; username: string; displayName: string } => 
   return { id: account.id, username: account.username, displayName: account.displayName }
 }
 
+const openUnlockForHandshake = async (reason: string): Promise<void> => {
+  try {
+    const tradeStore = await import('../trade/store.js')
+    tradeStore.openUnlock({ reason })
+  } catch {
+    // 无 UI 环境（探针）忽略
+  }
+}
+
 const ownKek = async (accountId: string, password?: string): Promise<Uint8Array> => {
   const vault = getUnlockedVault()
   if (vault && vault.accountId === accountId) {
@@ -316,7 +325,29 @@ const ownKek = async (accountId: string, password?: string): Promise<Uint8Array>
   if (password) {
     return await deriveLocalVaultKek(accountId, password)
   }
+  await openUnlockForHandshake('添加好友/处理好友请求需要输入交易密码解锁')
   throw new DmError('E2EE_LOCKED', '端到端加密未解锁，请先输入交易密码解锁')
+}
+
+/** 解锁本地临时握手私钥（KEK 解包；包装串为明文时拒绝，Alpha 零兼容） */
+const unlockHandshakePair = async (
+  record: DmHandshakeRecord,
+  kek: Uint8Array
+): Promise<{ kemSecretKey: Uint8Array; signSecretKey: Uint8Array }> => {
+  if (!record.wrappedLocalKemSecretKey || !record.wrappedLocalSignSecretKey) {
+    throw new DmError('INVALID_HANDSHAKE', '握手记录缺少包裹私钥')
+  }
+  try {
+    const pair = await unlockKeyPair(kek, {
+      wrappedKemSecretKey: record.wrappedLocalKemSecretKey,
+      wrappedSignSecretKey: record.wrappedLocalSignSecretKey,
+      publicKeyEnc: record.localKemPub,
+      publicKeySign: record.localSignPub,
+    })
+    return { kemSecretKey: pair.kemSecretKey, signSecretKey: pair.signSecretKey }
+  } catch {
+    throw new DmError('E2EE_LOCKED', '握手私钥解包失败（请重新解锁交易密码）')
+  }
 }
 
 const persistContact = async (params: {
@@ -411,7 +442,12 @@ export const addContact = async (input: {
   if (accountId === me.id) {
     throw new DmError('E_VALIDATION', '不能添加自己为联系人')
   }
-
+  // P2-6：已是联系人直接报错，不再发 hello 等超时（需先删除好友再重新添加以换新钥）
+  if (await dbGetContact(accountId)) {
+    throw new DmError('E_ALREADY_CONTACT', '对方已是你的好友（如需重新建立通道请先删除好友）')
+  }
+  // P1-3：握手临时私钥用交易密码 KEK 包裹后落盘（未解锁先抛 E2EE_LOCKED 并打开解锁框）
+  const kek = await ownKek(me.id)
   // 生成全新随机密钥对（每次握手都换新钥；重加好友也换新钥）
   const pair = generateKeyPair()
   const nonce = randomNonce(16)
@@ -440,8 +476,8 @@ export const addContact = async (input: {
     direction: 'out',
     status: 'pending',
     nonce,
-    localKemSecretKey: bytesToBase64Url(pair.kemSecretKey),
-    localSignSecretKey: bytesToBase64Url(pair.signSecretKey),
+    wrappedLocalKemSecretKey: await wrapSecret(kek, pair.kemSecretKey),
+    wrappedLocalSignSecretKey: await wrapSecret(kek, pair.signSecretKey),
     localKemPub: pair.publicKeyEnc,
     localSignPub: pair.publicKeySign,
     peerKemPub: '',
@@ -450,6 +486,7 @@ export const addContact = async (input: {
     createdAt: Date.now(),
     updatedAt: Date.now(),
   }
+  // 覆盖同一对端旧的 pending 记录（新握手换新钥）
   await dbPutHandshake(record)
   await refreshDmStore()
   const sent = await sendRelay(accountId, hello as unknown as Record<string, unknown>)
@@ -468,7 +505,16 @@ export const addContact = async (input: {
     if (waitMs > 0) {
       timer = setTimeout(() => {
         pendingAdds.delete(accountId)
-        // 保留本地 handshake 记录：对方稍后同意仍可保存联系人
+        // P1-3：超时清理 pending handshake（含包裹私钥），不留存
+        void dbGetHandshake(accountId)
+          .then((current) => {
+            if (current && current.direction === 'out' && current.nonce === nonce && !current.pendingAccept) {
+              // 无待重放的 accept 才清理；已暂存 pendingAccept 时保留直至解锁重放后清除
+              return dbDeleteHandshake(accountId).then(() => refreshDmStore())
+            }
+            return undefined
+          })
+          .catch(() => {})
         reject(new DmError('E_HANDSHAKE_TIMEOUT', '等待对方同意超时，通道建立失败'))
       }, waitMs)
       ;(timer as unknown as { unref?: () => void }).unref?.()
@@ -539,8 +585,8 @@ const handleHello = async (fromAccountId: string, raw: unknown): Promise<void> =
     direction: 'in',
     status: 'pending',
     nonce,
-    localKemSecretKey: '',
-    localSignSecretKey: '',
+    wrappedLocalKemSecretKey: '',
+    wrappedLocalSignSecretKey: '',
     localKemPub: '',
     localSignPub: '',
     peerKemPub: kemPub,
@@ -592,7 +638,15 @@ const handleAccept = async (fromAccountId: string, raw: unknown): Promise<void> 
     return
   }
   const record = await dbGetHandshake(fromAccountId)
-  if (!record || record.direction !== 'out' || record.nonce !== frame.nonce) {
+  if (!record) {
+    // 重放/重复 accept：联系人已保存时静默忽略（幂等），避免重复处理报错
+    if (await dbGetContact(fromAccountId)) {
+      return
+    }
+    dmSetError('INVALID_HANDSHAKE: contact.accept 与待处理握手不匹配')
+    return
+  }
+  if (record.direction !== 'out' || record.nonce !== frame.nonce) {
     dmSetError('INVALID_HANDSHAKE: contact.accept 与待处理握手不匹配')
     return
   }
@@ -611,9 +665,39 @@ const handleAccept = async (fromAccountId: string, raw: unknown): Promise<void> 
     dmSetError('INVALID_HANDSHAKE: contact.accept 签名校验失败')
     return
   }
+  // P1-4：锁定态收到的 contact.accept 暂存 pendingAccept，解锁后重放（不静默吞掉）
+  const meKek = getUnlockedVault()
+  if (!meKek || meKek.accountId !== me.id) {
+    if (!record.pendingAccept) {
+      await dbPutHandshake({
+        ...record,
+        pendingAccept: frame as unknown as ContactAcceptFrame,
+        updatedAt: Date.now(),
+      })
+      await refreshDmStore()
+    }
+    // 提示解锁：解锁后 processPendingHandshakes 重放该 accept；等待中的 addContact 立即提示解锁（不等 20s 超时）
+    void openUnlockForHandshake('收到好友同意结果，需要输入交易密码解锁以保存联系人')
+    const pendingAdd = pendingAdds.get(fromAccountId)
+    if (pendingAdd) {
+      pendingAdds.delete(fromAccountId)
+      if (pendingAdd.timer) {
+        clearTimeout(pendingAdd.timer)
+      }
+      pendingAdd.reject(new DmError('E2EE_LOCKED', '端到端加密未解锁，请先输入交易密码解锁'))
+    }
+    return
+  }
+  let localPair: { kemSecretKey: Uint8Array; signSecretKey: Uint8Array }
+  try {
+    localPair = await unlockHandshakePair(record, meKek.kek)
+  } catch (error) {
+    dmSetError(error instanceof Error ? error.message : '握手私钥解包失败')
+    return
+  }
   let confirmation: KemConfirmationPayload
   try {
-    confirmation = await openContactConfirmation(base64UrlToBytes(record.localKemSecretKey), frame.kemCt)
+    confirmation = await openContactConfirmation(localPair.kemSecretKey, frame.kemCt)
   } catch (error) {
     dmSetError(error instanceof Error ? error.message : 'contact.accept 确认信息解密失败')
     return
@@ -630,19 +714,41 @@ const handleAccept = async (fromAccountId: string, raw: unknown): Promise<void> 
     return
   }
   const sas = computeContactSas(record.localKemPub, frame.kemPub, frame.nonce)
-  const contact = await persistContact({
-    accountId: fromAccountId,
-    username: record.username,
-    displayName: record.displayName,
-    peerKemPub: frame.kemPub,
-    peerSignPub: frame.signPub,
-    ownKemPub: record.localKemPub,
-    ownSignPub: record.localSignPub,
-    ownKemSecretKey: base64UrlToBytes(record.localKemSecretKey),
-    ownSignSecretKey: base64UrlToBytes(record.localSignSecretKey),
-    nonce: frame.nonce,
-    sas,
-  })
+  let contact: DmContact
+  try {
+    contact = await persistContact({
+      accountId: fromAccountId,
+      username: record.username,
+      displayName: record.displayName,
+      peerKemPub: frame.kemPub,
+      peerSignPub: frame.signPub,
+      ownKemPub: record.localKemPub,
+      ownSignPub: record.localSignPub,
+      ownKemSecretKey: localPair.kemSecretKey,
+      ownSignSecretKey: localPair.signSecretKey,
+      nonce: frame.nonce,
+      sas,
+    })
+  } catch (error) {
+    // P1-4：落盘失败（如并发锁定/KEK 不可用）不吞掉：保留 pendingAccept 待解锁后重放，并通知等待方
+    await dbPutHandshake({
+      ...record,
+      pendingAccept: frame as unknown as ContactAcceptFrame,
+      updatedAt: Date.now(),
+    }).catch(() => {})
+    await refreshDmStore().catch(() => {})
+    dmSetError(error instanceof Error ? error.message : '保存联系人失败，解锁后将自动重试')
+    const pendingAdd = pendingAdds.get(fromAccountId)
+    if (pendingAdd) {
+      pendingAdds.delete(fromAccountId)
+      if (pendingAdd.timer) {
+        clearTimeout(pendingAdd.timer)
+      }
+      await openUnlockForHandshake('收到好友同意结果，需要输入交易密码解锁以保存联系人')
+      pendingAdd.reject(new DmError('E2EE_LOCKED', '端到端加密未解锁，请先输入交易密码解锁'))
+    }
+    return
+  }
   const pendingAdd = pendingAdds.get(fromAccountId)
   if (pendingAdd) {
     pendingAdds.delete(fromAccountId)
@@ -724,6 +830,8 @@ export const acceptHandshake = async (accountId: string): Promise<DmContact> => 
   if (!record || record.direction !== 'in' || !record.helloFrom) {
     throw new DmError('NOT_FOUND', '没有待处理的好友请求')
   }
+  // P1-4：先确认已解锁 KEK（锁定即抛 E2EE_LOCKED 并弹解锁框，不发送 accept）
+  await ownKek(me.id)
   const hello = record.helloFrom
   const pair = generateKeyPair()
   const sas = computeContactSas(hello.kemPub, pair.publicKeyEnc, hello.nonce)
@@ -755,11 +863,9 @@ export const acceptHandshake = async (accountId: string): Promise<DmContact> => 
       })
     ),
   }
-  const sent = await sendRelay(accountId, accept as unknown as Record<string, unknown>)
-  if (!sent.delivered) {
-    throw new DmError('E_CONNECT_OFFLINE', sent.reason === 'OFFLINE' ? '对方不在线，通道建立失败' : `通道建立失败（${sent.reason ?? 'DELIVERY_FAILED'}）`)
-  }
-  return await persistContact({
+  // P1-4：先本地落盘（KEK 包裹配对私钥 + 删除 pending handshake），成功后再发 contact.accept；
+  // 落盘失败（E2EE_LOCKED 等）不发送；对方离线则回滚本次落盘（删除临时联系人，保留 pending 握手可再次同意）
+  const contact = await persistContact({
     accountId,
     username: hello.from.username || record.username,
     displayName: hello.from.displayName || record.displayName,
@@ -772,6 +878,20 @@ export const acceptHandshake = async (accountId: string): Promise<DmContact> => 
     nonce: hello.nonce,
     sas,
   })
+  const sent = await sendRelay(accountId, accept as unknown as Record<string, unknown>).catch((error: unknown) => ({
+    delivered: false,
+    online: false,
+    reason: error instanceof Error ? error.message : 'DELIVERY_FAILED',
+  }))
+  if (!sent.delivered) {
+    // 回滚本地联系人（避免单边联系人）；保留 B 侧 pending 握手供用户重试同意
+    const { dbDeleteContact } = await import('./dmDb.js')
+    await dbDeleteContact(accountId).catch(() => {})
+    await dbPutHandshake({ ...record, updatedAt: Date.now() }).catch(() => {})
+    await refreshDmStore().catch(() => {})
+    throw new DmError('E_CONNECT_OFFLINE', sent.reason === 'OFFLINE' ? '对方不在线，通道建立失败' : `通道建立失败（${sent.reason ?? 'DELIVERY_FAILED'}）`)
+  }
+  return contact
 }
 
 /** B 拒绝 contact.hello：发 contact.reject（签名）并删除本地待处理记录 */
@@ -804,6 +924,34 @@ export const rejectHandshake = async (accountId: string): Promise<{ ok: boolean 
 /** 删除联系人（同时已删本地私钥）；重加好友会重新随机生成新密钥对 */
 export const forgetContactKeys = async (accountId: string): Promise<void> => {
   await dbDeleteHandshake(accountId)
+}
+
+/**
+ * 解锁后重放锁定期间暂存的 contact.accept（pendingAccept）：处理成功后清待处理握手；
+ * 返回处理条数。由 DM service 的 vault 订阅与 initDmService 调用。
+ */
+export const processPendingHandshakes = async (): Promise<number> => {
+  const account = getHiveToken() ? useHiveSession.getState().account : null
+  const meId = account?.id ?? null
+  if (!meId) {
+    return 0
+  }
+  const vault = getUnlockedVault()
+  if (!vault || vault.accountId !== meId) {
+    return 0
+  }
+  let processed = 0
+  for (const record of await dbGetAllHandshakes()) {
+    if (!record.pendingAccept) {
+      continue
+    }
+    await handleAccept(record.accountId, record.pendingAccept)
+    const after = await dbGetHandshake(record.accountId)
+    if (!after?.pendingAccept) {
+      processed += 1
+    }
+  }
+  return processed
 }
 
 // 注册 relay 监听（幂等；模块加载即挂）

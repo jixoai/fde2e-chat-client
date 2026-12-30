@@ -443,7 +443,11 @@ never restricted by the iframe whitelist):
 `someevents` is a **local event bus only** (zero-storage v1): no `/api/chat/events/*`
 HTTP calls, no SSE stream, no server-side subscription persistence. Each signed-in
 client keeps exactly one global in-memory subscription
-`subid=session-inbox, from=session:inbox, topic=session:inbox`. `session:inbox` frames are
+`subid=session-inbox, from=session:inbox, topic=session:inbox`. Local product order
+events (`product:<productId>:orders`, `data.type='order.created'`) are published on the
+same local bus by the built-in `/goods/` host handler when an order is written; only the
+internal `publishProductOrder` path may publish that topic (user/AI `someevents_publish`
+still only allows `session:` topics). `session:inbox` frames are
 routed locally through `routeCrossSessionMessage`. `session_send_message` publishes
 `{ type: 'session.message', toSessionId, fromSessionId, text, messageId }` to
 `session:inbox` and always falls back to local routing with the same payload; delivery is

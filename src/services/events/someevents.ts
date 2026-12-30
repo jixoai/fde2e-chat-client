@@ -210,7 +210,10 @@ const validateSubInput = (input: { topic?: unknown; from?: unknown; subid?: unkn
   const topic = typeof input.topic === 'string' ? input.topic.trim() : ''
   const from = typeof input.from === 'string' ? input.from.trim() : ''
   const subid = typeof input.subid === 'string' && input.subid.trim() ? input.subid.trim() : ''
-  if (!/^[A-Za-z0-9._:-]+$/.test(topic) || topic.length < 1 || topic.length > 200) {
+  if (topic.length < 1 || topic.length > 200) {
+    throw new WebMcpToolError('E_VALIDATION', 'topic 不合法')
+  }
+  if (!/^[A-Za-z0-9._:-]+$/.test(topic) && !isLocalProductOrderTopic(topic)) {
     throw new WebMcpToolError('E_VALIDATION', 'topic 不合法')
   }
   if (!from || from.length > 128) {
@@ -297,20 +300,28 @@ const nextLocalSeq = (): number => {
   return next
 }
 
+/** 本机商品订单事件主题：`product:<商品ID>:orders`（hostGateway 订单写入时本地发布） */
+export const PRODUCT_ORDER_TOPIC_RE = /^product:.{1,128}:orders$/
+export const isLocalProductOrderTopic = (topic: string): boolean => PRODUCT_ORDER_TOPIC_RE.test(topic)
+
 /**
- * 本地发布事件（仅本人 `session:` 主题；不调服务端）：
- * 分配单调 seq → 更新 state/触发本地监听器 → 即时本地投递（session:inbox 路由 / miniapp 事件 / 会话注入）。
+ * 本地发布事件（不调服务端）：
+ * - 用户/AI 工具仅可发布本人 `session:` 主题（其它主题 E_TOPIC_FORBIDDEN）；
+ * - 本机商品订单主题 `product:<id>:orders` 仅允许内部调用 `{ localProductOrder: true }` 发布（订单写入时触发本地订阅者）；
+ * 分配单调 seq → 更新 state/触发本地监听器 → 即时本地投递（session:inbox 路由 / miniapp 事件 / 会话注入 / 本地订阅）。
  * 返回 `{seq, topic, data, createdAt}`。
  */
 const publish = async (
   topicInput: string,
-  data: unknown
+  data: unknown,
+  options: { localProductOrder?: boolean } = {}
 ): Promise<{ seq: number; topic: string; data: unknown; createdAt: string }> => {
   const topic = typeof topicInput === 'string' ? topicInput.trim() : ''
   if (!/^[A-Za-z0-9._:-]+$/.test(topic) || topic.length < 1 || topic.length > 200) {
     throw new WebMcpToolError('E_VALIDATION', 'topic 不合法')
   }
-  if (!topic.startsWith('session:')) {
+  const productOrderTopic = isLocalProductOrderTopic(topic)
+  if (!topic.startsWith('session:') && !(productOrderTopic && options.localProductOrder === true)) {
     throw new WebMcpToolError('E_TOPIC_FORBIDDEN', '无权发布该主题（仅本人 session: 主题可发布）')
   }
   let dataBytes = 0
@@ -331,6 +342,19 @@ const publish = async (
       topic: SESSION_INBOX_TOPIC,
       subid: SESSION_INBOX_SUBID,
       from: SESSION_INBOX_FROM,
+      data,
+      createdAt,
+    })
+    return { seq, topic, data, createdAt }
+  }
+  if (productOrderTopic) {
+    // 本地商品订单事件：单帧投递给本地监听器（from=首个订阅来源/空；仅本地订阅/通知，不注入会话）
+    const subscriber = [...subscriptionCache.values()].find((item) => item.topic === topic)
+    await dispatchLocalFrame({
+      seq,
+      topic,
+      subid: subscriber?.subid ?? '',
+      from: subscriber?.from ?? '',
       data,
       createdAt,
     })
@@ -413,6 +437,10 @@ const dispatchLocalFrame = async (payload: unknown): Promise<void> => {
   })
   emitEvent(frame)
 
+  if (isLocalProductOrderTopic(topic)) {
+    // 本机商品订单事件：仅本地订阅/通知，不注入会话/不投递小程序
+    return
+  }
   if (from === SESSION_INBOX_FROM) {
     // 全局跨会话订阅：事件 data 是 {type:'session.message', toSessionId, fromSessionId, text, messageId}
     const routed = await routeCrossSessionMessage(data)
@@ -556,6 +584,8 @@ export const someevents = {
   querySub,
   unSub,
   publish,
+  /** 内部：本机商品订单事件（仅 product:<id>:orders 主题，本地发布，不注入会话） */
+  publishProductOrder: (topic: string, data: unknown) => publish(topic, data, { localProductOrder: true }),
   /** 当前本地订阅 */
   list: (): SomeEventSubscription[] => [...subscriptionCache.values()],
   connect: reconnectEvents,

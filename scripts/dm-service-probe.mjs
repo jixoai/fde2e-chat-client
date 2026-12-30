@@ -167,6 +167,19 @@ const asClient = (client, account, token) => {
   }
 }
 const relayedTo = (accountId) => hub.relayLog().filter((r) => r.toAccountId === accountId && r.delivered).map((r) => r.frame)
+const flush = (ms = 30) => new Promise((r) => setTimeout(r, ms))
+// 独立计算 SAS（不调用 dmHandshake.computeContactSas）：base64url(sha3_256(A.kemPubRaw || B.kemPubRaw || utf8(nonce))[:4])
+const e2eeKeyFingerprintSas = async (aKemPub, bKemPub, nonce) => {
+  const { sha3_256 } = await import('@noble/hashes/sha3.js')
+  const raw = (text) => Buffer.from(text.replace(/-/g, '+').replace(/_/g, '/'), 'base64')
+  const digest = sha3_256(new Uint8Array([...raw(aKemPub), ...raw(bKemPub), ...new TextEncoder().encode(nonce)]))
+  return Buffer.from(digest.slice(0, 4)).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+/** P1-2：走真实 relay listener 路径（comm 入站 relay → 串行监听器），返回处理完成的等待 */
+const injectRelay = async (fromAccountId, frame) => {
+  comm.__injectRelayFrameForTest(fromAccountId, frame)
+  await flush(40)
+}
 
 // 登录 A，设本地密码（KEK 解锁）
 asClient('A', A_ACCOUNT, TOKEN_A)
@@ -191,9 +204,23 @@ asClient('B', B_ACCOUNT, TOKEN_B)
 const setB = await tradeStore.setTradePassword(PASSWORD_B)
 assert.equal(setB.ok, true, 'B set password: ' + JSON.stringify(setB))
 await comm.startComm()
-await dmHandshake.__handleContactRelayForTest(A_ID, helloFrame)
+// P1-2：走真实 relay listener 路径（contacts 模块已注册唯一 contact.* 监听；只处理一次）
+await injectRelay(A_ID, helloFrame)
+// 重复注入同一 hello 也不应产生第二条 pending / 不应报错
+await injectRelay(A_ID, helloFrame)
 const pending = await dmHandshake.listPendingHandshakes()
 assert.equal(pending.length, 1, 'B pending handshake')
+// P1-3：A 侧 pending handshake 记录不含明文 secretKey 字段，私钥经 KEK 包裹
+asClient('A', A_ACCOUNT, TOKEN_A)
+await tradeStore.unlockTrade(PASSWORD_A)
+const aHandshakes = await mod.dmDb.dbGetAllHandshakes()
+assert.equal(aHandshakes.length, 1, 'A pending handshake record exists')
+assert.equal('localKemSecretKey' in aHandshakes[0], false, 'no plaintext localKemSecretKey in handshakes store')
+assert.equal('localSignSecretKey' in aHandshakes[0], false, 'no plaintext localSignSecretKey in handshakes store')
+assert.ok(aHandshakes[0].wrappedLocalKemSecretKey.length > 20 && aHandshakes[0].wrappedLocalSignSecretKey.length > 20, 'handshake secret keys wrapped by KEK')
+asClient('B', B_ACCOUNT, TOKEN_B)
+await tradeStore.unlockTrade(PASSWORD_B)
+await comm.startComm()
 const acceptRes = await dmContacts.acceptHandshake(A_ID)
 assert.ok(acceptRes.sas && acceptRes.sas.length === 6, 'SAS generated')
 let acceptFrame = null
@@ -206,12 +233,20 @@ assert.ok(acceptFrame, 'contact.accept relayed to A')
 asClient('A', A_ACCOUNT, TOKEN_A)
 await tradeStore.unlockTrade(PASSWORD_A)
 await comm.startComm()
-await dmHandshake.__handleContactRelayForTest(B_ID, acceptFrame)
+// P1-2：accept 经真实 relay listener 路径处理（两条监听曾并发导致重复 persist + INVALID_HANDSHAKE）
+const errBefore = dmStore.useDmStore.getState().lastError
+await injectRelay(B_ID, acceptFrame)
 const addDone = await addPromise
 assert.ok(addDone && !addDone.error, 'A contact saved: ' + JSON.stringify(addDone))
 const contactA = await dmContacts.getContact(B_ID)
 assert.ok(contactA && contactA.sas && contactA.sas.length === 6, 'A contact has SAS')
-console.log('OK 1: handshake online + contact saved (SAS=' + contactA.sas + ')')
+assert.equal(dmStore.useDmStore.getState().lastError, errBefore, 'single relay listener: no duplicate-handshake error')
+// 独立计算 SAS 与双方一致（P2-3：非恒真断言）
+const expectSas = await e2eeKeyFingerprintSas(helloFrame.kemPub, acceptFrame.kemPub, helloFrame.nonce)
+assert.equal(contactA.sas, expectSas, 'A SAS equals independently computed SAS')
+// pending handshake 已被清理（P1-3）
+assert.equal((await mod.dmDb.dbGetAllHandshakes()).length, 0, 'A pending handshake cleaned after accept')
+console.log('OK 1: handshake online via real relay listener + contact saved (SAS=' + contactA.sas + ')')
 
 await dmService.initDmService()
 
@@ -221,12 +256,7 @@ const deliverToB = async (frame) => {
   await tradeStore.unlockTrade(PASSWORD_B)
   await comm.startComm()
   await dmService.initDmService()
-  await dmService.handleDmRelayEvent({
-    type: 'dm.relay',
-    fromAccountId: A_ID,
-    toAccountId: B_ID,
-    frame,
-  })
+  await dmService.handleDmRelayEvent(A_ID, frame)
   asClient('A', A_ACCOUNT, TOKEN_A)
   await tradeStore.unlockTrade(PASSWORD_A)
   await comm.startComm()
@@ -257,7 +287,7 @@ const deliverToB = async (frame) => {
   await tradeStore.unlockTrade(PASSWORD_A)
   await comm.startComm()
   await dmService.initDmService()
-  await dmService.handleDmRelayEvent({ type: 'dm.relay', fromAccountId: B_ID, toAccountId: A_ID, frame: ackFrame })
+  await dmService.handleDmRelayEvent(B_ID, ackFrame)
   const aMsgs = await dmService.getMessages(B_ID)
   const outMsg = aMsgs.find((m) => m.direction === 'out' && m.text === 'hello e2ee')
   assert.ok(outMsg && outMsg.state === 'sent', 'A state sent after ack')
@@ -274,7 +304,7 @@ const deliverToB = async (frame) => {
   await tradeStore.unlockTrade(PASSWORD_A)
   await comm.startComm()
   await dmService.initDmService()
-  await dmService.handleDmRelayEvent({ type: 'dm.relay', fromAccountId: B_ID, toAccountId: A_ID, frame: readFrame })
+  await dmService.handleDmRelayEvent(B_ID, readFrame)
   const aMsgs2 = await dmService.getMessages(B_ID)
   const outMsg2 = aMsgs2.find((m) => m.direction === 'out' && m.text === 'hello e2ee')
   assert.equal(outMsg2?.state, 'read', 'A state read after dm.read')
@@ -333,7 +363,7 @@ const deliverToB = async (frame) => {
   const frame2 = relayedTo(B_ID).filter((f) => f?.type === 'dm.message').pop()
   await deliverToB(frame2)
   const ack2 = relayedTo(A_ID).filter((f) => f?.type === 'dm.ack').pop()
-  await dmService.handleDmRelayEvent({ type: 'dm.relay', fromAccountId: B_ID, toAccountId: A_ID, frame: ack2 })
+  await dmService.handleDmRelayEvent(B_ID, ack2)
   const delRes = await dmService.deleteMessage(send2.message.id)
   assert.equal(delRes.ok, true)
   assert.equal(delRes.message.state, 'deleted')
@@ -349,7 +379,7 @@ const deliverToB = async (frame) => {
   assert.equal(bDel?.text, undefined, 'B clears text')
   // 篡改日志：伪造 edit 帧（错误签名）→ B 拒绝，保留原状态
   const forged = { ...editFrame, log: { ...editFrame.log, signature: 'AAAA' } }
-  await dmService.handleDmRelayEvent({ type: 'dm.relay', fromAccountId: A_ID, toAccountId: B_ID, frame: forged })
+  await dmService.handleDmRelayEvent(A_ID, forged)
   const bAfterTamper = (await dmService.getMessages(A_ID)).find((m) => m.id === targetId)
   assert.equal(bAfterTamper?.text, 'hello (edited)', 'tampered log rejected (unchanged text)')
   asClient('A', A_ACCOUNT, TOKEN_A)
@@ -403,7 +433,7 @@ const deliverToB = async (frame) => {
   assert.ok(lockedFrame, 'locked test frame relayed')
   asClient('B', B_ACCOUNT, TOKEN_B)
   await dmService.initDmService()
-  await dmService.handleDmRelayEvent({ type: 'dm.relay', fromAccountId: A_ID, toAccountId: B_ID, frame: lockedFrame })
+  await dmService.handleDmRelayEvent(A_ID, lockedFrame)
   const inbox = await dmStore.useDmStore.getState().inboxCount
   assert.ok(inbox >= 1, 'frame stored in inbox while locked')
   await tradeStore.unlockTrade(PASSWORD_B)
@@ -418,7 +448,7 @@ const deliverToB = async (frame) => {
   await tradeStore.unlockTrade(PASSWORD_A)
   await comm.startComm()
   await dmService.initDmService()
-  await dmService.handleDmRelayEvent({ type: 'dm.relay', fromAccountId: B_ID, toAccountId: A_ID, frame: ackFrame })
+  await dmService.handleDmRelayEvent(B_ID, ackFrame)
   const aMsg = (await dmService.getMessages(B_ID)).find((m) => m.id === sendLocked.message.id)
   assert.equal(aMsg?.state, 'sent', 'A sent after B unlock-inbox ack')
   console.log('OK 6: locked inbox → unlock → processPendingInbox + ack')
@@ -515,7 +545,7 @@ const deliverToB = async (frame) => {
   const aiFrame = relayedTo(B_ID).filter((f) => f?.type === 'dm.message').pop()
   await deliverToB(aiFrame)
   const ackForAi = relayedTo(A_ID).filter((f) => f?.type === 'dm.ack').pop()
-  await dmService.handleDmRelayEvent({ type: 'dm.relay', fromAccountId: B_ID, toAccountId: A_ID, frame: ackForAi })
+  await dmService.handleDmRelayEvent(B_ID, ackForAi)
   const sentAi = (await dmService.getMessages(B_ID)).find((m) => m.direction === 'out' && m.text === '来自 AI 的回复')
   assert.ok(sentAi && sentAi.state === 'sent', 'AI message sent via ack')
   const editOut = await registry.executeTool('dm_edit_message', { messageId: sentAi.id, text: 'AI 编辑后的回复' })
@@ -528,7 +558,7 @@ const deliverToB = async (frame) => {
   const recallFrame = relayedTo(B_ID).filter((f) => f?.type === 'dm.message').pop()
   await deliverToB(recallFrame)
   const ackRecall = relayedTo(A_ID).filter((f) => f?.type === 'dm.ack').pop()
-  await dmService.handleDmRelayEvent({ type: 'dm.relay', fromAccountId: B_ID, toAccountId: A_ID, frame: ackRecall })
+  await dmService.handleDmRelayEvent(B_ID, ackRecall)
   const recallId = JSON.parse(recallSend.text).message.id
   const recallOut = await registry.executeTool('dm_recall_message', { messageId: recallId })
   assert.equal(recallOut.ok, true)

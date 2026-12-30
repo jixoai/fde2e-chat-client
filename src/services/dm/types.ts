@@ -154,7 +154,12 @@ export type ContactRejectFrame = {
   sig: string
 }
 
-/** 握手进行中的本地记录（按对端 accountId 索引；不存未包裹的长久私钥，仅短时握手密钥） */
+/**
+ * 握手进行中的本地记录（按对端 accountId 索引）：
+ * - A 侧临时私钥（localKem/localSign）与联系人私钥一样用交易密码 KEK 包裹（AES-256-GCM），不落明文；
+ * - 发起/接受握手均需解锁 KEK；超时/拒绝/失败/取消即清理记录；
+ * - pendingAccept：A 侧锁定态收到的 contact.accept 帧暂存于此，解锁后重放（不静默吞掉）。
+ */
 export type DmHandshakeRecord = {
   /** 对端 accountId */
   accountId: string
@@ -163,9 +168,9 @@ export type DmHandshakeRecord = {
   direction: 'out' | 'in'
   status: 'pending' | 'accepted'
   nonce: string
-  /** A 侧：本端临时密钥对（ML-KEM/ML-DSA）及公钥 */
-  localKemSecretKey: string
-  localSignSecretKey: string
+  /** A 侧：本端临时密钥对（ML-KEM/ML-DSA）公钥；私钥由交易密码 KEK 包裹 */
+  wrappedLocalKemSecretKey: string
+  wrappedLocalSignSecretKey: string
   localKemPub: string
   localSignPub: string
   /** A 侧：对端（B）的 hello 中的临时公钥 */
@@ -173,6 +178,8 @@ export type DmHandshakeRecord = {
   peerSignPub: string
   /** B 侧：收到的 A hello（待用户处理） */
   helloFrom?: ContactHelloFrame
+  /** A 侧：锁定态收到的 contact.accept，解锁后重放 */
+  pendingAccept?: ContactAcceptFrame
   /** B 侧：A 侧 hello 的签名已校验后的信息 */
   ts: number
   createdAt: number

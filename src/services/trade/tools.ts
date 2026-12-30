@@ -87,7 +87,7 @@ const optionalString = (args: Record<string, unknown>, field: string): string | 
 }
 
 const readIntentOrThrow = async (intentId: string): Promise<TradeIntentSummary> => {
-  const res = await listTradeIntents({ limit: 100 })
+  const res = await listTradeIntents()
   const found = res.items.find((item) => item.id === intentId)
   if (!found) {
     throw new WebMcpToolError('E_NOT_FOUND', '交易意图不存在')
@@ -349,21 +349,10 @@ export const createTradeTools = (): TradeMcpTool[] => {
       source: 'trade',
       description:
         '列出本人 pending 交易意图（GET /api/chat/points/intents）。返回 {items:[intent...]}（内存 pending，过期/重启即丢）。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          limit: { type: 'integer', minimum: 1, maximum: 100 },
-          cursor: { type: 'string' },
-        },
-        additionalProperties: false,
-      },
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true },
-      execute: async (args) => {
-        const limit = typeof args.limit === 'number' && Number.isFinite(args.limit)
-          ? Math.min(100, Math.max(1, Math.floor(args.limit)))
-          : 50
-        const cursor = optionalString(args, 'cursor')
-        return await listTradeIntents({ limit, ...(cursor ? { cursor } : {}) })
+      execute: async () => {
+        return await listTradeIntents()
       },
     },
     {

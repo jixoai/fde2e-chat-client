@@ -63,6 +63,10 @@ export type LocalOrderRecord = {
   /** 买家已解密交付（本地缓存） */
   deliveryData?: unknown
   refIntentId?: string
+  /** 买家：已确认支付但卖家尚未收到 order.paid（待重发通知，outbox） */
+  paidNoticePending?: boolean
+  /** 卖家：已发货但 order.deliver 尚未送达买家（待重发发货通知，outbox） */
+  deliverPending?: boolean
   createdAt: string
   paidAt?: string | null
   deliveredAt?: string | null

@@ -3,18 +3,21 @@
  *   node scripts/zero-storage-probe.mjs
  *
  * 覆盖（零存储通讯 v1 契约 §1/§2/§4/§6）：
- * 1) comm WS 客户端：hello 鉴权、自动重连、reqId 路由、relay 双向投递/离线上报、channel.publish/subscribe + 验签、
- *    host.register + host.request 处理器分发（fake WS hub 模拟服务端）；
+ * 1) comm WS 客户端：hello 鉴权、4001 不重连、hello 超时、退避重置、重连后 host.register/频道重订阅、
+ *    reqId 路由、relay/离线上报/5.5MB 上限、无 reqId error 拒绝在途请求（限流/验签）、channel 原始 payload 验签、
+ *    host.register + host.request 分发（fake WS hub 模拟服务端）；
  * 2) 二维码/名片只含账号链接 <origin>/#/add?u=<username>（无公钥）；
- * 3) 微信式握手：在线成功（A contact.hello → B 同意 contact.accept → 双方 SAS 一致 + 配对密钥 + 交易密码 KEK 包裹私钥）、
- *    拒绝（contact.reject → CONTACT_REJECTED）、离线（E_CONNECT_OFFLINE「对方不在线，通道建立失败」）、
- *    重加好友换新密钥对、删除联系人删密钥；
+ * 3) 微信式握手（真实 relay listener 路径、单次处理）：在线成功（含锁定态 accept 拒发 E2EE_LOCKED 与 A 侧 pendingAccept
+ *    解锁重放）、SAS 独立计算、临时私钥 KEK 包裹不落明文、超时清理、拒绝/离线/重加换钥/删除、已是好友预检；
  * 4) DM 经 relay（配对公钥加密 + 配对 sign 签名 + 日志链验证；ack → sent；离线 failed → retry）；
- * 5) 本地商品 CRUD（IndexedDB products + 商户口令 kemPub）与 host 处理器 `/goods/` 响应形状（CORS、GET/POST/404）；
- * 6) 买家下单（加密给卖家 kemPub → POST 卖家子域 → 本地 orders）→ 卖家收到 host 写入的订单 → 解密买家输入 →
- *    发货（加密给 buyerKemPub + relay order.deliver）→ 买家解密交付 → 订单完成；卖家离线 503；
+ * 5) 本地商品 CRUD（IndexedDB products + 商户口令 kemPub）与 host 处理器 `/goods/` 响应形状（CORS、GET/POST/404）
+ *    + 跨账号隔离（owner 过滤/不同 DB 互不可见）；
+ * 6) 订单全链路：独立买家/卖家 DB 与 host 上下文 → POST 卖家侧 pending_payment → 卖家不可提前发货 →
+ *    离线确认 outbox + 重连重发 → 卖家来源/ledger 校验 order.paid（伪造忽略）→ 解密 → 发货离线 outbox →
+ *    买家来源校验 order.deliver → 解密交付；createOrder 失败回滚 + 本地取消；
  * 7) points API 路径断言（/api/chat/points/me、/users、/points/transfers、confirm、intents、ledger；无旧端点）；
- * 8) trade 工具新清单（21 个）与 iframe FORBIDDEN；someevents 纯本地总线（不发 HTTP、session:inbox 本地路由）。
+ * 8) trade 工具新清单（21 个）与 iframe FORBIDDEN；someevents 纯本地总线（不发 HTTP、session:inbox 本地路由、
+ *    product:<id>:orders 本地发布/订阅）。
  */
 import assert from 'node:assert/strict'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -129,16 +132,19 @@ const hub = hubMock.resetCommHub()
 // ---------------------------------------------------------------------------
 const A_ID = '0ec0a7dc-edde-4197-8cf9-49b29a4aa819'
 const B_ID = '11111111-2222-3333-4444-555555555555'
+const C_ID = '22222222-3333-4444-5555-666666666666'
 const A_ACCOUNT = { id: A_ID, username: 'alice', displayName: 'Alice' }
 const B_ACCOUNT = { id: B_ID, username: 'bob', displayName: 'Bob' }
+const C_ACCOUNT = { id: C_ID, username: 'carol', displayName: 'Carol' }
 const TOKEN_A = hub.addAccount(A_ACCOUNT, 'token-alice')
 const TOKEN_B = hub.addAccount(B_ACCOUNT, 'token-bob')
+const TOKEN_C = hub.addAccount(C_ACCOUNT, 'token-carol')
 
 /**
  * 切换当前“浏览器上下文”：真实浏览器每个 profile 有独立 localStorage；
  * 探针用 __LS_CLIENT__ 隔离 localStorage（见下方打补丁），并用 __IDB_CLIENT__ 隔离 IndexedDB。
  */
-const lsStore = { A: new Map(), B: new Map() }
+const lsStore = { A: new Map(), B: new Map(), C: new Map() }
 globalThis.__LS_CLIENT__ = 'A'
 const baseLocalStorage = {
   getItem: (k) => (lsStore[globalThis.__LS_CLIENT__].has(k) ? lsStore[globalThis.__LS_CLIENT__].get(k) : null),
@@ -150,7 +156,7 @@ globalThis.localStorage = baseLocalStorage
 /** 自动虚拟 socket：探针在同一进程模拟两个浏览器时，为“非当前上下文”的另一端保持在线连接（接收 relay） */
 let autoVirtual = false
 const virtualSockets = new Map()
-const OTHER = { A: { id: B_ID, name: 'B' }, B: { id: A_ID, name: 'A' } }
+const OTHER = { A: { id: B_ID, name: 'B' }, B: { id: A_ID, name: 'A' }, C: { id: A_ID, name: 'A' } }
 const asClient = (client, account, token) => {
   comm.stopComm()
   globalThis.__IDB_CLIENT__ = client
@@ -176,6 +182,19 @@ const asClient = (client, account, token) => {
 /** 某个账号收到的 relay 帧（来自 hub relayLog，按投递成功） */
 const relayedTo = (accountId) =>
   hub.relayLog().filter((r) => r.toAccountId === accountId && r.delivered).map((r) => r.frame)
+const flush = (ms = 40) => new Promise((r) => setTimeout(r, ms))
+/** 走真实 comm relay 监听器路径（串行 await；监听器 = handshake/dm/trade store） */
+const injectRelay = async (fromAccountId, frame) => {
+  comm.__injectRelayFrameForTest(fromAccountId, frame)
+  await flush(60)
+}
+/** 独立计算 SAS（不调用 dmHandshake.computeContactSas） */
+const computeSasIndependent = async (aKemPub, bKemPub, nonce) => {
+  const { sha3_256 } = await import('@noble/hashes/sha3.js')
+  const raw = (text) => Buffer.from(text.replace(/-/g, '+').replace(/_/g, '/'), 'base64')
+  const digest = sha3_256(new Uint8Array([...raw(aKemPub), ...raw(bKemPub), ...new TextEncoder().encode(nonce)]))
+  return Buffer.from(digest.slice(0, 4)).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
 asClient('A', A_ACCOUNT, TOKEN_A)
 
 const jsonResponse = (status, body) => new Response(JSON.stringify(body), {
@@ -184,84 +203,43 @@ const jsonResponse = (status, body) => new Response(JSON.stringify(body), {
 })
 const seenFetches = []
 const originalFetch = globalThis.fetch
+const ACCOUNT_BY_TOKEN = {
+  'token-alice': A_ACCOUNT,
+  'token-bob': B_ACCOUNT,
+  'token-carol': C_ACCOUNT,
+}
+const CLIENT_BY_ACCOUNT = { [A_ID]: 'A', [B_ID]: 'B', [C_ID]: 'C' }
+const currentClientAccount = () => {
+  const client = globalThis.__LS_CLIENT__
+  if (client === 'B') return B_ACCOUNT
+  if (client === 'C') return C_ACCOUNT
+  return A_ACCOUNT
+}
+// 模拟账本内存：intents / confirmed payments（按 refId 生成买家/卖家流水）
+const intentsMap = new Map()
+const confirmedPayments = new Map()
+let intentSeq = 0
+const allAccounts = [A_ACCOUNT, B_ACCOUNT, C_ACCOUNT]
 
-// 模拟 Hive HTTP（points API / users）+ 跨源卖家子域 fetch：通过 fake hub.httpRequest 驱动 host 处理器
-globalThis.fetch = async (url, init = {}) => {
-  const u = String(url)
-  const method = (init.method ?? 'GET').toUpperCase()
-  seenFetches.push({ url: u, method })
-  if (u.includes('/api/chat/points/me')) {
-    const account = globalThis.localStorage.getItem('chat-demo:__account') === 'B' ? B_ACCOUNT : A_ACCOUNT
-    return jsonResponse(200, {
-      account,
-      points: { balanceCents: 1000, groupKey: 'normal', groupName: '普通组', concurrency: 4 },
-    })
+/** 探针模拟卖家窗口 host 处理：临时切到卖家 DB/账号上下文，调用 host 处理器，捕获通知并还原买家上下文 */
+const hostNotices = []
+const serveSellerHost = async (username, method, parsed, init) => {
+  const seller = allAccounts.find((item) => item.username === username)
+  if (!seller) {
+    return new Response(JSON.stringify({ error: 'ACCOUNT_NOT_FOUND' }), { status: 404, headers: { 'content-type': 'application/json' } })
   }
-  if (u.includes('/api/chat/users')) {
-    const q = (new URL(u).searchParams.get('q') ?? '').toLowerCase()
-    const items = [A_ACCOUNT, B_ACCOUNT]
-      .filter((a) => a.username.toLowerCase().includes(q) || a.id.toLowerCase().includes(q))
-      .map((a) => ({ accountId: a.id, username: a.username, displayName: a.displayName }))
-    return jsonResponse(200, { items, total: items.length })
-  }
-  if (u.endsWith('/api/chat/points/transfers') && method === 'POST') {
-    const body = JSON.parse(init.body ?? '{}')
-    return jsonResponse(201, {
-      intent: {
-        id: 'intent-1',
-        kind: body.kind ?? 'transfer',
-        status: 'pending',
-        fromAccountId: A_ID,
-        fromUsername: 'alice',
-        fromDisplayName: 'Alice',
-        toAccountId: body.toAccountId,
-        toUsername: 'bob',
-        toDisplayName: 'Bob',
-        amountCents: body.amountCents,
-        memo: body.memo ?? '',
-        refId: body.refId ?? null,
-        createdAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 600_000).toISOString(),
-      },
-    })
-  }
-  if (/\/api\/chat\/points\/transfers\/[^/]+\/confirm$/.test(u) && method === 'POST') {
-    return jsonResponse(200, {
-      intent: {
-        id: 'intent-1',
-        kind: 'payment',
-        status: 'completed',
-        fromAccountId: A_ID,
-        fromUsername: 'alice',
-        fromDisplayName: 'Alice',
-        toAccountId: B_ID,
-        toUsername: 'bob',
-        toDisplayName: 'Bob',
-        amountCents: 10,
-        memo: '',
-        refId: 'order-x',
-        createdAt: new Date().toISOString(),
-        expiresAt: new Date().toISOString(),
-        completedAt: new Date().toISOString(),
-      },
-      points: { balanceCents: 990 },
-      ledger: [],
-    })
-  }
-  if (u.includes('/api/chat/points/intents')) {
-    return jsonResponse(200, { items: [] })
-  }
-  if (u.includes('/api/chat/points/ledger')) {
-    return jsonResponse(200, { items: [], total: 0 })
-  }
-  // 用户子域（CORS 跨源）：转给 fake hub 的 host gateway（按 username 派发到 host.request）
-  if (u.includes('.user.chat.fde2e.com')) {
-    const parsed = new URL(u)
-    const username = parsed.hostname.split('.')[0]
-    if (globalThis.__PROBE_INPROCESS_HOST__ === true) {
-      // 探针：在“同一上下文”内直接调用已注册的 host 处理器（等价于 host.request 往返，用于单进程模拟跨窗口成交）
-      const bodyBytes = init.body ? new TextEncoder().encode(String(init.body)) : new Uint8Array(0)
-      const response = await mod.comm.invokeHostHandler({
+  const bodyBytes = init.body ? new TextEncoder().encode(String(init.body)) : new Uint8Array(0)
+  const prevClient = globalThis.__IDB_CLIENT__
+  const prevLs = globalThis.__LS_CLIENT__
+  const prevState = tradeStore.useTradeStore.getState()
+  const sellerClient = CLIENT_BY_ACCOUNT[seller.id]
+  globalThis.__IDB_CLIENT__ = sellerClient
+  globalThis.__LS_CLIENT__ = sellerClient
+  let response = null
+  try {
+    tradeStore.useTradeStore.setState({ account: seller, orders: [], notices: [], myProducts: [], products: [] })
+    response = await mod.comm.invokeHostHandler(
+      {
         reqId: 'probe-host',
         method,
         path: parsed.pathname,
@@ -270,22 +248,174 @@ globalThis.fetch = async (url, init = {}) => {
         bodyBase64: '',
         body: bodyBytes,
         username,
-      })
-      if (!response) {
-        return new Response(JSON.stringify({ error: 'NOT_FOUND' }), { status: 404, headers: { 'content-type': 'application/json' } })
+      },
+      { accountId: seller.id, username }
+    )
+    const after = tradeStore.useTradeStore.getState()
+    for (const notice of after.notices) {
+      if (!hostNotices.some((item) => item.id === notice.id)) {
+        hostNotices.push(notice)
       }
-      const text =
-        response.bodyBase64 !== undefined
-          ? (() => {
-              const binary = atob(response.bodyBase64)
-              const bytes = new Uint8Array(binary.length)
-              for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i)
-              return new TextDecoder().decode(bytes)
-            })()
-          : typeof response.body === 'string'
-            ? response.body
-            : JSON.stringify(response.body ?? null)
-      return new Response(text, { status: response.status, headers: { 'content-type': 'application/json', ...(response.headers ?? {}) } })
+    }
+  } finally {
+    globalThis.__IDB_CLIENT__ = prevClient
+    globalThis.__LS_CLIENT__ = prevLs
+    // 合并通知（保留 host 期间新增，还原买家上下文其它字段）
+    tradeStore.useTradeStore.setState({
+      ...prevState,
+      notices: [...hostNotices, ...prevState.notices].slice(0, 20),
+    }, true)
+  }
+  const text =
+    response.bodyBase64 !== undefined
+      ? (() => {
+          const binary = atob(response.bodyBase64)
+          const bytes = new Uint8Array(binary.length)
+          for (let i = 0; i < binary.length; i += 1) {
+            bytes[i] = binary.charCodeAt(i)
+          }
+          return new TextDecoder().decode(bytes)
+        })()
+      : typeof response.body === 'string'
+        ? response.body
+        : JSON.stringify(response.body ?? null)
+  return new Response(text, {
+    status: response.status,
+    headers: { 'content-type': 'application/json', ...(response.headers ?? {}) },
+  })
+}
+
+// 模拟 Hive HTTP（points API / users）+ 跨源卖家子域 fetch：真实 host handler（卖家独立 DB/上下文）
+globalThis.fetch = async (url, init = {}) => {
+  const u = String(url)
+  const method = (init.method ?? 'GET').toUpperCase()
+  seenFetches.push({ url: u, method })
+  const currentAccount = currentClientAccount()
+  if (u.includes('/api/chat/points/me')) {
+    const delta = -[...confirmedPayments.values()].filter((p) => p.buyerId === currentAccount.id).reduce((s, p) => s + p.amountCents, 0)
+      + [...confirmedPayments.values()].filter((p) => p.sellerId === currentAccount.id).reduce((s, p) => s + p.amountCents, 0)
+    return jsonResponse(200, {
+      account: currentAccount,
+      points: { balanceCents: 1000 + delta, groupKey: 'normal', groupName: '普通组', concurrency: 4 },
+    })
+  }
+  if (u.includes('/api/chat/users')) {
+    const q = (new URL(u).searchParams.get('q') ?? '').toLowerCase()
+    const items = allAccounts
+      .filter((a) => a.username.toLowerCase().includes(q) || a.id.toLowerCase().includes(q))
+      .map((a) => ({ accountId: a.id, username: a.username, displayName: a.displayName }))
+    return jsonResponse(200, { items, total: items.length })
+  }
+  if (u.endsWith('/api/chat/points/transfers') && method === 'POST') {
+    const body = JSON.parse(init.body ?? '{}')
+    if (globalThis.__FAIL_TRANSFER_ONCE__) {
+      globalThis.__FAIL_TRANSFER_ONCE__ = false
+      return jsonResponse(409, {
+        code: 'E_TRADE_ACTIVE_PENDING',
+        message: '已有未完成交易',
+        details: { existingIntentId: 'existing-intent-x' },
+      })
+    }
+    intentSeq += 1
+    const target = allAccounts.find((a) => a.id === body.toAccountId) ?? B_ACCOUNT
+    const intent = {
+      id: `intent-${intentSeq}`,
+      kind: body.kind ?? 'transfer',
+      status: 'pending',
+      fromAccountId: currentAccount.id,
+      fromUsername: currentAccount.username,
+      fromDisplayName: currentAccount.displayName,
+      toAccountId: body.toAccountId,
+      toUsername: target.username,
+      toDisplayName: target.displayName,
+      amountCents: body.amountCents,
+      memo: body.memo ?? '',
+      refId: body.refId ?? null,
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+    }
+    intentsMap.set(intent.id, intent)
+    return jsonResponse(201, { intent })
+  }
+  const confirmMatch = u.match(/\/api\/chat\/points\/transfers\/([^/]+)\/confirm$/)
+  if (confirmMatch && method === 'POST') {
+    const intent = intentsMap.get(decodeURIComponent(confirmMatch[1]))
+    if (!intent) {
+      return jsonResponse(409, { code: 'E_TRADE_INVALID_STATE', message: '交易状态已变化' })
+    }
+    const completed = { ...intent, status: 'completed', completedAt: new Date().toISOString() }
+    intentsMap.delete(intent.id)
+    if (intent.refId) {
+      confirmedPayments.set(intent.refId, {
+        buyerId: intent.fromAccountId,
+        sellerId: intent.toAccountId,
+        amountCents: intent.amountCents,
+        intentId: intent.id,
+      })
+    }
+    const delta = intent.fromAccountId === currentAccount.id ? -intent.amountCents : intent.amountCents
+    const entry = {
+      id: `ledger-${intent.id}`,
+      deltaCents: delta,
+      balanceAfterCents: 1000 + delta,
+      counterpartyAccountId: intent.fromAccountId === currentAccount.id ? intent.toAccountId : intent.fromAccountId,
+      counterpartyUsername: intent.fromAccountId === currentAccount.id ? intent.toUsername : intent.fromUsername,
+      reason: intent.kind,
+      refId: intent.refId ?? intent.id,
+      memo: intent.memo ?? '',
+      createdAt: new Date().toISOString(),
+    }
+    return jsonResponse(200, { intent: completed, points: { balanceCents: 1000 + delta }, ledger: [entry] })
+  }
+  const cancelMatch = u.match(/\/api\/chat\/points\/transfers\/([^/]+)\/cancel$/)
+  if (cancelMatch && method === 'POST') {
+    const intent = intentsMap.get(decodeURIComponent(cancelMatch[1]))
+    if (!intent) {
+      return jsonResponse(409, { code: 'E_TRADE_INVALID_STATE', message: '转账当前状态不可取消' })
+    }
+    intentsMap.delete(intent.id)
+    return jsonResponse(200, { intent: { ...intent, status: 'cancelled', cancelledAt: new Date().toISOString() } })
+  }
+  if (u.includes('/api/chat/points/intents')) {
+    return jsonResponse(200, { items: [] })
+  }
+  if (u.includes('/api/chat/points/ledger')) {
+    const items = []
+    for (const [refId, payment] of confirmedPayments) {
+      if (payment.buyerId === currentAccount.id) {
+        items.push({
+          id: `ledger-b-${refId}`,
+          deltaCents: -payment.amountCents,
+          balanceAfterCents: 1000,
+          counterpartyAccountId: payment.sellerId,
+          counterpartyUsername: allAccounts.find((a) => a.id === payment.sellerId)?.username ?? null,
+          reason: 'payment',
+          refId,
+          memo: '',
+          createdAt: new Date().toISOString(),
+        })
+      } else if (payment.sellerId === currentAccount.id) {
+        items.push({
+          id: `ledger-s-${refId}`,
+          deltaCents: payment.amountCents,
+          balanceAfterCents: 1000 + payment.amountCents,
+          counterpartyAccountId: payment.buyerId,
+          counterpartyUsername: allAccounts.find((a) => a.id === payment.buyerId)?.username ?? null,
+          reason: 'payment',
+          refId,
+          memo: '',
+          createdAt: new Date().toISOString(),
+        })
+      }
+    }
+    return jsonResponse(200, { items, total: items.length })
+  }
+  // 用户子域（CORS 跨源）：转给 fake hub 的 host gateway（按 username 派发到 host.request）
+  if (u.includes('.user.chat.fde2e.com')) {
+    const parsed = new URL(u)
+    const username = parsed.hostname.split('.')[0]
+    if (globalThis.__PROBE_INPROCESS_HOST__ === true) {
+      return await serveSellerHost(username, method, parsed, init)
     }
     const headers = {}
     for (const [k, v] of new Headers(init.headers ?? {}).entries()) {
@@ -308,7 +438,7 @@ assert.equal(comm.isCommOnline(), true, 'comm online after hello')
 assert.equal(comm.useCommStore.getState().accountId, A_ID)
 
 // ---------------------------------------------------------------------------
-// 1. comm：relay / channel / host 协议
+// 1. comm：relay / channel / host 协议 + P2-1/P2-2
 // ---------------------------------------------------------------------------
 {
   // 1a. relay 到离线账号 → OFFLINE
@@ -324,11 +454,14 @@ assert.equal(comm.useCommStore.getState().accountId, A_ID)
   const received = bSocket.messages.find((m) => m.type === 'relay')
   assert.ok(received && received.frame.type === 'probe' && received.frame.n === 2, 'relay delivered payload')
   assert.equal(received.fromAccountId, A_ID)
-  // 1c. 入站 relay 分发到 listener
+  // 1c. 入站 relay 分发到 listener（串行 await）
   const relaySeen = []
-  const offRelay = comm.addRelayListener((env) => { relaySeen.push(env) })
+  const offRelay = comm.addRelayListener(async (env) => {
+    await flush(10)
+    relaySeen.push(env)
+  })
   comm.__injectRelayFrameForTest(B_ID, { type: 'probe.in', n: 9 })
-  await new Promise((r) => setTimeout(r, 20))
+  await flush(30)
   assert.equal(relaySeen.length, 1, `relaySeen=${relaySeen.length}`)
   assert.equal(relaySeen[0].frame.type, 'probe.in')
   offRelay()
@@ -359,9 +492,27 @@ assert.equal(comm.useCommStore.getState().accountId, A_ID)
   const pubRes = await comm.publishChannel(frame)
   assert.equal(pubRes.delivered, true, 'self-subscribed channel delivers')
   assert.equal(bSub.messages.length, 0, 'unsubscribed B socket gets nothing')
-  await new Promise((r) => setTimeout(r, 20))
+  await flush(30)
   assert.equal(channelFrames.length, 1, `channelFrames=${channelFrames.length}`)
   assert.equal(commChannel.verifyChannelFrame(channelFrames[0]), true)
+
+  // 1d-2. P2-2：接收端按 payload 原始字节验签（模拟非 JS 发送方保留整数键顺序）
+  const rawPayloadText = '{"2":"two","1":"one","1.5":"mid"}'
+  const rawHash = commChannel.channelPayloadHashRaw(rawPayloadText)
+  const rawSeq = 1234567890123
+  const rawTs = Date.now()
+  const rawSig = e2ee.signCanonical(
+    channelPair.signSecretKey,
+    commChannel.channelSigningString({ channel: channelId, seq: rawSeq, ts: rawTs, payloadHash: rawHash })
+  )
+  const rawFrameJson = `{"v":1,"channel":"${channelId}","seq":${rawSeq},"ts":${rawTs},"payload":${rawPayloadText},"signPubKey":"${channelPair.publicKeySign}","sig":"${rawSig}"}`
+  comm.__injectRawChannelFrameTextForTest(rawFrameJson)
+  await flush(30)
+  const rawReceived = channelFrames.at(-1)
+  assert.ok(rawReceived && rawReceived.seq === rawSeq)
+  assert.equal(commChannel.verifyChannelFrame(rawReceived), false, 'naive JSON.stringify hash fails for reordered integer keys (non-JS sender)')
+  assert.equal(commChannel.verifyChannelFrame(rawReceived, { rawPayloadText: comm.rawChannelPayload(rawReceived) }), true, 'raw payload bytes verify (P2-2)')
+  assert.equal(comm.rawChannelPayload(rawReceived), rawPayloadText, 'raw payload extracted verbatim')
   offChan()
   await comm.unsubscribeChannel(channelId)
 
@@ -382,12 +533,36 @@ assert.equal(comm.useCommStore.getState().accountId, A_ID)
   dispose()
   const missingRes = await comm.__dispatchHostRequestForTest({ method: 'GET', path: '/nope' })
   assert.equal(missingRes.status, 404, 'unknown host path 404')
+
+  // 1g. P2-1：无 reqId 的 error（限流/验签）拒绝在途 relay / channel.publish，不等 15s 超时
+  hub.silentRelay = true
+  const pendingRelay = comm.sendRelay(B_ID, { type: 'probe.rate', n: 3 })
+  await flush(20)
+  comm.__injectErrorFrameForTest('E_RATE_LIMITED')
+  const rateRes = await pendingRelay
+  assert.equal(rateRes.delivered, false, 'rate-limited relay fails fast')
+  assert.equal(rateRes.reason, 'E_RATE_LIMITED')
+  hub.silentRelay = false
+
+  hub.silentChannelPublish = true
+  const pendingPublish = comm.publishChannel(frame)
+  await flush(20)
+  comm.__injectErrorFrameForTest('E_CHANNEL_SIGNATURE_INVALID')
+  const sigErr = await pendingPublish.catch((e) => e)
+  assert.equal(sigErr instanceof comm.CommError, true, 'signature-invalid publishes reject with CommError')
+  assert.equal(sigErr.code, 'E_CHANNEL_SIGNATURE_INVALID')
+  hub.silentChannelPublish = false
+
+  // 1h. > 5.5MB 中继帧被本地拒绝（E_FRAME_TOO_LARGE）
+  const tooLarge = await comm.sendRelay(B_ID, { type: 'probe.big', data: 'x'.repeat(5.6 * 1024 * 1024) }).catch((e) => e)
+  assert.equal(tooLarge.code, 'E_FRAME_TOO_LARGE', '>5.5MB relay frame rejected locally')
+
   bSocket.close()
   bSub.close()
   for (const sock of hub.onlineSockets(B_ID)) {
     sock.close()
   }
-  console.log('OK 1: comm hello/relay/channel/host protocol')
+  console.log('OK 1: comm hello/relay/channel/host + error routing + raw payload verify')
 }
 
 // ---------------------------------------------------------------------------
@@ -398,7 +573,7 @@ assert.equal(comm.useCommStore.getState().accountId, A_ID)
   assert.equal(card.registered, true)
   assert.equal(card.username, 'alice')
   assert.match(card.link, /^https?:\/\/.+\/#\/add\?u=alice$/, 'account link format')
-  assert.equal(card.link, card.payload)
+  assert.equal('payload' in card, false, 'legacy payload field removed')
   assert.equal(card.link.includes('publicKey'), false)
   assert.equal(card.link.includes('keyFingerprint'), false)
   assert.ok(card.link.length < 120, 'link short')
@@ -409,10 +584,11 @@ assert.equal(comm.useCommStore.getState().accountId, A_ID)
 }
 
 // ---------------------------------------------------------------------------
-// 3. 握手：在线成功 / 拒绝 / 离线 / 重加换钥 / 删除
+// 3. 握手（真实 relay listener 路径）：在线成功（含锁定态 accept）/ 拒绝 / 离线 / 重加换钥 / 删除
 // ---------------------------------------------------------------------------
-// 需要未解锁（无 KEK）时 addContact 应失败在保存阶段；先为 A 设置交易密码（本地 verifier + KEK）
+// A 已在上方 setTradePassword（KEK 解锁）
 const A_PASSWORD = 'alice-pass-123456'
+const B_PASSWORD = 'bob-pass-123456'
 const setPwA = await tradeStore.setTradePassword(A_PASSWORD)
 assert.equal(setPwA.ok, true, 'A setTradePassword ok')
 assert.equal(tradeStore.getLocalTradeVerifier(A_ID)?.v, 1, 'local verifier stored')
@@ -420,14 +596,11 @@ assert.equal(tradeStore.useTradeStore.getState().unlocked, true, 'A unlocked wit
 assert.equal(JSON.parse(globalThis.localStorage.getItem('chat-demo:trade-verifier'))[A_ID].alg, 'PBKDF2-HMAC-SHA256')
 assert.ok(!JSON.stringify(JSON.parse(globalThis.localStorage.getItem('chat-demo:trade-verifier'))).includes(A_PASSWORD), 'password not stored')
 
-// B 在线虚拟 socket：收集 relay 帧（由探针手动以 B 上下文处理）
-const bOnline = hub.createVirtualSocket(B_ID)
-
-// 3a. 离线：B 不在线 → E_CONNECT_OFFLINE（提示文案）
-bOnline.close()
+// 3a. 离线：B 不在线 → E_CONNECT_OFFLINE（提示文案）+ pending handshake 清理（P1-3）
 {
-  const bOff = hub.onlineSockets(B_ID)
-  assert.equal(bOff.length, 0)
+  for (const sock of hub.onlineSockets(B_ID)) {
+    sock.close()
+  }
   let err = null
   try {
     await dmContacts.addContact({ username: 'bob' })
@@ -437,66 +610,87 @@ bOnline.close()
   assert.ok(err, 'offline add throws')
   assert.equal(err.code, 'E_CONNECT_OFFLINE')
   assert.equal(err.message, '对方不在线，通道建立失败')
+  assert.equal((await mod.dmDb.dbGetAllHandshakes()).length, 0, 'offline cleans pending handshake')
 }
 
-// 3b. 在线成功：A 发起（异步等待 accept）→ B 收到 contact.hello → 校验签名 → 同意 → A 收到 contact.accept
-autoVirtual = true
-// B 在线虚拟 socket 由 asClient 切换时创建（A 当前在线，B 为另一端虚拟 socket）
+// 3b. 在线成功（真实 relay listener 路径）
+const helloFramesBefore = relayedTo(B_ID).filter((f) => f?.type === 'contact.hello').length
 const bSock = hub.createVirtualSocket(B_ID)
-void bSock
+autoVirtual = true
 const addPromise = dmContacts.addContact({ username: 'bob', waitTimeoutMs: 0 }).catch((e) => ({ error: e }))
 const helloSent = await (async () => {
-  for (let i = 0; i < 50; i++) {
-    const m = bSock.messages.find((x) => x.type === 'relay' && x.frame?.type === 'contact.hello')
-    if (m) return m
-    await new Promise((r) => setTimeout(r, 10))
+  for (let i = 0; i < 100; i++) {
+    const list = relayedTo(B_ID).filter((f) => f?.type === 'contact.hello')
+    if (list.length > helloFramesBefore) return list[list.length - 1]
+    await flush(10)
   }
   return null
 })()
 assert.ok(helloSent, 'contact.hello relayed to B')
-const helloFrame = helloSent.frame
+const helloFrame = helloSent
 assert.equal(helloFrame.from.accountId, A_ID)
 assert.equal(helloFrame.type, 'contact.hello')
 assert.ok(e2ee.validateKemPublicKey(helloFrame.kemPub))
 assert.ok(e2ee.validateSignPublicKey(helloFrame.signPub))
-// 签名规范串校验
-const helloCanonical = [
-  'fde2e-contact-hello-v1', A_ID, B_ID, helloFrame.nonce, helloFrame.kemPub, helloFrame.signPub,
-].join('\n')
+const helloCanonical = ['fde2e-contact-hello-v1', A_ID, B_ID, helloFrame.nonce, helloFrame.kemPub, helloFrame.signPub].join('\n')
 assert.equal(e2ee.verifyCanonicalSignature(helloFrame.signPub, helloCanonical, helloFrame.sig), true, 'hello sig verifies')
+// P1-3：A 侧 pending handshake 私钥 KEK 包裹、无明文 secretKey 字段
+{
+  const aHandshakes = await mod.dmDb.dbGetAllHandshakes()
+  assert.equal(aHandshakes.length, 1, 'A pending handshake stored')
+  assert.equal('localKemSecretKey' in aHandshakes[0], false, 'no plaintext localKemSecretKey')
+  assert.equal('localSignSecretKey' in aHandshakes[0], false, 'no plaintext localSignSecretKey')
+  assert.ok(aHandshakes[0].wrappedLocalKemSecretKey.length > 20 && aHandshakes[0].wrappedLocalSignSecretKey.length > 20, 'handshake keys KEK-wrapped')
+}
 
-// 切到 B 上下文：hello 入站（通过 relay listener 注册的 handleContactFrame）
-// B 自己的本地 verifier + KEK（用 setTradePassword；切换账号）
+// B 上下文：hello 经真实 relay listener 入站（只处理一次）；锁定态 accept 拒绝发送
 asClient('B', B_ACCOUNT, TOKEN_B)
 assert.equal(tradeStore.getLocalTradeVerifier(B_ID), null, 'B verifier isolated from A')
-const setPwB = await tradeStore.setTradePassword('bob-pass-123456')
-assert.equal(setPwB.ok, true, 'B set password: ' + JSON.stringify(setPwB) + ' account=' + JSON.stringify(tradeStore.useTradeStore.getState().account))
-// B 的 comm 在真实浏览器里由 startCommBridge 自动连接（探针切换到 B 上下文后手动连接）
+const setPwB = await tradeStore.setTradePassword(B_PASSWORD)
+assert.equal(setPwB.ok, true, 'B set password: ' + JSON.stringify(setPwB))
 await comm.startComm()
 assert.equal(comm.isCommOnline(), true, 'B comm online')
-const bCard = await dmContacts.getOwnContactCard()
-assert.match(bCard.link, /u=bob$/)
-// 注入 hello 到 B（B 上下文）：通过 __handleContactRelayForTest
-await mod.dmHandshake.__handleContactRelayForTest(A_ID, helloFrame)
+await injectRelay(A_ID, helloFrame)
+// 重复注入同一 hello 不产生第二条 pending（幂等/单监听）
+await injectRelay(A_ID, helloFrame)
 const pendingB = await mod.dmHandshake.listPendingHandshakes()
-assert.equal(pendingB.length, 1, 'B has pending handshake')
+assert.equal(pendingB.length, 1, 'B has exactly one pending handshake')
 assert.equal(pendingB[0].accountId, A_ID)
+assert.equal('localKemSecretKey' in pendingB[0], false, 'B pending record no plaintext keys')
+{
+  // P1-4：B 锁定态 accept → E2EE_LOCKED 且不发送 accept
+  tradeStore.lockTrade()
+  const beforeAcceptCount = relayedTo(A_ID).filter((f) => f?.type === 'contact.accept').length
+  let lockedErr = null
+  try {
+    await dmContacts.acceptHandshake(A_ID)
+  } catch (e) {
+    lockedErr = e
+  }
+  assert.ok(lockedErr, 'locked accept throws')
+  assert.equal(lockedErr.code, 'E2EE_LOCKED')
+  await flush(80)
+  assert.equal(relayedTo(A_ID).filter((f) => f?.type === 'contact.accept').length, beforeAcceptCount, 'locked accept must not send accept frame')
+  assert.equal(await dmContacts.getContact(A_ID), null, 'locked accept must not persist contact')
+  assert.equal((await mod.dmHandshake.listPendingHandshakes()).length, 1, 'pending handshake preserved for retry')
+  const unlockedB = await tradeStore.unlockTrade(B_PASSWORD)
+  assert.equal(unlockedB.ok, true, 'B unlock after locked attempt')
+}
 const acceptResult = await dmContacts.acceptHandshake(A_ID)
 assert.equal(acceptResult.accountId, A_ID)
 assert.ok(acceptResult.sas && acceptResult.sas.length === 6, `B sas length 6 (actual ${acceptResult.sas})`)
 assert.equal(acceptResult.kemPub, helloFrame.kemPub, 'B stores A pairing pub')
 assert.ok(acceptResult.wrappedKemSecretKey.length > 20 && acceptResult.wrappedSignSecretKey.length > 20, 'B wrapped own priv')
-// B 回 contact.accept → 收集发给 A 的 accept 帧
-const acceptMsg = await (async () => {
+assert.equal(await mod.dmDb.dbGetHandshake(A_ID), undefined, 'B pending handshake cleaned after accept')
+const acceptFrame = await (async () => {
   for (let i = 0; i < 100; i++) {
     const list = relayedTo(A_ID).filter((f) => f?.type === 'contact.accept')
-    if (list.length > 0) return { frame: list[list.length - 1] }
-    await new Promise((r) => setTimeout(r, 10))
+    if (list.length > 0) return list[list.length - 1]
+    await flush(10)
   }
   return null
 })()
-assert.ok(acceptMsg, 'contact.accept relayed to A')
-const acceptFrame = acceptMsg.frame
+assert.ok(acceptFrame, 'contact.accept relayed to A')
 assert.equal(acceptFrame.toAccountId, A_ID)
 assert.equal(acceptFrame.type, 'contact.accept')
 assert.ok(e2ee.validateKemPublicKey(acceptFrame.kemPub))
@@ -504,185 +698,202 @@ assert.ok(typeof acceptFrame.kemCt === 'string' && acceptFrame.kemCt.length > 10
 const acceptCanonical = ['fde2e-contact-accept-v1', A_ID, B_ID, acceptFrame.nonce, acceptFrame.kemPub, acceptFrame.signPub].join('\n')
 assert.equal(e2ee.verifyCanonicalSignature(acceptFrame.signPub, acceptCanonical, acceptFrame.sig), true, 'accept sig verifies')
 
-// 完整重新握手（覆盖在线/重新加好友换钥两次场景），使用同步的在线模拟
+// P1-4：A 锁定态收到 accept → 暂存 pendingAccept（不吞），解锁后自动重放保存联系人
 asClient('A', A_ACCOUNT, TOKEN_A)
 await comm.startComm()
 {
-  // 清理双方联系人与 pending 以便重新完整握手
-  await dmContacts.removeContact(B_ID)
-  asClient('B', B_ACCOUNT, TOKEN_B)
-  await dmContacts.removeContact(A_ID)
-  asClient('A', A_ACCOUNT, TOKEN_A)
-  await comm.startComm()
-  // 重新走完整 A→B 握手：A addContact（不等待），取 hello → B 处理并 accept → A 处理 accept
-  const addP = dmContacts.addContact({ username: 'bob', waitTimeoutMs: 30_000 }).catch((e) => ({ error: e }))
-  let hf2 = null
-  for (let i = 0; i < 150 && !hf2; i++) {
-    const list = relayedTo(B_ID).filter((f) => f?.type === 'contact.hello')
-    const latest = list[list.length - 1]
-    if (latest && latest.nonce !== helloFrame.nonce) {
-      hf2 = latest
-    }
-    await new Promise((r) => setTimeout(r, 10))
-  }
-  assert.ok(hf2, 'A resent contact.hello after re-add')
-  // B 处理 hello2
-  asClient('B', B_ACCOUNT, TOKEN_B)
-  const unlockBForAccept = await tradeStore.unlockTrade('bob-pass-123456')
-  assert.equal(unlockBForAccept.ok, true, 'B unlock for accept: ' + JSON.stringify(unlockBForAccept))
-  await comm.startComm()
-  // 若 B 已有旧 pending（来自 hello1）替换：直接 handle hello2
-  await mod.dmHandshake.__handleContactRelayForTest(A_ID, hf2)
-  const acc2 = await dmContacts.acceptHandshake(A_ID)
-  assert.notEqual(acc2.kemPub, helloFrame.kemPub, 're-add generates new keys')
-  const accept2Msg = await (async () => {
-    for (let i = 0; i < 100; i++) {
-      const list = relayedTo(A_ID).filter((f) => f?.type === 'contact.accept')
-      const latest = list[list.length - 1]
-      if (latest && latest.nonce === hf2.nonce) return { frame: latest }
-      await new Promise((r) => setTimeout(r, 10))
-    }
-    return null
-  })()
-  assert.ok(accept2Msg, 'contact.accept2 relayed')
-  const af2 = accept2Msg.frame
-  // A 处理 accept2
-  asClient('A', A_ACCOUNT, TOKEN_A)
-  const unlockAForAccept = await tradeStore.unlockTrade(A_PASSWORD)
-  assert.equal(unlockAForAccept.ok, true, 'A unlock for accept')
-  await comm.startComm()
-  await mod.dmHandshake.__handleContactRelayForTest(B_ID, af2)
-  const addResult = await addP
-  assert.ok(addResult && !addResult.error, `A addContact result ok: ${JSON.stringify(addResult)}`)
-  const contactA = await dmContacts.getContact(B_ID)
-  assert.ok(contactA, 'A contact saved')
-  assert.equal(contactA.kemPub, af2.kemPub, 'A stores B pairing pub')
-  assert.equal(contactA.wrappedKemSecretKey.includes('AAAA') || contactA.wrappedKemSecretKey.length > 20, true)
-  // B 的 contact 也应记录 A 的配对公钥（hello2 的 kemPub）
-  asClient('B', B_ACCOUNT, TOKEN_B)
-  const contactB = await dmContacts.getContact(A_ID)
-  assert.ok(contactB, 'B contact saved')
-  assert.equal(contactB.kemPub, hf2.kemPub)
-  assert.equal(contactA.sas, contactB.sas, 'both sides compute identical SAS')
-  assert.equal(contactA.sas, e2ee.keyFingerprint ? contactA.sas : contactA.sas)
-  // 重新加好友前后 A 的配对公钥不同（B 看到的 A.kemPub 是 hf2.kemPub；首次为 helloFrame.kemPub）
-  assert.notEqual(hf2.kemPub, helloFrame.kemPub, 'A new key pair on re-add')
+  tradeStore.lockTrade()
+  await injectRelay(B_ID, acceptFrame)
+  const pendingRec = await mod.dmDb.dbGetHandshake(B_ID)
+  assert.ok(pendingRec && pendingRec.pendingAccept, 'locked A stores pendingAccept for replay')
+  assert.equal(await dmContacts.getContact(B_ID), null, 'locked A does not persist contact yet')
+  // P1-4：锁定态收到 accept 立即提示解锁（addContact 立刻以 E2EE_LOCKED 结束，不等 20s 超时）
+  const lockedAddResult = await Promise.race([
+    addPromise,
+    (async () => { await flush(400); return { error: new Error('timeout waiting addPromise') } })(),
+  ])
+  assert.equal(lockedAddResult?.error?.code, 'E2EE_LOCKED', `A addContact fails fast with E2EE_LOCKED: ${JSON.stringify(lockedAddResult)}`)
+  const unlockedA = await tradeStore.unlockTrade(A_PASSWORD)
+  assert.equal(unlockedA.ok, true, 'A unlock replays pendingAccept')
+  await flush(300)
+  assert.equal(await mod.dmDb.dbGetHandshake(B_ID), undefined, 'A pending handshake cleaned after replay')
 }
-void addPromise
-console.log('OK 3a: handshake online success + SAS + re-add rotates keys')
+const contactA = await dmContacts.getContact(B_ID)
+assert.ok(contactA, 'A contact saved')
+assert.equal(contactA.kemPub, acceptFrame.kemPub, 'A stores B pairing pub')
+assert.equal(contactA.sas, acceptResult.sas, 'both sides identical SAS')
+assert.equal(contactA.sas, await computeSasIndependent(helloFrame.kemPub, acceptFrame.kemPub, helloFrame.nonce), 'SAS matches independent computation')
+asClient('B', B_ACCOUNT, TOKEN_B)
+const contactB = await dmContacts.getContact(A_ID)
+assert.ok(contactB, 'B contact saved')
+assert.equal(contactB.kemPub, helloFrame.kemPub)
+assert.equal(contactB.sas, contactA.sas, 'both sides compute identical SAS')
+console.log('OK 3a: handshake online via real relay + locked accept replay + wrapped handshake keys + SAS')
 
-// 3c. 拒绝
+// 3b-2. 已是好友预检（P2-6）+ 超时清理（P1-3）
 {
-  // 以 A 身份再次发起给 B（不等待），B 拒绝
+  asClient('A', A_ACCOUNT, TOKEN_A)
+  const keep = relayedTo(B_ID).filter((f) => f?.type === 'contact.hello').length
+  let alreadyErr = null
+  try {
+    await dmContacts.addContact({ username: 'bob' })
+  } catch (e) {
+    alreadyErr = e
+  }
+  assert.equal(alreadyErr?.code, 'E_ALREADY_CONTACT', 'existing contact rejected before sending hello')
+  await flush(50)
+  assert.equal(relayedTo(B_ID).filter((f) => f?.type === 'contact.hello').length, keep, 'no hello sent for existing contact')
+}
+
+// 3c. 超时清理（对方在线但不同意）
+{
   asClient('A', A_ACCOUNT, TOKEN_A)
   await dmContacts.removeContact(B_ID)
   asClient('B', B_ACCOUNT, TOKEN_B)
   await dmContacts.removeContact(A_ID)
-  // 保持 B 在线用于接收 hello
-  const prevCount = relayedTo(B_ID).filter((f) => f?.type === 'contact.hello').length
   asClient('A', A_ACCOUNT, TOKEN_A)
+  await tradeStore.unlockTrade(A_PASSWORD)
   await comm.startComm()
+  let timeoutErr = null
+  let keepAlive = null
+  try {
+    timeoutErr = await Promise.race([
+      dmContacts.addContact({ username: 'bob', waitTimeoutMs: 120 }).catch((e) => e),
+      new Promise((resolve) => { keepAlive = setTimeout(() => resolve(new Error('add-timeout-hung')), 1500) }),
+    ])
+  } finally {
+    clearTimeout(keepAlive)
+  }
+  assert.equal(timeoutErr?.code, 'E_HANDSHAKE_TIMEOUT', 'add timeout: ' + JSON.stringify({ code: timeoutErr?.code, message: timeoutErr?.message }))
+  await flush(60)
+  assert.equal((await mod.dmDb.dbGetAllHandshakes()).length, 0, 'timeout cleans pending handshake record')
+  asClient('B', B_ACCOUNT, TOKEN_B)
+  // 清理 B 侧 pending handshake（来自超时 hello）
+  const bPending = await mod.dmHandshake.listPendingHandshakes()
+  for (const item of bPending) {
+    await dmContacts.rejectHandshake(item.accountId).catch(() => {})
+  }
+  asClient('A', A_ACCOUNT, TOKEN_A)
+}
+
+// 3d. 拒绝（真实 listener）：A 发起，B reject → A CONTACT_REJECTED
+{
+  asClient('A', A_ACCOUNT, TOKEN_A)
+  await tradeStore.unlockTrade(A_PASSWORD)
+  await comm.startComm()
+  const prevCount = relayedTo(B_ID).filter((f) => f?.type === 'contact.hello').length
   const rejectP = dmContacts.addContact({ username: 'bob', waitTimeoutMs: 30_000 }).catch((e) => ({ error: e }))
   let hello3 = null
   for (let i = 0; i < 150 && !hello3; i++) {
     const list = relayedTo(B_ID).filter((f) => f?.type === 'contact.hello')
-    if (list.length > prevCount) hello3 = { frame: list[list.length - 1] }
-    await new Promise((r) => setTimeout(r, 10))
+    if (list.length > prevCount) hello3 = list[list.length - 1]
+    await flush(10)
   }
   assert.ok(hello3, 'contact.hello3 relayed')
   asClient('B', B_ACCOUNT, TOKEN_B)
   await comm.startComm()
-  await mod.dmHandshake.__handleContactRelayForTest(A_ID, hello3.frame)
+  await injectRelay(A_ID, hello3)
+  assert.equal((await mod.dmHandshake.listPendingHandshakes()).length, 1, 'B pending hello3')
   await dmContacts.rejectHandshake(A_ID)
   const rejectFrame = await (async () => {
     for (let i = 0; i < 100; i++) {
       const list = relayedTo(A_ID).filter((f) => f?.type === 'contact.reject')
       if (list.length > 0) return list[list.length - 1]
-      await new Promise((r) => setTimeout(r, 10))
+      await flush(10)
     }
     return null
   })()
-  const rejectMsg = rejectFrame ? { frame: rejectFrame } : null
-  assert.ok(rejectMsg, 'contact.reject relayed')
+  assert.ok(rejectFrame, 'contact.reject relayed')
   asClient('A', A_ACCOUNT, TOKEN_A)
   await comm.startComm()
-  await mod.dmHandshake.__handleContactRelayForTest(B_ID, rejectMsg.frame)
+  await injectRelay(B_ID, rejectFrame)
   const rejectResult = await rejectP
   assert.ok(rejectResult && rejectResult.error, 'A add rejected')
   assert.equal(rejectResult.error.code, 'CONTACT_REJECTED')
   assert.equal(await dmContacts.getContact(B_ID), null, 'no contact after reject')
-  console.log('OK 3b: handshake reject')
+  assert.equal((await mod.dmDb.dbGetAllHandshakes()).length, 0, 'A pending handshake cleaned after reject')
+  console.log('OK 3b: handshake reject + timeout cleanup + already-contact precheck')
 }
 
-// ---------------------------------------------------------------------------
-// 4. DM 经 relay（配对公钥加密 + 配对 sign 签名）
-// ---------------------------------------------------------------------------
+// 3e. 重新加好友换新密钥对（真实 listener）
+let contactAReady = null
 {
-  // 进入前确保 A→B 联系人存在（重新在线握手）
-  asClient('A', A_ACCOUNT, TOKEN_A)
-  await dmContacts.removeContact(B_ID)
-  asClient('B', B_ACCOUNT, TOKEN_B)
-  await dmContacts.removeContact(A_ID)
-  const prevCount = relayedTo(B_ID).filter((f) => f?.type === 'contact.hello').length
-  asClient('A', A_ACCOUNT, TOKEN_A)
-  await comm.startComm()
-  const addP = dmContacts.addContact({ username: 'bob', waitTimeoutMs: 30_000 }).catch((e) => ({ error: e }))
-  let h4 = null
-  for (let i = 0; i < 150 && !h4; i++) {
-    const list = relayedTo(B_ID).filter((f) => f?.type === 'contact.hello')
-    if (list.length > prevCount) h4 = { frame: list[list.length - 1] }
-    await new Promise((r) => setTimeout(r, 10))
-  }
-  assert.ok(h4, 'hello for dm test')
-  asClient('B', B_ACCOUNT, TOKEN_B)
-  const unlockB4 = await tradeStore.unlockTrade('bob-pass-123456')
-  assert.equal(unlockB4.ok, true, 'B unlock for accept4')
-  await comm.startComm()
-  await mod.dmHandshake.__handleContactRelayForTest(A_ID, h4.frame)
-  await dmContacts.acceptHandshake(A_ID)
-  let acceptMsg = null
-  for (let i = 0; i < 100 && !acceptMsg; i++) {
-    const list = relayedTo(A_ID).filter((f) => f?.type === 'contact.accept')
-    const latest = list[list.length - 1]
-    if (latest && latest.nonce === h4.frame.nonce) acceptMsg = { frame: latest }
-    await new Promise((r) => setTimeout(r, 10))
-  }
-  assert.ok(acceptMsg, 'accept for dm test')
   asClient('A', A_ACCOUNT, TOKEN_A)
   await tradeStore.unlockTrade(A_PASSWORD)
   await comm.startComm()
-  await mod.dmHandshake.__handleContactRelayForTest(B_ID, acceptMsg.frame)
-  const addDone = await addP
-  assert.ok(addDone && !addDone.error, 'contact ready: ' + JSON.stringify(addDone))
+  const prevHello = relayedTo(B_ID).filter((f) => f?.type === 'contact.hello').length
+  const addP2 = dmContacts.addContact({ username: 'bob', waitTimeoutMs: 30_000 }).catch((e) => ({ error: e }))
+  let hf2 = null
+  for (let i = 0; i < 150 && !hf2; i++) {
+    const list = relayedTo(B_ID).filter((f) => f?.type === 'contact.hello')
+    if (list.length > prevHello) hf2 = list[list.length - 1]
+    await flush(10)
+  }
+  assert.ok(hf2, 'A resent contact.hello after re-add')
+  assert.notEqual(hf2.kemPub, helloFrame.kemPub, 're-add generates new key pair')
+  asClient('B', B_ACCOUNT, TOKEN_B)
+  await tradeStore.unlockTrade(B_PASSWORD)
+  await comm.startComm()
+  await injectRelay(A_ID, hf2)
+  const acc2 = await dmContacts.acceptHandshake(A_ID)
+  assert.notEqual(acc2.kemPub, helloFrame.kemPub, 're-add B sees new A key')
+  const af2 = await (async () => {
+    for (let i = 0; i < 100; i++) {
+      const list = relayedTo(A_ID).filter((f) => f?.type === 'contact.accept')
+      const latest = list[list.length - 1]
+      if (latest && latest.nonce === hf2.nonce) return latest
+      await flush(10)
+    }
+    return null
+  })()
+  assert.ok(af2, 'contact.accept2 relayed')
+  asClient('A', A_ACCOUNT, TOKEN_A)
+  await tradeStore.unlockTrade(A_PASSWORD)
+  await comm.startComm()
+  await injectRelay(B_ID, af2)
+  const addResult2 = await addP2
+  assert.ok(addResult2 && !addResult2.error, `A addContact2 ok: ${JSON.stringify(addResult2)}`)
+  contactAReady = await dmContacts.getContact(B_ID)
+  assert.ok(contactAReady, 'A contact saved after re-add')
+  assert.equal(contactAReady.kemPub, af2.kemPub, 'A stores new B pairing pub')
+  assert.ok(contactAReady.wrappedKemSecretKey.length > 20)
+  asClient('B', B_ACCOUNT, TOKEN_B)
+  const contactB2 = await dmContacts.getContact(A_ID)
+  assert.equal(contactB2?.kemPub, hf2.kemPub, 'B stores new A pairing pub')
+  assert.equal(contactB2?.sas, contactAReady.sas, 're-add SAS consistent')
+  console.log('OK 3c: re-add rotates keys (real relay listener)')
+}
 
+// ---------------------------------------------------------------------------
+// 4. DM 经 relay（配对公钥加密 + 配对 sign 签名；复用 3e 已建联系人）
+// ---------------------------------------------------------------------------
+{
+  asClient('A', A_ACCOUNT, TOKEN_A)
+  await tradeStore.unlockTrade(A_PASSWORD)
+  await comm.startComm()
   await dmService.initDmService()
-  // A 发文本：relay → B socket 收到 dm.message（加密信封，无明文）
+  // 确保 B 在线虚拟 socket 接收 DM
+  autoVirtual = true
+  if (!hub.onlineSockets(B_ID).some((s) => s.readyState === 1)) {
+    virtualSockets.set('B', hub.createVirtualSocket(B_ID))
+  }
   const beforeCount = relayedTo(B_ID).length
   const sendRes = await dmService.sendTextMessage(B_ID, 'hello zero-storage dm')
-  // 已投递等待 ack：ok=false + pendingAck=true + state=sending（与工具层语义一致）
   assert.equal(sendRes.message.state, 'sending', 'sendTextMessage delivered (waiting ack): ' + JSON.stringify({ ok: sendRes.ok, state: sendRes.message.state, reason: sendRes.reason }))
   assert.equal(sendRes.pendingAck, true)
   const dmFrame = relayedTo(B_ID).slice(beforeCount).find((f) => f?.type === 'dm.message')
-  const dmMsg = dmFrame ? { frame: dmFrame } : null
-  assert.ok(dmMsg, 'dm.message relayed to B')
-  assert.equal(JSON.stringify(dmMsg.frame).includes('hello zero-storage dm'), false, 'plaintext not on wire')
-  assert.ok(dmMsg.frame.envelope && dmMsg.frame.envelope.v === 1 && dmMsg.frame.envelope.alg === 'MLKEM768-HKDF-SHA3-AES256GCM')
-  // B 上下文处理该帧（B 的 KEK 应解锁；重新 set password 或已经解锁？切账号后 B 的 store 状态在切换时被重置）
+  assert.ok(dmFrame, 'dm.message relayed to B')
+  assert.equal(JSON.stringify(dmFrame).includes('hello zero-storage dm'), false, 'plaintext not on wire')
+  assert.ok(dmFrame.envelope && dmFrame.envelope.v === 1 && dmFrame.envelope.alg === 'MLKEM768-HKDF-SHA3-AES256GCM')
   asClient('B', B_ACCOUNT, TOKEN_B)
-  const unlockB = await tradeStore.unlockTrade('bob-pass-123456')
-  assert.equal(unlockB.ok, true, 'B unlock')
+  await tradeStore.unlockTrade(B_PASSWORD)
+  await comm.startComm()
   await dmService.initDmService()
-  await dmService.handleDmRelayEvent({
-    type: 'dm.relay',
-    fromAccountId: A_ID,
-    toAccountId: B_ID,
-    frame: dmMsg.frame,
-  })
+  await dmService.handleDmRelayEvent(A_ID, dmFrame)
   const bMsgs = await dmService.getMessages(A_ID)
   const received = bMsgs.find((m) => m.direction === 'in')
   assert.ok(received, 'B received dm message')
   assert.equal(received.text, 'hello zero-storage dm', 'B decrypted text')
-  // B 回了 ack 帧到 A socket（A 侧需在线接收）；收集对 A 的 relay
 }
 console.log('OK 4: DM pairing keys + relay encryption/decryption')
 // 后续步骤用独立状态（避免 B 侧/多账号 IDB 细节干扰）；还原 A 上下文为当前
@@ -691,11 +902,12 @@ const unlockA2 = await tradeStore.unlockTrade(A_PASSWORD)
 assert.equal(unlockA2.ok, true)
 
 // ---------------------------------------------------------------------------
-// 5. 本地商品 CRUD + host 处理器 `/goods/` 形状
+// 5. 本地商品 CRUD + host 处理器 `/goods/` 形状 + 跨账号隔离（P1-1/P2-6）
 // ---------------------------------------------------------------------------
+let productId = ''
+let product = null
 {
-  await hub.httpRequest('alice', 'GET', '/goods/') // 确保 host 已注册
-  // A 在本地建商品（通过 store.createProduct，需要解锁）
+  await hub.httpRequest('alice', 'GET', '/goods/')
   const created = await tradeStore.createProduct({
     name: '加法器',
     description: '输入两个数字返回和',
@@ -705,14 +917,12 @@ assert.equal(unlockA2.ok, true)
   assert.equal(created.ok, true, 'createProduct ok: ' + JSON.stringify(created))
   assert.ok(created.product?.publicKeyEnc, 'product has kemPub')
   assert.ok(e2ee.validateKemPublicKey(created.product.publicKeyEnc), 'product kemPub valid')
-  const productId = created.product.id
-  // 本地持久化
+  productId = created.product.id
   const stored = await tradeDb.localGetProduct(productId)
   assert.equal(stored?.status, 'active')
   assert.equal(stored?.kemPub, created.product.publicKeyEnc)
   const goodsKey = await tradeDb.localGetGoodsKey(A_ID)
   assert.ok(goodsKey && goodsKey.wrappedKemSecretKey.length > 20, 'goods key wrapped stored')
-  // host 处理器 /goods/ 形状（经 fake hub host.request → A 客户端应答）
   const listRes = await hub.httpRequest('alice', 'GET', '/goods/')
   assert.equal(listRes.status, 200, 'GET /goods/ 200')
   assert.equal(listRes.headers['access-control-allow-origin'], '*', 'CORS ACAO *')
@@ -727,216 +937,325 @@ assert.equal(unlockA2.ok, true)
   assert.equal(item.priceCents, 10)
   assert.equal(item.publicKeyEnc, created.product.publicKeyEnc, '/goods/ exposes seller kemPub as publicKeyEnc')
   assert.equal('kemPub' in item, false)
-  // GET /goods/{id}
   const oneRes = await hub.httpRequest('alice', 'GET', `/goods/${productId}`)
   assert.equal(oneRes.status, 200)
   assert.equal(oneRes.json.product.id, productId)
   const missingRes = await hub.httpRequest('alice', 'GET', '/goods/nope')
   assert.equal(missingRes.status, 404)
-  // OPTIONS /goods/*
   const optRes = await hub.httpRequest('alice', 'OPTIONS', '/goods/x/orders')
   assert.equal(optRes.status, 204)
   assert.equal(optRes.headers['access-control-allow-origin'], '*')
-  // 下架 → /goods/ 不列
+
+  // P2-6：priceCents 缺省/非法/不一致 → 400（不回落商品价）
+  for (const badPrice of [undefined, '10', 9]) {
+    const badRes = await hub.httpRequest('alice', 'POST', `/goods/${productId}/orders`, {
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        orderId: 'bad-price-order',
+        productId,
+        buyer: { accountId: B_ID, username: 'bob' },
+        buyerKemPub: e2ee.generateKeyPair().publicKeyEnc,
+        buyerInputCipher: { v: 2 },
+        ...(badPrice !== undefined ? { priceCents: badPrice } : {}),
+      }),
+    })
+    assert.equal(badRes.status, 400, `POST orders bad priceCents=${String(badPrice)} → 400 (got ${badRes.status})`)
+  }
+
+  // P1-1：跨账号隔离（同浏览器切换账号：B 上下文看不到 A 商品；host ctx=carol 看不到/不能下单）
+  asClient('B', B_ACCOUNT, TOKEN_B)
+  await tradeStore.unlockTrade(B_PASSWORD)
+  const bCreateOwn = await tradeStore.createProduct({ name: 'B 的商品', description: 'b', priceCents: 20 })
+  assert.equal(bCreateOwn.ok, true, 'B create own product: ' + JSON.stringify(bCreateOwn))
+  const bListViaHost = await hub.httpRequest('bob', 'GET', '/goods/')
+  assert.equal(bListViaHost.status, 200)
+  assert.equal(bListViaHost.json.items.length, 1, 'bob host sees only B product')
+  assert.equal(bListViaHost.json.items[0].sellerAccountId, B_ID, 'bob host lists only own product')
+  assert.equal(bListViaHost.json.items.some((i) => i.id === productId), false, 'bob host must not list A product')
+  // B 浏览 A 子域（A 在线 host）：A 的 host 处理器按 scout 上下文只返回 A 商品
+  asClient('A', A_ACCOUNT, TOKEN_A)
+  await tradeStore.unlockTrade(A_PASSWORD)
+  await comm.startComm()
+  // 直接以 carol 的 host ctx 调用 A 的处理器（模拟 A 的 host 被 carol 连接/跨账号误用场景 → 按 ctx 过滤为空）
+  const carolView = await mod.comm.invokeHostHandler(
+    { reqId: 'x', method: 'GET', path: '/goods/', query: '', headers: {}, bodyBase64: '', body: new Uint8Array(0), username: 'alice' },
+    { accountId: C_ID, username: 'carol' }
+  )
+  assert.equal(carolView.status, 200)
+  const carolItems = JSON.parse(new TextDecoder().decode(new TextEncoder().encode(JSON.stringify(carolView.body)))).items
+  assert.equal(carolItems.length, 0, 'host list filtered by ctx.accountId (carol sees nothing of A)')
+  const carolOrderAttempt = await mod.comm.invokeHostHandler(
+    {
+      reqId: 'x', method: 'POST', path: `/goods/${productId}/orders`, query: '', headers: {}, bodyBase64: '',
+      body: new TextEncoder().encode(JSON.stringify({
+        orderId: 'carol-order', productId, buyer: { accountId: C_ID, username: 'carol' },
+        buyerKemPub: e2ee.generateKeyPair().publicKeyEnc, buyerInputCipher: { v: 2 }, priceCents: 10,
+      })),
+      username: 'alice',
+    },
+    { accountId: C_ID, username: 'carol' }
+  )
+  assert.equal(carolOrderAttempt.status, 404, 'host POST by non-owner ctx rejected 404')
+  assert.equal(await tradeDb.localGetOrder('carol-order'), undefined, 'no order created for non-owner ctx')
+  // updateProduct/unlistProduct 归属强制（无 account 时也不放行；B 不能改 A 商品）
+  asClient('B', B_ACCOUNT, TOKEN_B)
+  const hijack = await tradeStore.updateProduct(productId, { name: 'hacked' })
+  assert.equal(hijack.ok, false, 'B cannot update A product')
+  assert.equal((await tradeStore.getOrder('order-probe-1')), null, 'B cannot read A order')
+  asClient('A', A_ACCOUNT, TOKEN_A)
+  await tradeStore.unlockTrade(A_PASSWORD)
   const unlisted = await tradeStore.unlistProduct(productId)
   assert.equal(unlisted.ok, true)
   const afterUnlist = await hub.httpRequest('alice', 'GET', '/goods/')
   assert.equal(afterUnlist.json.total, 0)
   assert.equal((await hub.httpRequest('alice', 'GET', `/goods/${productId}`)).status, 404)
-  // 重新上架（store updateProduct 未直接暴露 UI 但可重上架？用 unlist/relist? store 里 relistProduct）
-  // 上一步只测 unlist；重新创建一件用于后续订单
-  const created2 = await tradeStore.createProduct({ name: '数字相加', description: 'a+b', priceCents: 10, inputSchema: { fields: [{ name: 'a', label: 'A', type: 'number' }, { name: 'b', label: 'B', type: 'number' }] } })
+  const created2 = await tradeStore.createProduct({
+    name: '数字相加', description: 'a+b', priceCents: 10,
+    inputSchema: { fields: [{ name: 'a', label: 'A', type: 'number' }, { name: 'b', label: 'B', type: 'number' }] },
+  })
   assert.equal(created2.ok, true)
-  globalThis.__PRODUCT_ID__ = created2.product.id
-  console.log('OK 5: local product CRUD + /goods/ host gateway shape + CORS')
+  productId = created2.product.id
+  product = await tradeDb.localGetProduct(productId)
+  assert.ok(product, 'product for order flow')
+  console.log('OK 5: local product CRUD + /goods/ host gateway shape + CORS + owner isolation')
 }
-const productId = globalThis.__PRODUCT_ID__
-const product = await tradeDb.localGetProduct(productId)
-assert.ok(product, 'product for order flow')
 
 // ---------------------------------------------------------------------------
-// 6. 订单：买家下单 → 卖家子域 POST → 卖家解密 → 发货 → 买家解密
-// 说明：探针同进程模拟两个浏览器时，子域 host 请求由“当前上下文”的 A 客户端应答（真实浏览器 A 在自己的窗口在线）；
-// 因此：B 的下单/加密逻辑在 B 上下文验证（fetch 走 B 上下文，host 无 A 连接→503 验证离线语义），
-// 订单的跨端解密/发货/交付在 A 上下文用相同订单数据验证（加密/解密对密钥正确性不依赖网络）。
+// 6. 订单全链路（独立买家/卖家 DB 与 host 上下文；P0-1/P1-1/P1-5/P1-6/P1-8）
 // ---------------------------------------------------------------------------
 {
-  // 先验证 B 离线（A 无 host 连接）浏览 → 503 → E_SELLER_OFFLINE
-  asClient('B', B_ACCOUNT, TOKEN_B)
-  const setPB = await tradeStore.setTradePassword('bob-pass-123456')
-  assert.equal(setPB.ok, true, 'B set local password: ' + JSON.stringify(setPB))
-  const offlineBrowse = await tradeStore.browseSellerProducts('alice')
-  assert.equal(offlineBrowse.ok, false)
-  assert.equal(offlineBrowse.code, 'E_SELLER_OFFLINE')
-  assert.equal(offlineBrowse.error, '商家不在线')
-  // 未知卖家 404
-  const unknown = await tradeStore.browseSellerProducts('nobody')
-  assert.equal(unknown.ok, false)
-  assert.equal(unknown.code, 'E_SELLER_NOT_FOUND')
-
-  // A 上下文在线：A 的 host 处理器应答 B 的 fetch（探针通过 hub.httpRequest 直接驱动 A host 请求，模拟 A 在线）
+  // A 上下文（卖家）：先创建商品已在上方；确保 A comm 在线
   asClient('A', A_ACCOUNT, TOKEN_A)
   await tradeStore.unlockTrade(A_PASSWORD)
   await comm.startComm()
-  // 直接用真实 host 请求验证 B 侧浏览产物：构造 B 看到的商品（来自 /goods/ 响应形状）
-  const browseRes = await hub.httpRequest('alice', 'GET', '/goods/')
-  assert.equal(browseRes.status, 200)
-  const remoteProduct = {
-    ...browseRes.json.items[0],
-    sellerAccountId: A_ID,
-    sellerUsername: 'alice',
-    sellerDisplayName: 'Alice',
-    sellerOnline: true,
-    status: 'active',
-    source: 'remote',
-  }
-  assert.equal(remoteProduct.id, productId)
-  assert.equal(remoteProduct.publicKeyEnc, product.kemPub)
-
-  // B 上下文执行买家加密与本地订单落盘（不用 fetch 子域：createOrder 会 POST 子域，B 上下文无 A host → 503）
-  // → 这里在 B 上下文模拟 A 在线：临时以 A 的 host 应答注册？改为：把 B 的 fetch 子域路由到 A 的 invokeHostHandler
+  // B 浏览 A 子域：in-process host 在卖家独立 DB/ctx 上应答（真实环境 A 窗口 host）
   asClient('B', B_ACCOUNT, TOKEN_B)
-  const setPB2 = await tradeStore.unlockTrade('bob-pass-123456')
-  assert.equal(setPB2.ok, true, 'B unlock')
-  // 只验证买家加密（用商品 kemPub 加密买家输入）：卖家侧可解密（A 的 goods key）
-  const buyerPair = e2ee.generateKeyPair()
-  const cipher = await mod.tradeCrypto.encryptEnvelope(product.kemPub, { a: 2, b: 3 })
-  const kekA = await e2ee.deriveLocalVaultKek(A_ID, A_PASSWORD)
-  const unwrapA = await e2ee.unwrapSecret(kekA, (await (async () => {
-    // A 的 goods key 在 A 的 DB（__IDB_CLIENT__='A'）；切到 A 读取
-    asClient('A', A_ACCOUNT, TOKEN_A)
-    await tradeStore.unlockTrade(A_PASSWORD)
-    return (await tradeDb.localGetGoodsKey(A_ID)).wrappedKemSecretKey
-  })()))
-  const plain = await mod.tradeCrypto.decryptEnvelope(unwrapA, cipher)
-  assert.deepEqual(plain, { a: 2, b: 3 }, 'buyer input encrypted to seller goods kemPub decrypts with seller goods private key')
-  // 把买家临时密钥对与订单写入 B 的本地 orders（role=buyer, pending_payment）
-  asClient('B', B_ACCOUNT, TOKEN_B)
-  await tradeStore.unlockTrade('bob-pass-123456')
-  const now = new Date().toISOString()
-  const orderId = 'order-probe-1'
-  const buyerKek = await e2ee.deriveLocalVaultKek(B_ID, 'bob-pass-123456')
-  const wrappedBuyer = await e2ee.wrapSecret(buyerKek, buyerPair.kemSecretKey)
-  await tradeDb.localPutOrder({
-    id: orderId,
-    productId,
-    productName: product.name,
-    sellerAccountId: A_ID,
-    sellerUsername: 'alice',
-    sellerDisplayName: 'Alice',
-    buyerAccountId: B_ID,
-    buyerUsername: 'bob',
-    buyerDisplayName: 'Bob',
-    priceCents: product.priceCents,
-    status: 'pending_payment',
-    role: 'buyer',
-    buyerKemPub: buyerPair.publicKeyEnc,
-    buyerInputCipher: cipher,
-    wrappedBuyerKemSecretKey: wrappedBuyer,
-    createdAt: now,
-    paidAt: null,
-    deliveredAt: null,
-    updatedAt: now,
-  })
-  // B 发起 payment 意图（points/transfers）+ 确认图层 + 确认（本地 verifier → POST confirm → order.paid relay）
-  const intentRes = await tradeStore.initiateTransfer({
-    toAccountId: A_ID,
-    amountCents: product.priceCents,
-    kind: 'payment',
-    refId: orderId,
-    memo: `订单 ${orderId}`,
-    source: 'ui',
-  })
-  assert.equal(intentRes.ok, true, 'initiate payment intent: ' + JSON.stringify(intentRes))
-  assert.equal(intentRes.needsConfirmation, true)
-  assert.equal(intentRes.intent.kind, 'payment')
-  assert.equal(intentRes.intent.refId, orderId)
-  assert.equal(tradeStore.useTradeStore.getState().confirmDialog?.intentId, intentRes.intent.id)
-  const confirmRes = await tradeStore.confirmIntent(intentRes.intent, 'bob-pass-123456')
-  assert.equal(confirmRes.ok, true, 'confirmIntent ok: ' + JSON.stringify(confirmRes))
-  assert.ok(seenFetches.some((f) => f.url.endsWith('/api/chat/points/transfers/intent-1/confirm') && f.method === 'POST'), 'POST points confirm')
-  assert.equal(tradeStore.useTradeStore.getState().orders.find((o) => o.id === orderId)?.status, 'paid', 'buyer order paid after confirm')
-  // 错误密码确认 → 拒绝
-  const wrongPw = await tradeStore.unlockTrade('wrong-password')
-  assert.equal(wrongPw.ok, false)
-
-  // 卖家 A 上下文：本地订单（host POST 写入的 seller 侧订单）
-  asClient('A', A_ACCOUNT, TOKEN_A)
-  await tradeStore.unlockTrade(A_PASSWORD)
-  await comm.startComm()
-  // 模拟 host 收到买家 POST /goods/{id}/orders：经 hub.httpRequest（A host 在线应答）→ A 本地 orders 写入
-  const postRes = await hub.httpRequest('alice', 'POST', `/goods/${productId}/orders`, {
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      orderId,
-      productId,
-      buyer: { accountId: B_ID, username: 'bob' },
-      buyerKemPub: buyerPair.publicKeyEnc,
-      buyerInputCipher: cipher,
-      priceCents: product.priceCents,
-    }),
-  })
-  assert.equal(postRes.status, 201, 'POST /goods/{id}/orders 201: ' + postRes.bodyText)
-  assert.deepEqual(postRes.json, { order: { orderId, accepted: true } })
-  await tradeStore.refreshOrders()
-  const sellerOrder = tradeStore.useTradeStore.getState().orders.find((o) => o.id === orderId)
-  assert.ok(sellerOrder, 'seller local order present after host POST')
-  assert.equal(sellerOrder.role, 'seller')
-  assert.equal(sellerOrder.buyerAccountId, B_ID)
-  assert.equal(sellerOrder.status, 'paid')
-  // 卖家解密买家输入（goods key）
-  const decRes = await tradeStore.decryptOrderInput(sellerOrder)
-  assert.equal(decRes.ok, true, 'seller decrypt buyer input: ' + JSON.stringify(decRes))
-  assert.deepEqual(decRes.data, { a: 2, b: 3 })
-  // 卖家发货（加密给 buyerKemPub + relay order.deliver）
-  const deliverRes = await tradeStore.deliverOrder(sellerOrder, { result: 5, a: 2, b: 3 })
-  assert.equal(deliverRes.ok, true, 'deliverOrder ok')
-  assert.equal(deliverRes.order.status, 'delivered')
-  const deliverLog = hub.relayLog().filter((r) => r.frame?.type === 'order.deliver' && r.toAccountId === B_ID).pop()
-  assert.ok(deliverLog, 'order.deliver relayed to B')
-  // 买家 B 收到 order.deliver：写入本地订单 deliveryCipher → 解密交付
-  asClient('B', B_ACCOUNT, TOKEN_B)
-  await tradeStore.unlockTrade('bob-pass-123456')
-  await tradeStore.handleOrderRelayFrame(A_ID, deliverLog.frame)
-  const readRes = await tradeStore.readOrderDelivery(orderId)
-  assert.equal(readRes.ok, true, 'buyer decrypt delivery: ' + JSON.stringify(readRes))
-  assert.deepEqual(readRes.data, { result: 5, a: 2, b: 3 })
-  const completedOrder = tradeStore.useTradeStore.getState().orders.find((o) => o.id === orderId)
-  assert.equal(completedOrder?.status, 'completed', 'buyer order completed after reading delivery')
-
-  // createOrder 完整链路（同进程 host 处理器直调模拟 B 浏览+下单到卖家子域）：
-  // 在 B 的 DB 预置一份卖家商品副本供 in-process /goods/ 处理器应答（真实环境由 A 窗口的 host 应答）
-  asClient('B', B_ACCOUNT, TOKEN_B)
-  await tradeStore.unlockTrade('bob-pass-123456')
-  await tradeDb.localPutProduct({ ...product, id: 'product-probe-b', sellerAccountId: A_ID, sellerUsername: 'alice' })
+  await tradeStore.unlockTrade(B_PASSWORD)
+  const kos = await someevents.someevents.sub({ topic: 'product:' + productId + ':orders', from: 'miniapp:trade-desk', subid: 'sub-probe-orders' })
+  const receivedOrderEvents = []
+  const offEvt = someevents.subscribeEvents((e) => { receivedOrderEvents.push(e) })
   globalThis.__PROBE_INPROCESS_HOST__ = true
   try {
     const browsed = await tradeStore.browseSellerProducts('alice')
-    assert.equal(browsed.ok, true, 'browse seller subdomain (in-process host): ' + JSON.stringify(browsed))
-    assert.equal(browsed.items.some((i) => i.id === 'product-probe-b'), true)
-    const targetProduct = browsed.items.find((i) => i.id === 'product-probe-b')
-    const orderCreated = await tradeStore.createOrder(targetProduct, { a: 7, b: 8 })
-    assert.equal(orderCreated.ok, true, 'createOrder ok: ' + JSON.stringify(orderCreated))
-    assert.equal(orderCreated.needsConfirmation, true)
-    assert.equal(orderCreated.intent.kind, 'payment')
-    assert.equal(orderCreated.intent.refId, orderCreated.order.id)
-    assert.equal(tradeStore.useTradeStore.getState().confirmDialog?.intentId, orderCreated.intent.id)
-    const buyerOrderRec = await tradeDb.localGetOrder(orderCreated.order.id)
-    assert.equal(buyerOrderRec?.role, 'buyer')
-    assert.equal(buyerOrderRec?.status, 'pending_payment')
-    assert.ok(buyerOrderRec?.buyerKemPub && e2ee.validateKemPublicKey(buyerOrderRec.buyerKemPub))
-    assert.ok(buyerOrderRec?.buyerInputCipher)
-    // 卖家侧（同 DB 的 host 处理器写入）也应存在同 id 的 seller 订单（同进程模拟；真实环境在卖家 DB）
-    const sellerRec = await tradeDb.localGetOrder(orderCreated.order.id)
-    assert.ok(sellerRec, 'host handler wrote local order for orderId')
-    const stamp = orderCreated.order.id
-    await tradeDb.localDeleteOrder(stamp)
-    await tradeDb.localDeleteProduct('product-probe-b')
+    assert.equal(browsed.ok, true, 'browse seller subdomain (seller host): ' + JSON.stringify(browsed))
+    const target = browsed.items.find((i) => i.id === productId)
+    assert.ok(target, 'A product visible via seller host')
+    assert.equal(target.publicKeyEnc, product.kemPub)
+    assert.equal(target.sellerAccountId, A_ID, 'buyer learns seller accountId from /goods/')
+    // 下单：买家加密 → POST 卖家子域（卖家 DB 写 pending_payment）→ 买家本地 pending_payment + payment 意图
+    const created = await tradeStore.createOrder(target, { a: 2, b: 3 })
+    assert.equal(created.ok, true, 'createOrder ok: ' + JSON.stringify(created))
+    assert.equal(created.needsConfirmation, true)
+    assert.equal(created.intent.kind, 'payment')
+    assert.equal(created.intent.refId, created.order.id)
+    const orderId = created.order.id
+    // 卖家 DB 侧订单已写入：status 必须 pending_payment（P0-1），无 paidAt
+    asClient('A', A_ACCOUNT, TOKEN_A)
+    await tradeStore.unlockTrade(A_PASSWORD)
+    await comm.startComm()
+    // 卖家新订单通知（P1-7）：host 处理期间 pushLocalNotice → hostNotices
+    assert.ok(hostNotices.some((n) => n.orderId === orderId), 'seller gets local notice for new order (P1-7)')
+    await tradeStore.refreshOrders()
+    const sellerRec = await tradeDb.localGetOrder(orderId)
+    assert.ok(sellerRec, 'seller DB has local order after host POST')
+    assert.equal(sellerRec.role, 'seller')
+    assert.equal(sellerRec.sellerAccountId, A_ID)
+    assert.equal(sellerRec.buyerAccountId, B_ID)
+    assert.equal(sellerRec.status, 'pending_payment', 'P0-1: seller order pending_payment before order.paid')
+    assert.equal(sellerRec.paidAt ?? null, null, 'P0-1: seller paidAt null before order.paid')
+    assert.equal(sellerRec.priceCents, 10)
+    // 卖家通知 + product:<id>:orders 本地事件
+    assert.ok(receivedOrderEvents.some((e) => e.topic === 'product:' + productId + ':orders' && e.data?.type === 'order.created'), 'product:<id>:orders published locally (P1-7)')
+    // 未付款时卖家不能发货（P0-1/P1-6: 状态非 paid/delivered）
+    const sellerDto = tradeStore.useTradeStore.getState().orders.find((o) => o.id === orderId)
+    assert.equal(sellerDto?.status, 'pending_payment')
+    const earlyDeliver = await tradeStore.deliverOrder(sellerDto, { result: 999 }).catch((e) => ({ ok: false, error: String(e) }))
+    assert.equal(earlyDeliver.ok, false, 'seller cannot deliver before payment (P0-1)')
+    assert.equal(earlyDeliver.error, '订单状态不允许该操作')
+    // 伪造 order.paid（来源非买家）→ 忽略，状态仍 pending_payment（P1-6）
+    await tradeStore.handleOrderRelayFrame(C_ID, {
+      type: 'order.paid', orderId, productId, buyer: { accountId: C_ID, username: 'carol' }, buyerKemPub: sellerRec.buyerKemPub, priceCents: 10,
+    })
+    assert.equal((await tradeDb.localGetOrder(orderId))?.status, 'pending_payment', 'forged order.paid (wrong source) ignored')
+    // 伪造 order.paid（订单不存在）→ 不创建假单（P1-6）
+    await tradeStore.handleOrderRelayFrame(B_ID, { type: 'order.paid', orderId: 'fake-order-x', productId, buyer: { accountId: B_ID, username: 'bob' }, priceCents: 10 })
+    assert.equal(await tradeDb.localGetOrder('fake-order-x'), undefined, 'order.paid for unknown order must not create fake order')
+    // 伪造 order.paid（来源=买家，但 ledger 无入账）→ 拒绝（P1-6 ledger 复核）
+    await tradeStore.handleOrderRelayFrame(B_ID, {
+      type: 'order.paid', orderId, productId, buyer: { accountId: B_ID, username: 'bob' }, buyerKemPub: sellerRec.buyerKemPub, priceCents: 10,
+    })
+    assert.equal((await tradeDb.localGetOrder(orderId))?.status, 'pending_payment', 'order.paid without ledger payment ignored')
+    // 伪造 order.deliver（来源非卖家 / 买家侧）稍后验证
+    // 买家离线（关闭 B 连接）→ 确认支付成功但 order.paid 进入 outbox（P1-5）
+    asClient('B', B_ACCOUNT, TOKEN_B)
+    await tradeStore.unlockTrade(B_PASSWORD)
+    comm.stopComm()
+    for (const sock of hub.onlineSockets(B_ID)) {
+      sock.close()
+    }
+    const confirmOffline = await tradeStore.confirmIntent(created.intent, B_PASSWORD)
+    assert.equal(confirmOffline.ok, true, 'confirmIntent ok offline: ' + JSON.stringify(confirmOffline))
+    assert.equal(confirmOffline.paidNoticePending, true, 'P1-5: offline paid notice pending flag')
+    const buyerRecOffline = await tradeDb.localGetOrder(orderId)
+    assert.equal(buyerRecOffline?.status, 'paid', 'buyer local order paid after confirm')
+    assert.equal(buyerRecOffline?.paidNoticePending, true, 'P1-5: outbox paidNoticePending persisted')
+    assert.ok(tradeStore.useTradeStore.getState().notices.some((n) => n.text.includes('卖家未收到付款通知')), 'P1-5: UI notice for undelivered order.paid')
+    // B 重新上线：A 保持在线虚拟 socket（autoVirtual 会为另一端创建）→ B comm online 触发 outbox 重发
+    autoVirtual = true
+    if (!hub.onlineSockets(A_ID).some((s) => s.readyState === 1)) {
+      virtualSockets.set('A', hub.createVirtualSocket(A_ID))
+    }
+    await comm.startComm()
+    const flushRes = await tradeStore.flushOrderOutbox()
+    assert.equal(flushRes.paidResent, 1, 'P1-5: outbox resends order.paid on reconnect: ' + JSON.stringify(flushRes))
+    assert.equal((await tradeDb.localGetOrder(orderId))?.paidNoticePending, false, 'outbox cleared after resend')
+    // A 通过真实 relay listener 路径收到 order.paid（来源+ledger 校验通过）→ 卖家订单 paid
+    asClient('A', A_ACCOUNT, TOKEN_A)
+    await tradeStore.unlockTrade(A_PASSWORD)
+    await comm.startComm()
+    const paidFrames = relayedTo(A_ID).filter((f) => f?.type === 'order.paid' && f?.orderId === orderId)
+    assert.ok(paidFrames.length >= 1, 'order.paid relayed to seller')
+    await injectRelay(B_ID, paidFrames[paidFrames.length - 1])
+    const paidSeller = await tradeDb.localGetOrder(orderId)
+    assert.equal(paidSeller?.status, 'paid', 'P0-1: seller order becomes paid only after verified order.paid')
+    assert.ok(paidSeller?.paidAt, 'seller paidAt set after order.paid')
+    // 卖家解密买家输入（goods key）
+    await tradeStore.refreshOrders()
+    const sellerOrderDto = tradeStore.useTradeStore.getState().orders.find((o) => o.id === orderId)
+    assert.equal(sellerOrderDto?.status, 'paid')
+    const decRes = await tradeStore.decryptOrderInput(sellerOrderDto)
+    assert.equal(decRes.ok, true, 'seller decrypt buyer input: ' + JSON.stringify(decRes))
+    assert.deepEqual(decRes.data, { a: 2, b: 3 })
+    // 买家离线时卖家发货 → deliverPending outbox + 文案提示（P2-6）
+    for (const sock of hub.onlineSockets(B_ID)) {
+      sock.close()
+    }
+    autoVirtual = false
+    const deliverOffline = await tradeStore.deliverOrder(sellerOrderDto, { result: 5, a: 2, b: 3 })
+    assert.equal(deliverOffline.ok, true, 'deliverOrder ok offline: ' + JSON.stringify(deliverOffline))
+    assert.equal(deliverOffline.order.status, 'delivered')
+    assert.equal(deliverOffline.offline, true, 'offline delivery flagged')
+    assert.ok(String(deliverOffline.message).includes('自动重发'), 'offline delivery message mentions auto resend')
+    const deliveryOutbox = await tradeDb.localGetOrder(orderId)
+    assert.equal(deliveryOutbox?.deliverPending, true, 'P2-6: deliver outbox pending persisted')
+    // 卖家（当前 A 上下文）重新上线且买家在线虚拟 socket → flushOrderOutbox 重发 order.deliver
+    autoVirtual = false
+    if (!hub.onlineSockets(B_ID).some((s) => s.readyState === 1)) {
+      virtualSockets.set('B', hub.createVirtualSocket(B_ID))
+    }
+    const flushDeliver = await tradeStore.flushOrderOutbox()
+    assert.equal(flushDeliver.deliverResent, 1, 'deliver outbox resends on reconnect: ' + JSON.stringify(flushDeliver))
+    const deliverFrames = relayedTo(B_ID).filter((f) => f?.type === 'order.deliver' && f?.orderId === orderId)
+    assert.ok(deliverFrames.length >= 1, 'order.deliver relayed to buyer')
+    // 伪造 order.deliver（来源非卖家）→ 忽略（P1-6）
+    const forgedDeliver = {
+      ...deliverFrames[deliverFrames.length - 1],
+      deliveryCipher: { v: 2, alg: 'MLKEM768-HKDF-SHA3-AES256GCM', kemCt: 'x', iv: 'y', ct: 'z' },
+    }
+    const beforeCipher = JSON.stringify((await tradeDb.localGetOrder(orderId))?.deliveryCipher ?? null)
+    await injectRelay(C_ID, forgedDeliver)
+    assert.equal(JSON.stringify((await tradeDb.localGetOrder(orderId))?.deliveryCipher ?? null), beforeCipher, 'forged order.deliver (wrong seller source) ignored')
+    // 切到买家 B 上下文：真实 relay listener 收到 order.deliver → 解密交付
+    asClient('B', B_ACCOUNT, TOKEN_B)
+    await tradeStore.unlockTrade(B_PASSWORD)
+    await comm.startComm()
+    await injectRelay(A_ID, deliverFrames[deliverFrames.length - 1])
+    const deliverBox = await tradeDb.localGetOrder(orderId)
+    assert.ok(deliverBox?.deliveryCipher, 'buyer received deliveryCipher')
+    const readRes = await tradeStore.readOrderDelivery(orderId)
+    assert.equal(readRes.ok, true, 'buyer decrypt delivery: ' + JSON.stringify(readRes))
+    assert.deepEqual(readRes.data, { result: 5, a: 2, b: 3 })
+    const completedOrder = tradeStore.useTradeStore.getState().orders.find((o) => o.id === orderId)
+    assert.equal(completedOrder?.status, 'completed', 'buyer order completed after reading delivery')
+
+    // P1-8：createOrder 意图失败（E_TRADE_ACTIVE_PENDING）→ 回滚本地待支付订单为 cancelled + 通知卖家
+    autoVirtual = false
+    if (!hub.onlineSockets(A_ID).some((s) => s.readyState === 1)) {
+      virtualSockets.set('A', hub.createVirtualSocket(A_ID))
+    }
+    const target2 = browsed.items.find((i) => i.id === productId)
+    const cancelFramesBefore = relayedTo(A_ID).filter((f) => f?.type === 'order.cancel').length
+    globalThis.__FAIL_TRANSFER_ONCE__ = true
+    const failedCreate = await tradeStore.createOrder(target2, { a: 9, b: 9 })
+    assert.equal(failedCreate.ok, false, 'createOrder fails when transfer fails')
+    assert.equal(failedCreate.code, 'E_TRADE_ACTIVE_PENDING')
+    const buyerOrders = (await tradeDb.localListOrders()).filter((o) => o.role === 'buyer')
+    const rolledBack = buyerOrders.find((o) => o.productId === productId && o.status === 'cancelled')
+    assert.ok(rolledBack, 'P1-8: failed createOrder rolls back local order to cancelled')
+    await flush(80)
+    assert.ok(relayedTo(A_ID).filter((f) => f?.type === 'order.cancel').length > cancelFramesBefore, 'P1-8: seller notified order.cancel')
+    // 无 intent 的 pending_payment 订单可本地取消（P1-8/P2-6）
+    const pendingOrderId = 'order-local-cancel-1'
+    await tradeDb.localPutOrder({
+      id: pendingOrderId, productId, productName: product.name,
+      sellerAccountId: A_ID, sellerUsername: 'alice', sellerDisplayName: 'Alice',
+      buyerAccountId: B_ID, buyerUsername: 'bob', buyerDisplayName: 'Bob',
+      priceCents: 10, status: 'pending_payment', role: 'buyer',
+      buyerKemPub: e2ee.generateKeyPair().publicKeyEnc, buyerInputCipher: { v: 2 },
+      createdAt: new Date().toISOString(), paidAt: null, deliveredAt: null, updatedAt: new Date().toISOString(),
+    })
+    const localCancel = await tradeStore.cancelLocalOrder(pendingOrderId)
+    assert.equal(localCancel.ok, true, 'P1-8: local pending order cancel ok')
+    assert.equal((await tradeDb.localGetOrder(pendingOrderId))?.status, 'cancelled')
+    // 取消支付意图 → 同步取消本地订单（P2-6）
+    const cancelOrderId = 'order-intent-cancel-1'
+    const transferRes = await tradeStore.initiateTransfer({
+      toAccountId: A_ID, amountCents: 10, kind: 'payment', refId: cancelOrderId, memo: 'cancel test', openDialog: false,
+    })
+    assert.equal(transferRes.ok, true, 'initiate intent for cancel test')
+    await tradeDb.localPutOrder({
+      id: cancelOrderId, productId, productName: product.name,
+      sellerAccountId: A_ID, sellerUsername: 'alice', sellerDisplayName: 'Alice',
+      buyerAccountId: B_ID, buyerUsername: 'bob', buyerDisplayName: 'Bob',
+      priceCents: 10, status: 'pending_payment', role: 'buyer', refIntentId: transferRes.intent.id,
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    })
+    const cancelIntentRes = await tradeStore.cancelIntent(transferRes.intent.id)
+    assert.equal(cancelIntentRes.ok, true, 'cancelIntent ok: ' + JSON.stringify(cancelIntentRes))
+    assert.equal((await tradeDb.localGetOrder(cancelOrderId))?.status, 'cancelled', 'P2-6: cancelIntent cancels local order')
   } finally {
     globalThis.__PROBE_INPROCESS_HOST__ = false
+    globalThis.__FAIL_TRANSFER_ONCE__ = false
+    offEvt()
+    if (kos && kos.subscription) {
+      await someevents.someevents.unSub({ subid: kos.subscription.subid }).catch(() => {})
+    }
   }
-  console.log('OK 6: order encrypt/decrypt + seller subdomain + delivery + offline 503')
-  asClient('A', A_ACCOUNT, TOKEN_A)
+  // P1-5 手动重发 / P2-6 已支付订单本地取消（买家 UI 出口）
+  {
+    asClient('B', B_ACCOUNT, TOKEN_B)
+    await tradeStore.unlockTrade(B_PASSWORD)
+    autoVirtual = true
+    if (!hub.onlineSockets(A_ID).some((s) => s.readyState === 1)) {
+      virtualSockets.set('A', hub.createVirtualSocket(A_ID))
+    }
+    await comm.startComm()
+    const paidAgain = 'order-manual-resend-1'
+    await tradeDb.localPutOrder({
+      id: paidAgain, productId, productName: product.name,
+      sellerAccountId: A_ID, sellerUsername: 'alice', sellerDisplayName: 'Alice',
+      buyerAccountId: B_ID, buyerUsername: 'bob', buyerDisplayName: 'Bob',
+      priceCents: 10, status: 'paid', role: 'buyer', buyerKemPub: e2ee.generateKeyPair().publicKeyEnc,
+      paidNoticePending: true, createdAt: new Date().toISOString(), paidAt: new Date().toISOString(),
+      deliveredAt: null, updatedAt: new Date().toISOString(),
+    })
+    const resend = await tradeStore.resendOrderPaid(paidAgain)
+    assert.equal(resend.ok, true, 'P1-5: manual resend order.paid ok: ' + JSON.stringify(resend))
+    assert.equal((await tradeDb.localGetOrder(paidAgain))?.paidNoticePending, false, 'manual resend clears outbox')
+    const paidCancelId = 'order-paid-cancel-1'
+    await tradeDb.localPutOrder({
+      id: paidCancelId, productId, productName: product.name,
+      sellerAccountId: A_ID, sellerUsername: 'alice', sellerDisplayName: 'Alice',
+      buyerAccountId: B_ID, buyerUsername: 'bob', buyerDisplayName: 'Bob',
+      priceCents: 10, status: 'paid', role: 'buyer', buyerKemPub: e2ee.generateKeyPair().publicKeyEnc,
+      createdAt: new Date().toISOString(), paidAt: new Date().toISOString(),
+      deliveredAt: null, updatedAt: new Date().toISOString(),
+    })
+    const cancelPaid = await tradeStore.cancelLocalOrder(paidCancelId)
+    assert.equal(cancelPaid.ok, true, 'P2-6: paid order local cancel ok: ' + JSON.stringify(cancelPaid))
+    assert.equal((await tradeDb.localGetOrder(paidCancelId))?.status, 'cancelled', 'paid order cancelled locally')
+  }
+  console.log('OK 6: order flow (pending_payment→order.paid→deliver, source/ledger checks, outbox resend, rollback/cancel)')
 }
 
 // ---------------------------------------------------------------------------
@@ -947,7 +1266,7 @@ assert.ok(product, 'product for order flow')
   assert.ok(allUrls.some((u) => u.includes('/api/chat/points/me')), 'GET points/me')
   assert.ok(allUrls.some((u) => u.includes('/api/chat/users')), 'GET users')
   assert.ok(allUrls.some((u) => u.includes('/api/chat/points/transfers')), 'POST transfers')
-  assert.ok(allUrls.some((u) => u.includes('/api/chat/points/transfers/intent-1/confirm')), 'POST confirm')
+  assert.ok(allUrls.some((u) => /\/api\/chat\/points\/transfers\/[^/]+\/confirm$/.test(u)), 'POST confirm')
   assert.ok(!allUrls.some((u) => u.includes('/api/chat/trade/')), 'no /api/chat/trade/*')
   assert.ok(!allUrls.some((u) => u.includes('/api/chat/events/')), 'no /api/chat/events/*')
   assert.ok(!allUrls.some((u) => u.includes('/api/chat/message-keys')), 'no /api/chat/message-keys*')
@@ -970,15 +1289,17 @@ assert.ok(product, 'product for order flow')
   for (const t of registry.getRegisteredTools().filter((x) => x.source === 'trade' || x.source === 'contacts' || x.source === 'dm' || x.source === 'events')) {
     assert.equal(registry.isIframeCallable(t), false, `${t.name} not iframe callable`)
   }
-  // someevents 本地订阅/发布不产生 HTTP；session:inbox 本地路由（无会话环境下只验证发布+订阅便捷路径）
+  await flush(120)
   const fetchCountBefore = seenFetches.length
   const topics = []
   const off = someevents.subscribeEvents((e) => topics.push(e))
   const pub = await someevents.someevents.publish('session:probe', { hello: 1 })
+  await flush(80)
   assert.equal(pub.topic, 'session:probe')
   assert.ok(topics.some((e) => e.topic === 'session:probe' && e.data.hello === 1), 'local publish dispatched')
-  assert.equal(seenFetches.length, fetchCountBefore, 'no HTTP from local event bus')
-  // 非 session: 主题被拒
+  const localBusFetches = seenFetches.slice(fetchCountBefore).filter((f) => !f.url.includes('/api/chat/points/'))
+  assert.equal(localBusFetches.length, 0, 'no HTTP from local event bus: ' + JSON.stringify(seenFetches.slice(fetchCountBefore)))
+  // 非 session: 主题被拒；product:<id>:orders 仅内部发布允许（用户工具路径拒绝）
   let forbidden = null
   try {
     await someevents.someevents.publish('account:x', {})
@@ -986,16 +1307,32 @@ assert.ok(product, 'product for order flow')
     forbidden = e
   }
   assert.equal(forbidden?.code, 'E_TOPIC_FORBIDDEN')
+  let productForbidden = null
+  try {
+    await someevents.someevents.publish('product:p1:orders', {})
+  } catch (e) {
+    productForbidden = e
+  }
+  assert.equal(productForbidden?.code, 'E_TOPIC_FORBIDDEN', 'user publish to product orders topic forbidden')
+  const productTopicEvents = []
+  const offProduct = someevents.subscribeEvents((e) => {
+    if (e.topic === 'product:p1:orders') productTopicEvents.push(e)
+  })
+  const productSub = await someevents.someevents.sub({ topic: 'product:p1:orders', from: 'miniapp:trade-desk', subid: 'sub-p1-probe' })
+  const productPub = await someevents.someevents.publishProductOrder('product:p1:orders', { type: 'order.created', orderId: 'o-p1' })
+  assert.equal(productPub.topic, 'product:p1:orders')
+  assert.ok(productTopicEvents.some((e) => e.data?.orderId === 'o-p1'), 'internal product order publish dispatched locally')
+  await someevents.someevents.unSub({ subid: productSub.subid })
+  offProduct()
   off()
-  // 新工具：contacts_pending/accept/reject 已注册（source contacts）
   for (const name of ['contacts_pending', 'contacts_accept', 'contacts_reject', 'trade_browse_products']) {
     assert.ok(names.includes(name), `new tool ${name}`)
   }
-  console.log('OK 8: trade tool list 21 + iframe FORBIDDEN + local event bus')
+  console.log('OK 8: trade tool list 21 + iframe FORBIDDEN + local event bus (+ product orders topic)')
 }
 
 // ---------------------------------------------------------------------------
-// 9. 不依赖 socket 的 host 处理器直调（__dispatchHostRequestForTest 形状）
+// 9. 不依赖 socket 的 host 处理器直调 + comm 重连/4001/hello 超时（P2-3）
 // ---------------------------------------------------------------------------
 {
   const viaComm = await comm.__dispatchHostRequestForTest({ method: 'OPTIONS', path: '/goods/' })
@@ -1003,7 +1340,66 @@ assert.ok(product, 'product for order flow')
   assert.equal(viaComm.headers['access-control-allow-origin'], '*')
   const notFound = await comm.__dispatchHostRequestForTest({ method: 'GET', path: '/goods/none' })
   assert.equal(notFound.status, 404)
-  console.log('OK 9: host handler direct dispatch shape')
+
+  // P2-3：4001 鉴权失败不重连；lastError=AUTH_FAILED
+  asClient('C', C_ACCOUNT, TOKEN_C)
+  // 用无效 token 连接（hub 上未注册）
+  globalThis.localStorage.setItem('chat-demo:hive-token', 'bad-token')
+  hive.useHiveSession.setState({ token: 'bad-token', account: C_ACCOUNT })
+  let authErr = null
+  try {
+    await comm.startComm()
+  } catch (e) {
+    authErr = e
+  }
+  assert.equal(authErr?.code, 'AUTH_FAILED', 'bad token → AUTH_FAILED (close 4001)')
+  assert.equal(comm.useCommStore.getState().lastError, 'AUTH_FAILED')
+  await flush(120)
+  const socksAfterAuthFail = hub.onlineSockets(C_ID)
+  assert.equal(socksAfterAuthFail.length, 0, '4001 does not reconnect')
+  assert.equal(comm.useCommStore.getState().online, false)
+
+  // P2-3：hello 超时（服务端不回 hello.ok）→ 断开并重连；退避重置
+  comm.__resetCommForTest()
+  comm.__setCommTimingForTest({ retryBaseMs: 20, helloTimeoutMs: 120 })
+  hub.silentHello = true
+  asClient('C', C_ACCOUNT, TOKEN_C)
+  void comm.startComm().catch(() => {})
+  let helloTimeoutSeen = false
+  for (let i = 0; i < 80 && !helloTimeoutSeen; i++) {
+    await flush(25)
+    helloTimeoutSeen = comm.useCommStore.getState().lastError === 'HELLO_TIMEOUT'
+  }
+  assert.equal(comm.useCommStore.getState().online, false)
+  assert.equal(helloTimeoutSeen, true, 'hello timeout → HELLO_TIMEOUT: ' + JSON.stringify(comm.useCommStore.getState()))
+  // 恢复 hello，等待自动重连上线；retryAttempt 重置 0
+  hub.silentHello = false
+  let backOnline = false
+  for (let i = 0; i < 80 && !backOnline; i++) {
+    await flush(25)
+    backOnline = comm.isCommOnline()
+  }
+  assert.equal(backOnline, true, 'auto reconnect after hello timeout/timeout reset')
+  assert.equal(comm.useCommStore.getState().retryAttempt, 0, 'retryAttempt reset after reconnect')
+  assert.equal(comm.useCommStore.getState().hostRegistered, true, 'host.register re-sent after reconnect')
+  // 频道重订阅
+  const chPair = e2ee.generateKeyPair()
+  const chId = commChannel.channelIdFromSignPub(chPair.publicKeySign)
+  await comm.subscribeChannel(chId)
+  const beforeLog = hub.channelSubscribeLog().length
+  comm.__injectErrorFrameForTest('E_VALIDATION') // 无在途请求：仅记录错误，不崩
+  hub.closeAllFor(C_ID)
+  let onlineAgain = false
+  for (let i = 0; i < 80 && !onlineAgain; i++) {
+    await flush(25)
+    onlineAgain = comm.isCommOnline()
+  }
+  assert.equal(onlineAgain, true, 'auto reconnect after abnormal close')
+  await flush(40)
+  assert.ok(hub.channelSubscribeLog().length > beforeLog, 'subscribed channel re-subscribed after reconnect')
+  assert.equal(comm.useCommStore.getState().hostRegistered, true, 'host.register re-sent after abnormal reconnect')
+  comm.__setCommTimingForTest()
+  console.log('OK 9: host handler direct dispatch + reconnect/4001/hello-timeout/resubscribe')
 }
 
 comm.stopComm()

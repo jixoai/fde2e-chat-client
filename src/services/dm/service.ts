@@ -64,7 +64,7 @@ import {
   sortThreads,
 } from './store.js'
 import { addContact } from './contacts.js'
-import { handleContactFrame, initContactHandshake } from './handshake.js'
+import { initContactHandshake, processPendingHandshakes } from './handshake.js'
 import { DmError } from './errors.js'
 import {
   DM_FRAME_TYPES,
@@ -983,39 +983,18 @@ const applyStatusLogFrame = async (params: {
 }
 
 /**
- * 处理经 comm relay 投递的 DM 帧（`frame` 即 relay 的 `frame` 字段：`{type:'dm.message'|'dm.ack'|...}`）。
- * 也兼容旧形状 `{type:'dm.relay', fromAccountId, toAccountId, frame}`（探针/兼容）。
+ * 处理经 comm relay 投递的 DM 帧（`fromAccountId` 为 relay 的发送方，`rawFrame` 即 relay 的 `frame` 字段
+ * `{v:1,type:'dm.message'|'dm.ack'|...,messageId,fromAccountId,toAccountId,...}`；Alpha 零兼容，无旧 wrapper）。
  * 锁定状态：帧入 inbox（去重 messageId+type+seq）并返回；解锁后 processPendingInbox 处理。
  */
-export const handleDmRelayEvent = (payload: unknown): Promise<void> =>
+export const handleDmRelayEvent = (fromAccountId: string, rawFrame: unknown): Promise<void> =>
   runSerial(async () => {
     const ownAccountId = getDmOwnAccountId()
     if (!ownAccountId) {
       return
     }
-    if (!isPlainObject(payload)) {
-      dmSetError('INVALID_DM_FRAME: 中继事件不是对象')
-      return
-    }
-    let fromAccountId = ''
-    let toAccountId = ''
-    let rawFrame: unknown = payload
-    if (isPlainObject(payload) && (payload as { type?: unknown }).type === 'dm.relay') {
-      // 旧 wrapper 形状 `{type:'dm.relay', fromAccountId, toAccountId, frame}`
-      const data = payload as Record<string, unknown>
-      fromAccountId = typeof data.fromAccountId === 'string' ? data.fromAccountId : ''
-      toAccountId = typeof data.toAccountId === 'string' ? data.toAccountId : ''
-      rawFrame = data.frame
-    }
-    if (!fromAccountId || !toAccountId) {
-      dmSetError('INVALID_DM_FRAME: 缺少 fromAccountId/toAccountId')
-      return
-    }
-    if (toAccountId !== ownAccountId) {
-      return
-    }
-    if (fromAccountId === ownAccountId) {
-      dmSetError('INVALID_DM_FRAME: 忽略发往本人的自发送帧')
+    if (typeof fromAccountId !== 'string' || !fromAccountId) {
+      dmSetError('INVALID_DM_FRAME: 缺少 fromAccountId')
       return
     }
     const frame = validateFrameShape(rawFrame)
@@ -1023,7 +1002,14 @@ export const handleDmRelayEvent = (payload: unknown): Promise<void> =>
       dmSetError('INVALID_DM_FRAME: 帧形状不合法')
       return
     }
-    if (frame.fromAccountId !== fromAccountId || frame.toAccountId !== toAccountId) {
+    if (frame.toAccountId !== ownAccountId) {
+      return
+    }
+    if (fromAccountId === ownAccountId) {
+      dmSetError('INVALID_DM_FRAME: 忽略发往本人的自发送帧')
+      return
+    }
+    if (frame.fromAccountId !== fromAccountId) {
       dmSetError('INVALID_DM_FRAME: 帧内外层账号不一致')
       return
     }
@@ -1044,11 +1030,8 @@ export const handleDmRelayEvent = (payload: unknown): Promise<void> =>
       dmPatchState({ inboxCount: inbox.length })
       return
     }
-    const wrapperCreatedAt = typeof (payload as Record<string, unknown>).createdAt === 'string'
-      ? String((payload as Record<string, unknown>).createdAt)
-      : undefined
     if (frame.type === 'dm.message') {
-      await handleDmMessageFrame({ frame, fromAccountId, wrapperCreatedAt, ownAccountId })
+      await handleDmMessageFrame({ frame, fromAccountId, ownAccountId })
       return
     }
     await applyStatusLogFrame({ frame, fromAccountId, ownAccountId })
@@ -2032,25 +2015,21 @@ export const initDmService = (): Promise<void> => {
   }
   initialized = true
   initContactHandshake()
+  // P1-2：contact.* 握手帧只由 initContactHandshake 注册的唯一监听处理（此处不再重复处理 contact.*）
   unregisterRelay = addRelayListener(async (envelope) => {
     const frameType =
       envelope.frame && typeof envelope.frame === 'object' && typeof envelope.frame.type === 'string'
         ? envelope.frame.type
         : ''
     if (frameType.startsWith('dm.')) {
-      await handleDmRelayEvent({
-        type: 'dm.relay',
-        fromAccountId: envelope.fromAccountId,
-        toAccountId: getDmOwnAccountId() ?? '',
-        frame: envelope.frame,
-      })
-    } else if (frameType.startsWith('contact.')) {
-      await handleContactFrame(envelope.fromAccountId, envelope.frame)
+      await handleDmRelayEvent(envelope.fromAccountId, envelope.frame)
     }
   })
   unsubscribeKeyring = subscribeVault((vault) => {
     if (vault) {
       void processPendingInbox().catch(() => {})
+      // P1-4：解锁后重放锁定期间暂存的 contact.accept
+      void processPendingHandshakes().catch(() => {})
     }
   })
   lastHiveAccountId = getHiveToken() ? useHiveSession.getState().account?.id ?? null : null

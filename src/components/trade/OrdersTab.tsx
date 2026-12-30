@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import {
+  cancelLocalOrder,
   cancelIntent,
   decryptOrderInput,
+  resendOrderPaid,
   deliverOrder,
   getOrder,
   readOrderDelivery,
@@ -81,16 +83,30 @@ const OrderCard = ({ order, meId }: OrderPanelProps) => {
       )
       intentId = found?.id ?? null
     }
-    if (!intentId) {
-      setError('未找到关联的待确认支付意图，请到交易记录中取消')
+    if (intentId) {
+      const result = await cancelIntent(intentId)
+      if (result.ok) {
+        await refreshOrders()
+        return
+      }
+      // 意图可能已过期/已失效：退回本地取消订单（仅 pending_payment 可取消）
+    }
+    const localResult = await cancelLocalOrder(order.id)
+    if (!localResult.ok) {
+      setError(localResult.error ?? '取消订单失败，请重试')
       return
     }
-    const result = await cancelIntent(intentId)
-    if (!result.ok) {
-      setError(result.error ?? '取消订单失败，请重试')
-      return
-    }
+    showToast('订单已取消')
     await refreshOrders()
+  }
+
+  const onResendPaid = async () => {
+    const result = await resendOrderPaid(order.id)
+    if (!result.ok) {
+      setError(result.error ?? '重发失败')
+      return
+    }
+    showToast('已重发付款通知')
   }
 
   const onDecrypt = async () => {
@@ -133,7 +149,8 @@ const OrderCard = ({ order, meId }: OrderPanelProps) => {
       }
       return
     }
-    showToast('发货成功')
+    // 离线：已加密保存并记入 outbox，重连/刷新后自动重发；文案明示也可手动重新发货
+    showToast(result.offline ? result.message ?? '买家不在线，已保存发货内容，稍后自动重发' : '发货成功')
     await refreshOrders()
   }
 
@@ -206,6 +223,28 @@ const OrderCard = ({ order, meId }: OrderPanelProps) => {
               onClick={() => void run('read', onReadDelivery)}
             >
               {busy === 'read' ? '读取中…' : '查看发货结果'}
+            </Button>
+          ) : null}
+          {order.status === 'paid' ? (
+            <Button
+              size="s"
+              variant="outlined"
+              data-testid="trade-order-resend-paid"
+              disabled={busy === 'resend'}
+              onClick={() => void run('resend', onResendPaid)}
+            >
+              {busy === 'resend' ? '重发中…' : '重发付款通知'}
+            </Button>
+          ) : null}
+          {order.status === 'paid' ? (
+            <Button
+              size="s"
+              variant="outlined"
+              data-testid="trade-order-cancel-local"
+              disabled={busy === 'cancel'}
+              onClick={() => void run('cancel', onCancelOrder)}
+            >
+              {busy === 'cancel' ? '取消中…' : '取消订单'}
             </Button>
           ) : null}
         </div>

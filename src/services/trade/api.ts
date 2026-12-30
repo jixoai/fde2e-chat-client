@@ -324,14 +324,9 @@ export const cancelTradeIntent = (
   )
 
 export const listTradeIntents = (
-  params: { limit?: number; cursor?: string } = {},
   options?: TradeRequestOptions
 ): Promise<TradeIntentListResponse> =>
-  tradeRequest<TradeIntentListResponse>(
-    `/api/chat/points/intents${query({ limit: params.limit, cursor: params.cursor })}`,
-    { method: 'GET' },
-    options
-  )
+  tradeRequest<TradeIntentListResponse>('/api/chat/points/intents', { method: 'GET' }, options)
 
 export const listTradeLedger = (
   params: { limit?: number; cursor?: string } = {},

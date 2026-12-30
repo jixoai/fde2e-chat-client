@@ -53,15 +53,7 @@ const expiryRemaining = (expiresAt?: string): string | null => {
 }
 
 /** 错误密码类文案统一显示为「交易密码不正确」 */
-const normalizePasswordError = (message: string | undefined): string => {
-  if (!message) {
-    return '交易密码不正确'
-  }
-  if (message.includes('签名校验')) {
-    return '交易密码不正确'
-  }
-  return message
-}
+const normalizePasswordError = (message: string | undefined): string => message || '交易密码不正确'
 
 const ConfirmLayer = () => {
   const confirmDialog = useTradeStore((state) => state.confirmDialog)
@@ -138,13 +130,6 @@ const ConfirmLayer = () => {
         return
       }
       const message = result.error ?? '交易确认失败，请重试'
-      if (String(message).includes('签名校验')) {
-        // 签名失败：锁定后重试，打开 confirm 密码框
-        lockTrade()
-        setLocalError('交易密码不正确，请重新输入交易密码')
-        requireUnlockedForConfirm(intent.id)
-        return
-      }
       setLocalError(message)
       return
     }
@@ -299,7 +284,7 @@ const ConfirmLayer = () => {
         {combinedError ? (
           <div className={styles.errorBox} role="alert" data-testid="trade-confirm-error">
             <p className={styles.error}>{combinedError}</p>
-            {String(combinedError).includes('签名校验') || String(combinedError).includes('交易密码不正确') ? (
+            {String(combinedError).includes('交易密码不正确') ? (
               <Button
                 size="s"
                 variant="outlined"

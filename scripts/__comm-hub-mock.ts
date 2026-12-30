@@ -30,8 +30,24 @@ const channels = new Map<string, Set<FakeSocketLike>>()
 const relayLog: Array<{ fromAccountId: string; toAccountId: string; frame: unknown; delivered: boolean; reason?: string }> = []
 let seq = 0
 
+const subscribeLog: string[] = []
+
 export class Hub {
   private tokenCounter = 0
+  /** P2-3：置 true 时 hello 不回 hello.ok（模拟鉴权挂起/hello 超时） */
+  silentHello = false
+  /** P2-1：置 true 时不回 relay.result（模拟在途请求等待中收到无 reqId error 帧） */
+  silentRelay = false
+  /** P2-1：置 true 时不回 channel.publish.result */
+  silentChannelPublish = false
+
+  channelSubscribeLog(): string[] {
+    return subscribeLog
+  }
+
+  setSilentHello(value: boolean): void {
+    this.silentHello = value
+  }
 
   reset(): void {
     accountsByToken.clear()
@@ -40,6 +56,10 @@ export class Hub {
     channels.clear()
     relayLog.length = 0
     seq = 0
+    subscribeLog.length = 0
+    this.silentHello = false
+    this.silentRelay = false
+    this.silentChannelPublish = false
   }
 
   /** 注册账号并返回其 chat Bearer token（token 字符串可自定义前缀） */
@@ -278,6 +298,10 @@ export const hubHandleInbound = (sock: FakeSocketLike, text: string): void => {
       sock.close(4001, 'UNAUTHENTICATED')
       return
     }
+    if (hub.silentHello) {
+      // 保持连接但不回复 hello.ok（探针验证 hello 超时断开重连）
+      return
+    }
     sock.emit({ type: 'hello.ok', account: { id: account.id, username: account.username, displayName: account.displayName } })
     return
   }
@@ -306,6 +330,10 @@ export const hubHandleInbound = (sock: FakeSocketLike, text: string): void => {
       sock.emit({ type: 'relay.result', reqId, delivered: false, online: false, reason: 'E_VALIDATION' })
       return
     }
+    if (hub.silentRelay) {
+      // 探针模拟在途 relay 等待服务端回执（用于无 reqId error 帧拒绝测试）
+      return
+    }
     const targets = hub.onlineSockets(toAccountId)
     if (targets.length === 0) {
       relayLog.push({ fromAccountId, toAccountId, frame, delivered: false, reason: 'OFFLINE' })
@@ -321,6 +349,9 @@ export const hubHandleInbound = (sock: FakeSocketLike, text: string): void => {
   }
   if (type === 'channel.publish') {
     const reqId = typeof msg.reqId === 'string' ? msg.reqId : ''
+    if (hub.silentChannelPublish) {
+      return
+    }
     const frame = (msg.frame ?? {}) as Record<string, unknown>
     const channel = typeof frame.channel === 'string' ? frame.channel : ''
     const subs = [...(channels.get(channel) ?? [])]
@@ -334,6 +365,7 @@ export const hubHandleInbound = (sock: FakeSocketLike, text: string): void => {
     const reqId = typeof msg.reqId === 'string' ? msg.reqId : ''
     const channel = typeof msg.channel === 'string' ? msg.channel : ''
     if (channel) {
+      subscribeLog.push(channel)
       let set = channels.get(channel)
       if (!set) {
         set = new Set()

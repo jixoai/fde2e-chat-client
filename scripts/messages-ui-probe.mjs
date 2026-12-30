@@ -903,33 +903,51 @@ try {
   await waitFor(`document.querySelector('[data-testid="dm-locked"]')`, 8_000, 'dm-locked')
   shotFiles.push(await screenshot('01-desktop-dm-empty-locked'))
 
-  // 2) 加好友（账号链接粘贴 → 离线：对方不在线/通道建立失败）
+  // 2) 加好友：未解锁时先提示解锁（P1-3：握手临时私钥需 KEK 包裹）；非法二维码 → 提示不是合法账号链接
   await clickTestId('dm-add-contact')
   await waitFor(`document.querySelector('[data-testid="dm-add-qr-input"]')`, 6_000, 'add qr input')
-  const addLinkB = contactQr.encodeAccountLink('bob', ORIGIN)
-  await setNativeValue('dm-add-qr-input', addLinkB)
-  await clickTestId('dm-add-qr-submit')
-  await waitFor(`document.querySelector('[data-testid="dm-add-error"]')`, 10_000, 'offline add error')
-  const offlineErr = await evaluate(`document.querySelector('[data-testid="dm-add-error"]').textContent`)
-  assert.ok(
-    offlineErr.includes('对方不在线') || offlineErr.includes('通道建立失败') || offlineErr.includes('offline') || offlineErr.includes('secure channel'),
-    `离线加好友应提示对方不在线/通道建立失败（实际: ${offlineErr}）`
-  )
-  // 非法二维码 → 提示不是合法账号链接
+  // 非法二维码 → 提示不是合法账号链接（先校验输入，不依赖解锁）
   await setNativeValue('dm-add-qr-input', JSON.stringify({ v: 1, kind: 'fde2e-contact', accountId: B_ID }))
   await clickTestId('dm-add-qr-submit')
   await waitFor(`document.querySelector('[data-testid="dm-add-error"]') && (document.querySelector('[data-testid="dm-add-error"]').textContent.includes('账号链接') || document.querySelector('[data-testid="dm-add-error"]').textContent.includes('account link'))`, 6_000, 'invalid link error')
+  // 合法账号链接 + 未解锁 → 提示解锁（E2EE_LOCKED）；关闭后先解锁再试离线加好友
+  const addLinkB = contactQr.encodeAccountLink('bob', ORIGIN)
+  await setNativeValue('dm-add-qr-input', addLinkB)
+  await clickTestId('dm-add-qr-submit')
+  await waitFor(`document.querySelector('[data-testid="dm-add-error"]')`, 10_000, 'locked add error')
+  const lockedErr = await evaluate(`document.querySelector('[data-testid="dm-add-error"]').textContent`)
+  assert.ok(
+    lockedErr.includes('解锁') || lockedErr.includes('unlock') || lockedErr.includes('交易密码'),
+    `未解锁加好友应提示输入交易密码解锁（实际: ${lockedErr}）`
+  )
   await clickTestId('dm-add-cancel')
   await waitFor(`!document.querySelector('[data-testid="dm-add-qr-input"]')`, 4_000, 'add dialog closed')
 
   // 3) 解锁交易密码（本地 verifier 校验，无服务端注册）
-  await clickTestId('dm-unlock')
+  // 未解锁加好友会弹出解锁框；若未弹出则点击 dm-unlock
+  if (!(await evaluate(`Boolean(document.querySelector('[data-testid="trade-password-dialog"]'))`))) {
+    await clickTestId('dm-unlock')
+  }
   await waitFor(`document.querySelector('[data-testid="trade-password-dialog"]')`, 6_000, 'password dialog')
   await setNativeValue('trade-password-input', 'trade-pass-123456')
   await clickTestId('trade-password-submit')
   await waitFor(`!document.querySelector('[data-testid="trade-password-dialog"]')`, 15_000, 'password dialog closed')
   await waitFor(`!document.querySelector('[data-testid="dm-locked"]')`, 6_000, 'unlocked banner gone')
   shotFiles.push(await screenshot('02-desktop-unlocked'))
+
+  // 3b) 已解锁 + 对方离线：加好友应提示「对方不在线，通道建立失败」
+  await clickTestId('dm-add-contact')
+  await waitFor(`document.querySelector('[data-testid="dm-add-qr-input"]')`, 6_000, 'add qr input unlocked')
+  await setNativeValue('dm-add-qr-input', addLinkB)
+  await clickTestId('dm-add-qr-submit')
+  await waitFor(`document.querySelector('[data-testid="dm-add-error"]')`, 12_000, 'offline add error')
+  const offlineErr = await evaluate(`document.querySelector('[data-testid="dm-add-error"]').textContent`)
+  assert.ok(
+    offlineErr.includes('对方不在线') || offlineErr.includes('通道建立失败') || offlineErr.includes('offline') || offlineErr.includes('secure channel'),
+    `离线加好友应提示对方不在线/通道建立失败（实际: ${offlineErr}）`
+  )
+  await clickTestId('dm-add-cancel')
+  await waitFor(`!document.querySelector('[data-testid="dm-add-qr-input"]')`, 4_000, 'add dialog closed unlocked')
 
   // 4) 账户弹窗：身份二维码仅含账号链接（无公钥/指纹）
   await clickTestId('dm-panel-close')

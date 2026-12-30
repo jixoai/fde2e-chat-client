@@ -190,10 +190,12 @@ const MessagesPanelBody = ({ mobile }: { mobile: boolean }) => {
     }
     setHandshakeBusy(accountId)
     setHandshakeError(null)
+    const target = pendingHandshakes.find((item) => item.accountId === accountId)
+    const targetName = target?.displayName || target?.username || accountId
     try {
       if (accept) {
         await acceptHandshake(accountId)
-        showToast(t('dmAddSuccess', { name: accountId }))
+        showToast(t('dmAddSuccess', { name: targetName }))
       } else {
         await rejectHandshake(accountId)
       }
@@ -370,9 +372,11 @@ const MessagesPanelBody = ({ mobile }: { mobile: boolean }) => {
                 </div>
               ) : null}
 
-              {pendingHandshakes.length > 0 ? (
+              {pendingHandshakes.length > 0 || handshakeError ? (
                 <div className={styles.pendingHandshakes} data-testid="dm-pending-handshakes">
-                  <div className={styles.pendingTitle}>{t('dmPendingHandshakeTitle')}</div>
+                  {pendingHandshakes.length > 0 ? (
+                    <div className={styles.pendingTitle}>{t('dmPendingHandshakeTitle')}</div>
+                  ) : null}
                   {pendingHandshakes.map((item) => (
                     <div
                       key={item.accountId}

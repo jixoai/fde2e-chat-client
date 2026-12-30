@@ -824,3 +824,17 @@
     width: 100%;
   }
 }
+
+.noticeRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.noticeActions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

@@ -39,8 +39,6 @@ export type OwnContactCard = {
   displayName?: string
   /** 账号链接（二维码内容 `<origin>/#/add?u=<username>`，不含公钥） */
   link: string
-  /** 与 link 同内容（兼容旧字段名） */
-  payload: string
   registered: boolean
   hint?: string
 }
@@ -63,7 +61,6 @@ export const getOwnContactCard = async (): Promise<OwnContactCard> => {
       accountId,
       username: null,
       link: '',
-      payload: '',
       registered: false,
       hint: '请先登录 FDE2E 账号后生成身份二维码',
     }
@@ -74,7 +71,6 @@ export const getOwnContactCard = async (): Promise<OwnContactCard> => {
     username,
     ...(hiveAccount?.displayName ? { displayName: hiveAccount.displayName } : {}),
     link,
-    payload: link,
     registered: true,
   }
 }

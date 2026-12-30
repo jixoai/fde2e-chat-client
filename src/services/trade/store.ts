@@ -29,7 +29,7 @@ import {
   validatePublicKey as validateKemPublicKey,
 } from './crypto.js'
 import { setUnlockedVault } from '../e2ee/vaultSession.js'
-import { sendRelay, addRelayListener, isCommOnline } from '../comm/index.js'
+import { sendRelay, addRelayListener, isCommOnline, useCommStore } from '../comm/index.js'
 import {
   TradeApiError,
   cancelTradeIntent,
@@ -131,16 +131,6 @@ export type TradeProductPatchRequest = {
   priceCents?: number
   inputSchema?: Record<string, unknown>
   status?: 'active' | 'unlisted'
-}
-
-export type TradeUnlockedKeys = {
-  accountId: string
-  /** @deprecated 零存储：本地不再持有全局交易密钥对；保留字段兼容（值为 undefined） */
-  kemSecretKey?: Uint8Array
-  signSecretKey?: Uint8Array
-  publicKeyEnc?: string
-  publicKeySign?: string
-  keyFingerprint?: string
 }
 
 export type ConfirmDialogState = {
@@ -263,6 +253,8 @@ export const TRADE_ERROR_MESSAGES: Record<string, string> = {
   UNAUTHENTICATED: '请先登录 FDE2E 账号',
   E_NETWORK: '网络异常，请检查网络后重试',
   E_USER_NOT_FOUND: '未找到该用户',
+  E_ALREADY_CONTACT: '对方已是你的好友',
+  E_ORDER_PAID_NOTIFY_FAILED: '卖家未收到付款通知，请重试',
 }
 
 export const tradeErrorMessage = (error: unknown, fallback = '操作失败，请重试'): string => {
@@ -296,6 +288,23 @@ export const currentTradeAccountId = (): string | null => {
     return null
   }
   return getTrade().account?.id ?? null
+}
+
+/** 当前登录账号 id（若 store 尚未加载则刷新 me）；未登录返回 null */
+const resolveAccountId = async (): Promise<string | null> => {
+  const existing = currentTradeAccountId()
+  if (existing) {
+    return existing
+  }
+  if (!getHiveToken()) {
+    return null
+  }
+  try {
+    const me = await refreshMe()
+    return me?.account.id ?? null
+  } catch {
+    return null
+  }
 }
 
 export const isTradeUnlocked = (): boolean =>
@@ -420,7 +429,7 @@ export const openConfirmById = async (intentId: string) => {
     return
   }
   try {
-    const list = await listTradeIntents({ limit: 100 })
+    const list = await listTradeIntents()
     const found = list.items.find((item) => item.id === intentId && item.status === 'pending')
     if (found) {
       rememberIntent(found)
@@ -512,6 +521,16 @@ export const pushLocalNotice = (notice: { kind: 'order' | 'delivery'; text: stri
       ...state.notices.slice(0, 19),
     ],
   }))
+  // 可见通知：面板未打开时也能看到（toast）；浏览器环境外（Node 探针）静默
+  if (typeof window !== 'undefined') {
+    void import('../../components/base/toastState.js')
+      .then((mod) => mod.showToast(notice.text))
+      .catch(() => {})
+  }
+}
+
+export const dismissNotice = (id: string) => {
+  setTrade((state) => ({ notices: state.notices.filter((item) => item.id !== id) }))
 }
 
 // ---------------------------------------------------------------------------
@@ -573,12 +592,10 @@ const upsertOrderState = (order: LocalOrderRecord) => {
 const refreshLocalTradeData = async (accountId: string | null) => {
   const [products, orders] = await Promise.all([localListProducts(), localListOrders()])
   const myProducts = accountId ? products.filter((item) => item.sellerAccountId === accountId) : []
-  const visibleProducts = accountId
-    ? products.filter((item) => item.sellerAccountId === accountId)
-    : products
+  const visibleProducts = myProducts
   const visibleOrders = accountId
     ? orders.filter((item) => item.buyerAccountId === accountId || item.sellerAccountId === accountId)
-    : orders
+    : []
   setTrade({
     products: visibleProducts.map((item) => toProductDto(item, { sellerOnline: true, source: 'local' })),
     myProducts: myProducts.map((item) => toProductDto(item, { sellerOnline: true, source: 'local' })),
@@ -602,7 +619,7 @@ export const refreshTrade = async (): Promise<{ ok: boolean; error?: string }> =
       setUnlockedKek(null)
     }
     const results = await Promise.allSettled([
-      listTradeIntents({ limit: 50 }),
+      listTradeIntents(),
       listTradeLedger({ limit: 50 }),
       refreshLocalTradeData(me.account.id),
     ])
@@ -613,6 +630,8 @@ export const refreshTrade = async (): Promise<{ ok: boolean; error?: string }> =
     if (ledgerRes.status === 'fulfilled') {
       setTrade({ ledger: ledgerRes.value.items, ledgerTotal: ledgerRes.value.total })
     }
+    // 重连/刷新时重发未送达的 order.paid / order.deliver（outbox）
+    void flushOrderOutbox().catch(() => {})
     const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
     return failed
       ? { ok: false, error: tradeErrorMessage(failed.reason) }
@@ -835,8 +854,8 @@ const rewrapLocalSecrets = async (
   } catch {
     // 无联系人 DB（未初始化/探针）：忽略
   }
-  // 3) 订单临时私钥
-  const orders = await localListOrders()
+  // 3) 订单临时私钥（仅当前账号的买家订单）
+  const orders = (await localListOrders()).filter((order) => order.buyerAccountId === accountId)
   for (const order of orders) {
     if (order.role === 'buyer' && order.wrappedBuyerKemSecretKey) {
       const raw = await unwrapSecret(oldKek, order.wrappedBuyerKemSecretKey)
@@ -984,6 +1003,8 @@ export type ConfirmIntentResult = {
   ok: boolean
   error?: string
   locked?: boolean
+  /** 支付已确认但卖家尚未收到 order.paid（已入 outbox，重连/刷新自动重发） */
+  paidNoticePending?: boolean
   result?: { intent: TradeIntentSummary; points: { balanceCents: number }; ledger: TradeLedgerEntry[] }
 }
 
@@ -1046,12 +1067,19 @@ export const confirmIntent = async (
       },
       ledger: result.ledger.length > 0 ? [...result.ledger, ...state.ledger].slice(0, 200) : state.ledger,
     }))
+    let paidNoticePending = false
     if (intent.kind === 'payment' && intent.refId) {
-      await notifySellerOrderPaid(intent)
       await markLocalOrderPaid(intent)
+      // P1-5：确认成功立即写 outbox（paidNoticePending=true），再尝试发送 order.paid；
+      // 离线/未送达保留 outbox，comm 重连或刷新时重发，并 toast 提示「卖家未收到付款通知，请重试」。
+      const notified = await sendOrderPaidForOrder(intent.refId, intent.toAccountId)
+      paidNoticePending = !notified
+      if (!notified) {
+        pushLocalNotice({ kind: 'order', text: TRADE_ERROR_MESSAGES.E_ORDER_PAID_NOTIFY_FAILED, orderId: intent.refId })
+      }
     }
     void refreshTrade()
-    return { ok: true, result }
+    return { ok: true, result, ...(paidNoticePending ? { paidNoticePending: true } : {}) }
   } catch (error) {
     if (error instanceof TradeApiError && error.code === 'E_INSUFFICIENT_POINTS') {
       return { ok: false, error: TRADE_ERROR_MESSAGES.E_INSUFFICIENT_POINTS }
@@ -1060,27 +1088,95 @@ export const confirmIntent = async (
   }
 }
 
-/** 支付确认成功后：买家经 relay 发 order.paid 给卖家（本地已有订单记录） */
-const notifySellerOrderPaid = async (intent: TradeIntentFull): Promise<void> => {
-  const orderId = intent.refId ?? ''
-  if (!orderId) {
-    return
+/** 构建 order.paid 帧（卖家仅接受 fromAccountId === 订单买家） */
+const buildOrderPaidFrame = (order: LocalOrderRecord): Record<string, unknown> => ({
+  type: 'order.paid',
+  orderId: order.id,
+  productId: order.productId,
+  buyer: { accountId: order.buyerAccountId, username: order.buyerUsername },
+  buyerKemPub: order.buyerKemPub ?? '',
+  priceCents: order.priceCents,
+})
+
+/** 发送 order.paid 并返回是否送达（离线/未送达保留 outbox 标记） */
+const sendOrderPaidForOrder = async (orderId: string, sellerAccountId?: string): Promise<boolean> => {
+  const record = await localGetOrder(orderId)
+  if (!record || record.role !== 'buyer') {
+    return false
   }
-  const order = await localGetOrder(orderId)
-  if (!order || order.role !== 'buyer') {
-    return
+  if (record.status === 'pending_payment' || record.status === 'cancelled') {
+    return false
   }
-  if (!isCommOnline()) {
-    return
+  // 先落 outbox（paidNoticePending=true）：即使发送过程中断线/崩溃，重启后仍可重发
+  if (!record.paidNoticePending) {
+    await localPutOrder({ ...record, paidNoticePending: true, updatedAt: new Date().toISOString() })
   }
-  await sendRelay(intent.toAccountId, {
-    type: 'order.paid',
-    orderId,
-    productId: order.productId,
-    buyer: { accountId: order.buyerAccountId, username: order.buyerUsername },
-    buyerKemPub: order.buyerKemPub ?? '',
-    priceCents: order.priceCents,
-  }).catch(() => {})
+  const to = sellerAccountId || record.sellerAccountId
+  if (!isCommOnline() || !to) {
+    return false
+  }
+  const sent = await sendRelay(to, buildOrderPaidFrame(record)).catch(() => ({
+    delivered: false,
+    online: false,
+    reason: 'E_COMM_OFFLINE',
+  }))
+  if (!sent.delivered) {
+    return false
+  }
+  const fresh = (await localGetOrder(orderId)) ?? record
+  await localPutOrder({ ...fresh, paidNoticePending: false, updatedAt: new Date().toISOString() })
+  return true
+}
+
+/**
+ * 重发 outbox：
+ * - 买家 pending_payment 以外的 paidNoticePending 订单 → 重发 order.paid；
+ * - 卖家 deliverPending 订单 → 重发 order.deliver（买家方仅接受 fromAccountId === 订单卖家）。
+ */
+export const flushOrderOutbox = async (): Promise<{ paidResent: number; deliverResent: number; failed: number }> => {
+  const me = await resolveAccountId()
+  if (!me || !isCommOnline()) {
+    return { paidResent: 0, deliverResent: 0, failed: 0 }
+  }
+  let paidResent = 0
+  let deliverResent = 0
+  let failed = 0
+  const all = await localListOrders()
+  for (const order of all) {
+    if (order.role === 'buyer' && order.buyerAccountId === me && order.paidNoticePending) {
+      const ok = await sendOrderPaidForOrder(order.id)
+      if (ok) {
+        paidResent += 1
+      } else {
+        failed += 1
+      }
+    }
+    if (order.role === 'seller' && order.sellerAccountId === me && order.deliverPending) {
+      const buyerPub = order.buyerKemPub ?? ''
+      if (!order.buyerAccountId || !order.deliveryCipher || !buyerPub) {
+        continue
+      }
+      const sent = await sendRelay(order.buyerAccountId, {
+        type: 'order.deliver',
+        orderId: order.id,
+        productId: order.productId,
+        buyerAccountId: order.buyerAccountId,
+        buyerKemPub: buyerPub,
+        deliveryCipher: order.deliveryCipher,
+      }).catch(() => ({ delivered: false, online: false, reason: 'E_COMM_OFFLINE' }))
+      if (sent.delivered) {
+        // 重发时重新读取最新记录，避免覆盖并发状态
+        const fresh = (await localGetOrder(order.id)) ?? order
+        const updated: LocalOrderRecord = { ...fresh, deliverPending: false, updatedAt: new Date().toISOString() }
+        await localPutOrder(updated)
+        upsertOrderState(updated)
+        deliverResent += 1
+      } else {
+        failed += 1
+      }
+    }
+  }
+  return { paidResent, deliverResent, failed }
 }
 
 const markLocalOrderPaid = async (intent: TradeIntentFull): Promise<void> => {
@@ -1109,18 +1205,128 @@ export const cancelIntent = async (
   intentId: string
 ): Promise<{ ok: boolean; error?: string }> => {
   try {
-    await cancelTradeIntent(intentId)
+    const res = await cancelTradeIntent(intentId)
+    const intent = res.intent ?? knownIntents.get(intentId) ?? null
+    const refId = intent && intent.kind === 'payment' ? intent.refId ?? null : null
     setTrade((state) => ({
       confirmDialog: state.confirmDialog?.intentId === intentId ? null : state.confirmDialog,
       intents: state.intents.map((item) =>
         item.id === intentId ? { ...item, status: 'cancelled' as const } : item
       ),
     }))
+    // P2-6：取消支付意图后同步取消对应的本地买家订单（pending_payment → cancelled）
+    const orderId = refId ?? getTrade().confirmDialog?.orderId ?? null
+    if (orderId) {
+      const me = await resolveAccountId()
+      const record = await localGetOrder(orderId)
+      if (record && record.role === 'buyer' && (!me || record.buyerAccountId === me) && record.status === 'pending_payment') {
+        const updated: LocalOrderRecord = {
+          ...record,
+          status: 'cancelled',
+          updatedAt: new Date().toISOString(),
+        }
+        await localPutOrder(updated)
+        upsertOrderState(updated)
+      }
+    }
     void refreshTrade()
     return { ok: true }
   } catch (error) {
     return { ok: false, error: tradeErrorMessage(error) }
   }
+}
+
+/**
+ * 买家取消本地待支付订单（无关联 pending 意图或意图已失效时的本地出口）：
+ * - 仅订单买家可取消；仅 pending_payment 可取消；
+ * - 尝试取消已知 pending 意图（若非 pending 仅本地信息）；本地订单置 cancelled；尽力通知卖家（order.cancel）。
+ */
+/** 买家重发付款通知（outbox 手动触发；订单 not found/非买家返回错误） */
+export const resendOrderPaid = async (orderId: string): Promise<{ ok: boolean; error?: string }> => {
+  const me = await resolveAccountId()
+  if (!me) {
+    return { ok: false, error: TRADE_ERROR_MESSAGES.UNAUTHENTICATED }
+  }
+  const record = await localGetOrder(orderId)
+  if (!record || record.role !== 'buyer' || record.buyerAccountId !== me) {
+    return { ok: false, error: TRADE_ERROR_MESSAGES.E_ORDER_NOT_FOUND }
+  }
+  if (record.status === 'pending_payment' || record.status === 'cancelled') {
+    return { ok: false, error: TRADE_ERROR_MESSAGES.E_ORDER_INVALID_STATE }
+  }
+  const ok = await sendOrderPaidForOrder(orderId)
+  if (!ok) {
+    return { ok: false, error: TRADE_ERROR_MESSAGES.E_ORDER_PAID_NOTIFY_FAILED }
+  }
+  upsertOrderState((await localGetOrder(orderId)) ?? record)
+  return { ok: true }
+}
+
+export const cancelLocalOrder = async (
+  orderId: string
+): Promise<{ ok: boolean; error?: string; code?: string }> => {
+  const me = await resolveAccountId()
+  if (!me) {
+    return { ok: false, error: TRADE_ERROR_MESSAGES.UNAUTHENTICATED, code: 'UNAUTHENTICATED' }
+  }
+  const record = await localGetOrder(orderId)
+  if (!record || record.buyerAccountId !== me || record.role !== 'buyer') {
+    return { ok: false, error: TRADE_ERROR_MESSAGES.E_ORDER_NOT_FOUND, code: 'E_ORDER_NOT_FOUND' }
+  }
+  if (record.status !== 'pending_payment' && record.status !== 'paid') {
+    return { ok: false, error: TRADE_ERROR_MESSAGES.E_ORDER_INVALID_STATE, code: 'E_ORDER_INVALID_STATE' }
+  }
+  const intentId =
+    record.status === 'pending_payment'
+      ? record.refIntentId ??
+        getTrade().intents.find(
+          (item) => item.status === 'pending' && item.refId === orderId && item.fromAccountId === me
+        )?.id ??
+        null
+      : null
+  if (intentId) {
+    // 取消 pending 意图；若服务端已失效（409/已过期/已取消），忽略并继续本地取消
+    const cancelled = await cancelTradeIntent(intentId).catch(() => null)
+    if (!cancelled) {
+      try {
+        const list = await listTradeIntents()
+        const stillPending = list.items.find((item) => item.id === intentId && item.status === 'pending')
+        if (stillPending) {
+          return { ok: false, error: TRADE_ERROR_MESSAGES.E_TRADE_INVALID_STATE, code: 'E_TRADE_INVALID_STATE' }
+        }
+      } catch {
+        // 查询失败：按已失效处理（本地取消仍可进行）
+      }
+    }
+    setTrade((state) => ({
+      confirmDialog: state.confirmDialog?.intentId === intentId ? null : state.confirmDialog,
+      intents: state.intents.map((item) =>
+        item.id === intentId ? { ...item, status: 'cancelled' as const } : item
+      ),
+    }))
+  }
+  const fresh = (await localGetOrder(orderId)) ?? record
+  if (fresh.status !== 'pending_payment' && fresh.status !== 'paid') {
+    return { ok: false, error: TRADE_ERROR_MESSAGES.E_ORDER_INVALID_STATE, code: 'E_ORDER_INVALID_STATE' }
+  }
+  const updated: LocalOrderRecord = {
+    ...fresh,
+    status: 'cancelled',
+    paidNoticePending: false,
+    updatedAt: new Date().toISOString(),
+  }
+  await localPutOrder(updated)
+  upsertOrderState(updated)
+  // 尽力通知卖家（离线时卖家侧保持 pending_payment，无资金影响）
+  if (fresh.sellerAccountId && isCommOnline()) {
+    void sendRelay(fresh.sellerAccountId, {
+      type: 'order.cancel',
+      orderId: fresh.id,
+      productId: fresh.productId,
+      buyer: { accountId: fresh.buyerAccountId, username: fresh.buyerUsername },
+    }).catch(() => {})
+  }
+  return { ok: true }
 }
 
 // ---------------------------------------------------------------------------
@@ -1170,8 +1376,9 @@ export const refreshProducts = async (): Promise<{ ok: boolean; error?: string }
 
 export const getProduct = async (productId: string): Promise<TradeProductDTO | null> => {
   try {
+    const me = await resolveAccountId()
     const record = await localGetProduct(productId)
-    if (record) {
+    if (record && me && record.sellerAccountId === me) {
       return toProductDto(record, { sellerOnline: true, source: 'local' })
     }
     return getTrade().marketProducts.find((item) => item.id === productId) ?? null
@@ -1226,9 +1433,12 @@ export const updateProduct = async (
   patch: TradeProductPatchRequest
 ): Promise<{ ok: boolean; product?: TradeProductDTO; error?: string }> => {
   try {
-    const me = getTrade().account?.id
+    const me = await resolveAccountId()
+    if (!me) {
+      return { ok: false, error: TRADE_ERROR_MESSAGES.UNAUTHENTICATED }
+    }
     const record = await localGetProduct(productId)
-    if (!record || (me && record.sellerAccountId !== me)) {
+    if (!record || record.sellerAccountId !== me) {
       return { ok: false, error: TRADE_ERROR_MESSAGES.E_PRODUCT_NOT_FOUND }
     }
     const updated: LocalProductRecord = {
@@ -1494,15 +1704,36 @@ export const createOrder = async (
     await localPutOrder(order)
     upsertOrderState(order)
     // 发起 payment 意图（points/transfers）→ 打开确认图层
-    const intentResult = await createTradeTransfer({
-      toAccountId: sellerAccountId,
-      amountCents: product.priceCents,
-      kind: 'payment',
-      refId: orderId,
-      memo: `订单 ${orderId}`,
-      idempotencyKey: options.idempotencyKey ?? createIdempotencyKey(),
-    })
-    const intent = intentResult.intent
+    let intent: TradeIntentFull
+    try {
+      const intentResult = await createTradeTransfer({
+        toAccountId: sellerAccountId,
+        amountCents: product.priceCents,
+        kind: 'payment',
+        refId: orderId,
+        memo: `订单 ${orderId}`,
+        idempotencyKey: options.idempotencyKey ?? createIdempotencyKey(),
+      })
+      intent = intentResult.intent
+    } catch (intentError) {
+      // P1-8：意图创建失败（E_TRADE_ACTIVE_PENDING/余额不足等）→ 回滚本地订单（置 cancelled）并尽力通知卖家取消
+      const rolled: LocalOrderRecord = {
+        ...order,
+        status: 'cancelled',
+        updatedAt: new Date().toISOString(),
+      }
+      await localPutOrder(rolled).catch(() => {})
+      upsertOrderState(rolled)
+      if (isCommOnline()) {
+        void sendRelay(sellerAccountId, {
+          type: 'order.cancel',
+          orderId,
+          productId: product.id,
+          buyer: { accountId: me.id, username: me.username },
+        }).catch(() => {})
+      }
+      throw intentError
+    }
     rememberIntent(intent)
     order.refIntentId = intent.id
     await localPutOrder(order)
@@ -1562,13 +1793,18 @@ export const refreshOrders = async (
 
 export const getOrder = async (orderId: string): Promise<TradeOrderDTO | null> => {
   try {
+    const me = await resolveAccountId()
     const record = await localGetOrder(orderId)
-    if (record) {
+    if (record && me && (record.buyerAccountId === me || record.sellerAccountId === me)) {
       const dto = toOrderDto(record)
       upsertOrderState(record)
       return dto
     }
-    return getTrade().orders.find((item) => item.id === orderId) ?? null
+    const visible = getTrade().orders.find((item) => item.id === orderId)
+    if (visible && me && (visible.buyerAccountId === me || visible.sellerAccountId === me)) {
+      return visible
+    }
+    return null
   } catch (error) {
     setTrade({ lastError: tradeErrorMessage(error) })
     return null
@@ -1600,8 +1836,11 @@ export const decryptOrderInput = async (
   order: TradeOrderDTO,
   options: { openDialog?: boolean } = {}
 ): Promise<{ ok: true; data: unknown; orderId: string } | { ok: false; error: string; locked?: boolean }> => {
-  const me = getTrade().account?.id ?? null
-  if (me && order.sellerAccountId !== me) {
+  const me = await resolveAccountId()
+  if (!me) {
+    return { ok: false, error: TRADE_ERROR_MESSAGES.UNAUTHENTICATED }
+  }
+  if (order.sellerAccountId !== me || order.role === 'buyer') {
     return { ok: false, error: '只有卖家可以解密买家输入' }
   }
   const cipher = order.buyerInputCipher ?? null
@@ -1643,9 +1882,12 @@ export const decryptOrderInput = async (
 export const deliverOrder = async (
   order: TradeOrderDTO,
   deliveryPayload: unknown
-): Promise<{ ok: true; order: TradeOrderDTO } | { ok: false; error: string; locked?: boolean; offline?: boolean }> => {
-  const me = getTrade().account?.id ?? null
-  if (me && order.sellerAccountId !== me) {
+): Promise<{ ok: true; order: TradeOrderDTO; offline?: boolean; message?: string } | { ok: false; error: string; locked?: boolean }> => {
+  const me = await resolveAccountId()
+  if (!me) {
+    return { ok: false, error: TRADE_ERROR_MESSAGES.UNAUTHENTICATED }
+  }
+  if (order.sellerAccountId !== me || order.role === 'buyer') {
     return { ok: false, error: '只有卖家可以发货' }
   }
   if (!isTradeUnlocked()) {
@@ -1665,21 +1907,25 @@ export const deliverOrder = async (
   }
   try {
     const record = await localGetOrder(order.id)
-    if (!record) {
+    if (!record || record.sellerAccountId !== me) {
       return { ok: false, error: TRADE_ERROR_MESSAGES.E_ORDER_NOT_FOUND }
+    }
+    if (record.status !== 'paid' && record.status !== 'delivered') {
+      return { ok: false, error: TRADE_ERROR_MESSAGES.E_ORDER_INVALID_STATE }
     }
     const deliveryCipher = await encryptEnvelope(buyerPub, deliveryPayload ?? {})
     const deliveredAt = new Date().toISOString()
+    // 先落 outbox（deliverPending=true）：离线/未送达保留，comm 重连或刷新时自动重发
     const updated: LocalOrderRecord = {
       ...record,
       status: 'delivered',
       deliveryCipher,
       deliveredAt,
+      deliverPending: true,
       updatedAt: deliveredAt,
     }
     await localPutOrder(updated)
     upsertOrderState(updated)
-    // 经 relay 发 order.deliver 给买家（离线：本地保留 delivered 状态，买家上线后可由 order.paid/re-request 触发重发）
     const relayed = await sendRelay(record.buyerAccountId, {
       type: 'order.deliver',
       orderId: record.id,
@@ -1689,14 +1935,14 @@ export const deliverOrder = async (
       deliveryCipher,
     }).catch(() => ({ delivered: false, online: false, reason: 'E_COMM_OFFLINE' }))
     if (!relayed.delivered) {
-      pushLocalNotice({
-        kind: 'order',
-        text: `买家不在线，发货内容已加密保存，待买家上线后重发（订单 ${record.id}）`,
-        orderId: record.id,
-      })
-      return { ok: true, order: toOrderDto(updated) }
+      const message = `买家不在线，发货内容已加密保存；买家上线/重连后将自动重发（也可手动重新发货，订单 ${record.id}）`
+      pushLocalNotice({ kind: 'order', text: message, orderId: record.id })
+      return { ok: true, order: toOrderDto(updated), offline: true, message }
     }
-    return { ok: true, order: toOrderDto(updated) }
+    const fresh: LocalOrderRecord = { ...updated, deliverPending: false, updatedAt: new Date().toISOString() }
+    await localPutOrder(fresh)
+    upsertOrderState(fresh)
+    return { ok: true, order: toOrderDto(fresh) }
   } catch (error) {
     return { ok: false, error: tradeErrorMessage(error) }
   }
@@ -1707,8 +1953,12 @@ export const readOrderDelivery = async (
   orderId: string,
   options: { openDialog?: boolean } = {}
 ): Promise<{ ok: true; data: unknown; orderId: string } | { ok: false; error: string; locked?: boolean }> => {
+  const me = await resolveAccountId()
+  if (!me) {
+    return { ok: false, error: TRADE_ERROR_MESSAGES.UNAUTHENTICATED }
+  }
   const record = await localGetOrder(orderId)
-  if (!record) {
+  if (!record || record.buyerAccountId !== me) {
     return { ok: false, error: '订单不存在' }
   }
   if (record.deliveryData !== undefined && record.deliveryData !== null) {
@@ -1759,65 +2009,62 @@ export const readOrderDelivery = async (
 // ---------------------------------------------------------------------------
 
 /**
- * 处理 relay 帧的 order.paid / order.deliver；返回是否已处理。
- * - 卖家收 order.paid：更新本地订单 status='paid'（若本地没有则创建 seller 侧订单）；
- * - 买家收 order.deliver：写入本地订单的 deliveryCipher（解密由 readOrderDelivery 完成，UI 可提示）。
+ * 处理 relay 帧的 order.paid / order.deliver / order.cancel；返回是否已处理。
+ * 来源校验（P1-6，伪造帧一律忽略并记 notice/日志）：
+ * - 卖家收 order.paid：fromAccountId 必须 === 本地 seller 订单的 buyerAccountId，当前账号必须是该单卖家；
+ *   本地必须有该 pending_payment 订单（不凭帧创建假单）；并尝试以 points ledger（refId=orderId 正向入账）复核买家已付；
+ * - 买家收 order.deliver：fromAccountId 必须 === 本地 buyer 订单的 sellerAccountId，当前账号必须是该单买家；
+ * - 买家收 order.cancel：fromAccountId 必须 === 本地 buyer 订单的 buyerAccountId（同步取消 pending_payment）。
  */
 export const handleOrderRelayFrame = async (
   fromAccountId: string,
   frame: Record<string, unknown>
 ): Promise<boolean> => {
   const type = frame.type
+  const me = await resolveAccountId()
   if (type === 'order.paid') {
     const orderId = typeof frame.orderId === 'string' ? frame.orderId : ''
     if (!orderId) {
       return true
     }
-    const me = getTrade().account?.id ?? null
-    let record = await localGetOrder(orderId)
-    const now = new Date().toISOString()
-    const buyerRec = frame.buyer !== null && typeof frame.buyer === 'object' && !Array.isArray(frame.buyer)
-      ? (frame.buyer as Record<string, unknown>)
-      : {}
-    const buyerAccountId = typeof buyerRec.accountId === 'string' ? buyerRec.accountId : fromAccountId
-    const buyerUsername = typeof buyerRec.username === 'string' ? buyerRec.username : buyerAccountId
-    if (!record) {
-      // 卖家侧本地尚未有订单（如 host 请求未落盘/重发）：补建 seller 侧订单
-      const productId = typeof frame.productId === 'string' ? frame.productId : ''
-      const product = productId ? await localGetProduct(productId) : undefined
-      record = {
-        id: orderId,
-        productId,
-        productName: product?.name ?? productId,
-        sellerAccountId: me ?? '',
-        sellerUsername: product?.sellerUsername ?? '',
-        sellerDisplayName: product?.sellerDisplayName ?? '',
-        buyerAccountId,
-        buyerUsername,
-        buyerDisplayName: buyerUsername,
-        priceCents: typeof frame.priceCents === 'number' ? frame.priceCents : product?.priceCents ?? 0,
-        status: 'paid',
-        role: 'seller',
-        buyerKemPub: typeof frame.buyerKemPub === 'string' ? frame.buyerKemPub : undefined,
-        createdAt: now,
-        paidAt: now,
-        deliveredAt: null,
-        updatedAt: now,
-      }
-    } else {
-      record = {
-        ...record,
-        status: record.status === 'delivered' ? 'delivered' : 'paid',
-        buyerKemPub: record.buyerKemPub ?? (typeof frame.buyerKemPub === 'string' ? frame.buyerKemPub : undefined),
-        paidAt: record.paidAt ?? now,
-        updatedAt: now,
-      }
+    if (!me) {
+      return true
     }
-    await localPutOrder(record)
-    upsertOrderState(record)
+    const record = await localGetOrder(orderId)
+    // 不凭据创建假单：必须已有本地 pending seller 订单；来源必须是该单买家；本人必须是该单卖家
+    if (!record || record.role !== 'seller' || record.sellerAccountId !== me) {
+      return true
+    }
+    if (record.buyerAccountId !== fromAccountId) {
+      return true
+    }
+    if (record.status !== 'pending_payment' && record.status !== 'paid' && record.status !== 'delivered') {
+      return true
+    }
+    // ledger 复核：当前账号 points ledger 中存在 refId=orderId 且 deltaCents>0 的入账（成功返回但无匹配 → 拒绝）
+    const ledgerVerified = await verifySellerPaymentInLedger(orderId)
+    if (ledgerVerified === false) {
+      pushLocalNotice({
+        kind: 'order',
+        text: `订单「${record.productName}」付款校验失败，已忽略付款通知（订单 ${orderId}）`,
+        orderId,
+      })
+      return true
+    }
+    const now = new Date().toISOString()
+    const frameKemPub = typeof frame.buyerKemPub === 'string' && frame.buyerKemPub ? frame.buyerKemPub : undefined
+    const updated: LocalOrderRecord = {
+      ...record,
+      status: record.status === 'delivered' ? 'delivered' : 'paid',
+      buyerKemPub: record.buyerKemPub ?? frameKemPub,
+      paidAt: record.paidAt ?? now,
+      updatedAt: now,
+    }
+    await localPutOrder(updated)
+    upsertOrderState(updated)
     pushLocalNotice({
       kind: 'order',
-      text: `收到买家 @${buyerUsername} 的付款，订单「${record.productName}」待发货`,
+      text: `收到买家 @${record.buyerUsername} 的付款，订单「${record.productName}」待发货`,
       orderId,
     })
     return true
@@ -1827,8 +2074,18 @@ export const handleOrderRelayFrame = async (
     if (!orderId) {
       return true
     }
+    if (!me) {
+      return true
+    }
     const record = await localGetOrder(orderId)
-    if (!record) {
+    // 买家收交付：本地必须是该单买家，来源必须是该单卖家
+    if (!record || record.role !== 'buyer' || record.buyerAccountId !== me) {
+      return true
+    }
+    if (record.sellerAccountId !== fromAccountId) {
+      return true
+    }
+    if (record.status === 'cancelled' || record.status === 'pending_payment') {
       return true
     }
     const deliveryCipher = frame.deliveryCipher
@@ -1852,7 +2109,62 @@ export const handleOrderRelayFrame = async (
     })
     return true
   }
+  if (type === 'order.cancel') {
+    const orderId = typeof frame.orderId === 'string' ? frame.orderId : ''
+    if (!orderId || !me) {
+      return true
+    }
+    const record = await localGetOrder(orderId)
+    if (!record || record.role !== 'seller' || record.sellerAccountId !== me) {
+      return true
+    }
+    if (record.buyerAccountId !== fromAccountId) {
+      return true
+    }
+    if (record.status !== 'pending_payment') {
+      return true
+    }
+    const updated: LocalOrderRecord = {
+      ...record,
+      status: 'cancelled',
+      updatedAt: new Date().toISOString(),
+    }
+    await localPutOrder(updated)
+    upsertOrderState(updated)
+    return true
+  }
   return false
+}
+
+/**
+ * 卖家复核买家付款：查询本人 points ledger 是否存在 refId=orderId 且 deltaCents>0 的入账。
+ * 返回 true=已入账；false=接口成功但未找到入账（视为未付/伪造）；null=接口不可用（网络错误，退化为来源绑定）。
+ */
+const verifySellerPaymentInLedger = async (orderId: string): Promise<boolean | null> => {
+  if (typeof fetch !== 'function') {
+    return null
+  }
+  try {
+    const page = await listTradeLedger({ limit: 100 })
+    const hit = page.items.find((entry) => entry.refId === orderId && entry.deltaCents > 0)
+    if (hit) {
+      return true
+    }
+    // 一页不足覆盖时继续翻页（最多 5 页）
+    let cursor = page.nextCursor
+    let pages = 0
+    while (cursor && pages < 4) {
+      const next = await listTradeLedger({ limit: 100, cursor })
+      if (next.items.some((entry) => entry.refId === orderId && entry.deltaCents > 0)) {
+        return true
+      }
+      cursor = next.nextCursor
+      pages += 1
+    }
+    return false
+  } catch {
+    return null
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1964,19 +2276,22 @@ useHiveSession.subscribe((state) => {
   syncTradeAccount(getHiveToken() ? (state.account?.id ?? null) : null)
 })
 
-// 本地事件总线订阅：积分/订单数据变化（points.recharged / trade.transfer.completed / trade.payment.completed）
-// 触发刷新本地交易数据与 me（失败静默；无服务端 SSE）。
-let localRefreshSubscribed = false
+// 本地事件总线订阅：刷新积分（充值回跳补刷新/本地通知）；商品订单事件仅本地反馈 UI（无服务端 SSE）。
+// P2-5：充值到账由 App 回跳 scheduleRechargeReturnRefresh + 面板打开 refreshTrade 负责，
+// 这里仅保留本地商品订单事件（product:<id>:orders 已由 hostGateway 在订单写入时发布到本地总线）。
+let localEventSubscribed = false
 const ensureLocalEventRefresh = (): void => {
-  if (localRefreshSubscribed) {
+  if (localEventSubscribed) {
     return
   }
-  localRefreshSubscribed = true
+  localEventSubscribed = true
   void import('../events/someevents.js')
     .then((mod) => {
       mod.subscribeEvents((event) => {
         try {
-          if (typeof fetch !== 'function') {
+          const topic = event.topic
+          const isProductOrder = /^product:[^:]+:orders$/.test(topic)
+          if (!isProductOrder) {
             return
           }
           const data = event.data
@@ -1984,8 +2299,10 @@ const ensureLocalEventRefresh = (): void => {
             return
           }
           const type = (data as { type?: unknown }).type
-          if (type === 'points.recharged') {
-            void refreshMe()
+          if (type === 'order.created') {
+            // 订单通知由 onLocalOrder/emitLocalOrder 负责（upsert + toast/notice）；此处仅刷新本地交易数据
+            const acct = getTrade().account?.id ?? (getHiveToken() ? useHiveSession.getState().account?.id ?? null : null)
+            void refreshLocalTradeData(acct).catch(() => {})
           }
         } catch {
           // 订阅回调异常不影响本地总线
@@ -1993,21 +2310,26 @@ const ensureLocalEventRefresh = (): void => {
       })
     })
     .catch(() => {
-      localRefreshSubscribed = false
+      localEventSubscribed = false
     })
 }
 ensureLocalEventRefresh()
 
-// 模块加载即注册商品子域 host 处理器 + relay 监听（order.paid / order.deliver）+ 本地订单通知
+// 模块加载即注册商品子域 host 处理器 + relay 监听（order.paid / order.deliver / order.cancel）+ 本地订单通知
 ensureGoodsHostHandlers()
 addRelayListener(async (envelope) => {
   const type = envelope.frame && typeof envelope.frame.type === 'string' ? envelope.frame.type : ''
-  if (type === 'order.paid' || type === 'order.deliver') {
+  if (type === 'order.paid' || type === 'order.deliver' || type === 'order.cancel') {
     await handleOrderRelayFrame(envelope.fromAccountId, envelope.frame)
   }
 })
 onLocalOrder((order) => {
   if (order.role === 'seller') {
+    const me =
+      getTrade().account?.id ?? (getHiveToken() ? useHiveSession.getState().account?.id ?? null : null)
+    if (me && order.sellerAccountId !== me) {
+      return
+    }
     upsertOrderState(order)
     pushLocalNotice({
       kind: 'order',
@@ -2015,4 +2337,21 @@ onLocalOrder((order) => {
       orderId: order.id,
     })
   }
+})
+
+// P1-5：comm 连接状态变为 online（首次/重连）时重发 outbox（order.paid / order.deliver）
+let outboxFlushInFlight = false
+useCommStore.subscribe((state, prev) => {
+  if (!state.online || prev.online) {
+    return
+  }
+  if (outboxFlushInFlight) {
+    return
+  }
+  outboxFlushInFlight = true
+  void flushOrderOutbox()
+    .catch(() => {})
+    .finally(() => {
+      outboxFlushInFlight = false
+    })
 })

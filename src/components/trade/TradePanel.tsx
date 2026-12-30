@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useHiveSession, HIVE_ENABLED } from '../../services/hive.js'
 import {
+  dismissNotice,
   lockTrade,
   openRotatePassword,
   openSetPassword,
@@ -125,6 +126,7 @@ export const TradePanel = () => {
   const lastError = useTradeStore((state) => state.lastError)
   const account = useTradeStore((state) => state.account)
   const points = useTradeStore((state) => state.points)
+  const notices = useTradeStore((state) => state.notices)
   const token = useHiveSession((state) => state.token)
   const hiveAccount = useHiveSession((state) => state.account)
 
@@ -279,6 +281,36 @@ export const TradePanel = () => {
               </div>
               <KeyCard />
             </div>
+
+            {notices.length > 0 ? (
+              <div className={styles.notice} role="status" data-testid="trade-notices">
+                {notices.slice(0, 3).map((notice) => (
+                  <div key={notice.id} className={styles.noticeRow} data-testid="trade-notice-item" data-order-id={notice.orderId ?? ''}>
+                    <span>{notice.text}</span>
+                    <span className={styles.noticeActions}>
+                      {notice.orderId ? (
+                        <Button
+                          size="s"
+                          variant="outlined"
+                          data-testid="trade-notice-open-order"
+                          onClick={() => setTradeTab('orders')}
+                        >
+                          查看订单
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="s"
+                        variant="outlined"
+                        data-testid="trade-notice-dismiss"
+                        onClick={() => dismissNotice(notice.id)}
+                      >
+                        知道了
+                      </Button>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
 
             {lastError ? (
               <div className={styles.tabBodyCompact} role="alert">

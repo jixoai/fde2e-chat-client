@@ -79,7 +79,7 @@ export {
 } from './tools.js'
 export { handleContactFrame, listPendingHandshakes } from './handshake.js'
 export { DmError, dmErrorMessage } from './errors.js'
-export { addRelayListener, setRelayListener, type RelayListener } from '../comm/index.js'
+export { addRelayListener, type RelayListener } from '../comm/index.js'
 export type {
   ContactAcceptFrame,
   ContactHelloFrame,

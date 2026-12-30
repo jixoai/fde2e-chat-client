@@ -77,10 +77,12 @@ export const useCommStore = create<CommState>(() => ({
   hostRegistered: false,
 }))
 
-const RETRY_BASE_MS = 1_000
+const DEFAULT_RETRY_BASE_MS = 1_000
 const RETRY_MAX_MS = 30_000
-const HELLO_TIMEOUT_MS = 10_000
+const DEFAULT_HELLO_TIMEOUT_MS = 10_000
 const REQUEST_TIMEOUT_MS = 15_000
+let RETRY_BASE_MS = DEFAULT_RETRY_BASE_MS
+let HELLO_TIMEOUT_MS = DEFAULT_HELLO_TIMEOUT_MS
 /** hello 失败鉴权 close code：不自动重连（等 token 变化/手动 reconnect） */
 const AUTH_CLOSE_CODES = new Set([4001, 4401])
 
@@ -342,6 +344,129 @@ const handleHostRequest = async (msg: Record<string, unknown>): Promise<void> =>
   }
 }
 
+/**
+ * 从原始 WS 文本中提取 `{"type":"channel.frame","frame":{...,"payload":<raw>...}}` 的 payload 原始字节文本
+ * （P2-2：与 Hive RawMessage 保持一致，不依赖 JSON.parse/stringify 重排）。找不到返回 undefined。
+ */
+export const extractRawChannelPayload = (text: string): string | undefined => {
+  const scanValueEnd = (source: string, start: number): number => {
+    const first = source[start]
+    if (first === '"') {
+      let i = start + 1
+      while (i < source.length) {
+        if (source[i] === '\\') {
+          i += 2
+          continue
+        }
+        if (source[i] === '"') {
+          return i + 1
+        }
+        i += 1
+      }
+      return -1
+    }
+    if (first === '{' || first === '[') {
+      let depth = 0
+      let i = start
+      while (i < source.length) {
+        const ch = source[i]
+        if (ch === '"') {
+          i += 1
+          while (i < source.length) {
+            if (source[i] === '\\') {
+              i += 2
+              continue
+            }
+            if (source[i] === '"') {
+              i += 1
+              break
+            }
+            i += 1
+          }
+          continue
+        }
+        if (ch === '{' || ch === '[') {
+          depth += 1
+        } else if (ch === '}' || ch === ']') {
+          depth -= 1
+          if (depth === 0) {
+            return i + 1
+          }
+        }
+        i += 1
+      }
+      return -1
+    }
+    let i = start
+    while (i < source.length && !/[\s,}\]}]/.test(source[i] ?? '')) {
+      i += 1
+    }
+    return i
+  }
+  const findTopLevelValue = (source: string, key: string): { start: number; end: number } | null => {
+    let depth = 0
+    let i = 0
+    while (i < source.length) {
+      const ch = source[i]
+      if (ch === '"') {
+        const start = i
+        i += 1
+        while (i < source.length) {
+          if (source[i] === '\\') {
+            i += 2
+            continue
+          }
+          if (source[i] === '"') {
+            i += 1
+            break
+          }
+          i += 1
+        }
+        if (depth === 1) {
+          const token = source.slice(start, i)
+          if (token === `"${key}"`) {
+            let j = i
+            while (j < source.length && /\s/.test(source[j] ?? '')) {
+              j += 1
+            }
+            if (source[j] === ':') {
+              j += 1
+              while (j < source.length && /\s/.test(source[j] ?? '')) {
+                j += 1
+              }
+              const valueStart = j
+              const valueEnd = scanValueEnd(source, valueStart)
+              if (valueEnd > valueStart) {
+                return { start: valueStart, end: valueEnd }
+              }
+            }
+          }
+        }
+        continue
+      }
+      if (ch === '{' || ch === '[') {
+        depth += 1
+      } else if (ch === '}' || ch === ']') {
+        depth -= 1
+      }
+      i += 1
+    }
+    return null
+  }
+  const frameRange = findTopLevelValue(text, 'frame')
+  if (!frameRange) {
+    return undefined
+  }
+  const frameText = text.slice(frameRange.start, frameRange.end)
+  const payloadRange = findTopLevelValue(frameText, 'payload')
+  if (!payloadRange) {
+    return undefined
+  }
+  return frameText.slice(payloadRange.start, payloadRange.end)
+}
+
+const channelFrameRawPayloads = new WeakMap<object, string>()
+
 const handleMessage = (raw: unknown): void => {
   let text: string
   if (typeof raw === 'string') {
@@ -411,9 +536,44 @@ const handleMessage = (raw: unknown): void => {
       entry.reject(new CommError(code, `通讯错误：${code}`))
       return
     }
+    // P2-1：服务端限流/验签等 error 帧不带 reqId（Hive commSendError 仅 {type:'error',code}）：
+    // 按 kind 拒绝最早的在途请求（relay / channel.publish 等），避免退化为 15s 超时。
+    const rejectByKind = (kinds: string[]): boolean => {
+      let targetKey: string | null = null
+      for (const [key, entry] of pending) {
+        if (kinds.includes(entry.kind)) {
+          targetKey = key
+          break
+        }
+      }
+      if (!targetKey) {
+        return false
+      }
+      const entry = pending.get(targetKey) as PendingRequest
+      pending.delete(targetKey)
+      clearTimer(entry.timer)
+      entry.reject(new CommError(code, `通讯错误：${code}`))
+      return true
+    }
     if (code === 'E_RATE_LIMITED') {
       setState({ lastError: 'E_RATE_LIMITED' })
+      if (!rejectByKind(['relay', 'channel.publish', 'channel.subscribe', 'channel.unsubscribe'])) {
+        // 无在途请求：保持 lastError 供上层观察
+      }
+      return
     }
+    if (code === 'E_CHANNEL_SIGNATURE_INVALID' || code === 'E_VALIDATION' || code === 'E_FRAME_TOO_LARGE' || code === 'E_INTERNAL') {
+      if (rejectByKind(['channel.publish'])) {
+        return
+      }
+      if (code === 'E_VALIDATION' && rejectByKind(['relay'])) {
+        return
+      }
+      if (rejectByKind(['relay', 'channel.publish', 'host.register', 'channel.subscribe', 'channel.unsubscribe'])) {
+        return
+      }
+    }
+    setState({ lastError: code })
     return
   }
   // 请求/响应路由（按 reqId）
@@ -465,22 +625,26 @@ const handleMessage = (raw: unknown): void => {
       return
     }
     const envelope: RelayEnvelope = { fromAccountId, frame }
-    for (const listener of [...relayListeners]) {
-      try {
-        const result = listener(envelope)
-        if (result && typeof (result as Promise<void>).catch === 'function') {
-          ;(result as Promise<void>).catch(() => {})
+    // P1-2：按注册顺序串行 await，避免同一帧被并发处理（如握手 accept 重复落盘）
+    void (async () => {
+      for (const listener of [...relayListeners]) {
+        try {
+          await listener(envelope)
+        } catch {
+          // 监听器异常不影响其它监听器
         }
-      } catch {
-        // 监听器异常不影响其它监听器
       }
-    }
+    })()
     return
   }
   if (type === 'channel.frame') {
     const frame = isPlainObject(msg.frame) ? (msg.frame as unknown as ChannelFrame) : null
     if (!frame || typeof frame.channel !== 'string') {
       return
+    }
+    const rawPayload = extractRawChannelPayload(text)
+    if (typeof rawPayload === 'string') {
+      channelFrameRawPayloads.set(frame, rawPayload)
     }
     for (const entry of [...channelListeners]) {
       if (entry.channel === null || entry.channel === frame.channel) {
@@ -789,12 +953,9 @@ export const addRelayListener = (listener: RelayListener): (() => void) => {
   }
 }
 
-/** 兼容旧 setDmRelayListener 风格：注册单个 relay 监听并返回注销函数 */
-export const setRelayListener = (listener: RelayListener | null): (() => void) => {
-  if (!listener) {
-    return () => {}
-  }
-  return addRelayListener(listener)
+/** 测试/调试：注入一条入站 error 帧（可无 reqId，模拟限流/验签失败） */
+export const __injectErrorFrameForTest = (code: string, reqId?: string): void => {
+  handleMessage(JSON.stringify({ type: 'error', code, ...(reqId ? { reqId } : {}) }))
 }
 
 /** 测试/调试：注入一条入站 relay 帧（等价于服务端推送） */
@@ -865,9 +1026,10 @@ export const __dispatchHostRequestForTest = async (
   return captured.find((item) => item.type === 'host.response') ?? {}
 }
 
-/** 直接调用 host 处理器（不经 WS，供探针/内部复用） */
+/** 直接调用 host 处理器（不经 WS，供探针/内部复用）；ctxOverride 仅供探针模拟另一账号窗口应答 */
 export const invokeHostHandler = async (
-  req: HostRequest
+  req: HostRequest,
+  ctxOverride?: { accountId?: string; username?: string | null }
 ): Promise<HostResponse | null> => {
   const handler = matchHandler(req.path)
   if (!handler) {
@@ -875,8 +1037,8 @@ export const invokeHostHandler = async (
   }
   const account = getCommAccount()
   const result = await handler(req, {
-    accountId: account?.id ?? useCommStore.getState().accountId ?? '',
-    username: req.username ?? account?.username ?? null,
+    accountId: ctxOverride?.accountId ?? account?.id ?? useCommStore.getState().accountId ?? '',
+    username: ctxOverride && 'username' in ctxOverride ? ctxOverride.username ?? null : req.username ?? account?.username ?? null,
   })
   return result ?? null
 }
@@ -939,9 +1101,26 @@ export const __injectChannelFrameForTest = (frame: ChannelFrame): void => {
   handleMessage(JSON.stringify({ type: 'channel.frame', frame }))
 }
 
+/** 测试/调试：注入原始 WS 文本频道帧（保留 payload 原始字节，用于 P2-2 验签测试） */
+export const __injectRawChannelFrameTextForTest = (frameJsonText: string): void => {
+  handleMessage(`{"type":"channel.frame","frame":${frameJsonText}}`)
+}
+
+/** 取频道帧的原始 payload 文本（供 listener 调 verifyChannelFrame(frame, {rawPayloadText})） */
+export const rawChannelPayload = (frame: ChannelFrame): string | undefined =>
+  channelFrameRawPayloads.get(frame as unknown as object)
+
+/** 测试/调试：覆盖重连退避基数与 hello 超时（默认 1s / 10s；探针加速用） */
+export const __setCommTimingForTest = (options: { retryBaseMs?: number; helloTimeoutMs?: number } = {}): void => {
+  RETRY_BASE_MS = options.retryBaseMs ?? DEFAULT_RETRY_BASE_MS
+  HELLO_TIMEOUT_MS = options.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS
+}
+
 /** 测试/调试：重置模块状态（断开、清监听/处理器/订阅/待决请求） */
 export const __resetCommForTest = (): void => {
   stopComm()
+  RETRY_BASE_MS = DEFAULT_RETRY_BASE_MS
+  HELLO_TIMEOUT_MS = DEFAULT_HELLO_TIMEOUT_MS
   relayListeners.clear()
   channelListeners.clear()
   subscribedChannels.clear()

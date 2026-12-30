@@ -441,6 +441,7 @@ assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result
   }
   assert.equal(await ts.getUser('bob'), null, 'prefix query must not fallback to first item')
   assert.equal((await ts.getUser('bobby'))?.accountId, 'acct-b1')
+  ts.useTradeStore.setState({ account: { id: 'acct-a', username: 'alice', displayName: 'Alice' } })
   await mod.tradeDb.localPutProduct({
     id: 'p1', sellerAccountId: 'acct-a', sellerUsername: 'alice', sellerDisplayName: 'Alice',
     name: '本地新商品', description: '', priceCents: 10, inputSchema: null, status: 'active', kemPub: 'x',
@@ -457,10 +458,11 @@ assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result
   globalThis.fetch = keepFetch
 }
 
-// 14. 卖家收到 order.paid relay 帧 → 本地订单更新 paid + 通知（无 SSE）
+// 14. 订单 relay 帧来源校验 + ledger 复核（P0-1/P1-6）
 {
   const { tradeStore: ts } = mod
   const keepFetch = globalThis.fetch
+  let ledgerItems = []
   globalThis.fetch = async (url) => {
     const u = String(url)
     if (u.endsWith('/api/chat/points/me')) {
@@ -473,22 +475,46 @@ assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result
       return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }
     if (u.includes('/api/chat/points/ledger')) {
-      return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      return new Response(JSON.stringify({ items: ledgerItems, total: ledgerItems.length }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }
     throw new Error('unexpected fetch ' + u)
   }
   await ts.refreshMe()
+  // 无本地订单的 order.paid → 不创建假单（P1-6）
   await ts.handleOrderRelayFrame('acct-b', {
-    type: 'order.paid',
-    orderId: 'ord-relay-1',
-    productId: 'p1',
-    buyer: { accountId: 'acct-b', username: 'bob' },
-    buyerKemPub: 'x',
-    priceCents: 10,
+    type: 'order.paid', orderId: 'ord-relay-1', productId: 'p1',
+    buyer: { accountId: 'acct-b', username: 'bob' }, buyerKemPub: 'x', priceCents: 10,
   })
-  assert.ok(ts.useTradeStore.getState().orders.some((o) => o.id === 'ord-relay-1'), 'order.paid relay creates/updates local order')
-  assert.ok(ts.useTradeStore.getState().notices.length >= 1, 'local notice pushed for new order')
-  // order.deliver relay 帧：写入本地订单 deliveryCipher
+  assert.equal(await mod.tradeDb.localGetOrder('ord-relay-1'), undefined, 'order.paid without local seller order ignored (no fake order)')
+  // 本地 pending seller 订单 + 正确来源 + ledger 入账 → paid + 通知
+  await mod.tradeDb.localPutOrder({
+    id: 'ord-relay-1', productId: 'p1', productName: '本地新商品',
+    sellerAccountId: 'acct-a', sellerUsername: 'alice', sellerDisplayName: 'Alice',
+    buyerAccountId: 'acct-b', buyerUsername: 'bob', buyerDisplayName: 'Bob',
+    priceCents: 10, status: 'pending_payment', role: 'seller', buyerKemPub: 'x',
+    createdAt: new Date().toISOString(), paidAt: null, deliveredAt: null, updatedAt: new Date().toISOString(),
+  })
+  // 伪造来源（非买家）→ 忽略
+  await ts.handleOrderRelayFrame('acct-c', {
+    type: 'order.paid', orderId: 'ord-relay-1', productId: 'p1',
+    buyer: { accountId: 'acct-b', username: 'bob' }, buyerKemPub: 'x', priceCents: 10,
+  })
+  assert.equal((await mod.tradeDb.localGetOrder('ord-relay-1'))?.status, 'pending_payment', 'forged source order.paid ignored')
+  // 正确来源但 ledger 无入账 → 忽略
+  await ts.handleOrderRelayFrame('acct-b', {
+    type: 'order.paid', orderId: 'ord-relay-1', productId: 'p1',
+    buyer: { accountId: 'acct-b', username: 'bob' }, buyerKemPub: 'x', priceCents: 10,
+  })
+  assert.equal((await mod.tradeDb.localGetOrder('ord-relay-1'))?.status, 'pending_payment', 'order.paid without ledger payment ignored')
+  // ledger 有 refId=ord-relay-1 入账 → 接受
+  ledgerItems = [{ id: 'l1', deltaCents: 10, balanceAfterCents: 110, counterpartyAccountId: 'acct-b', counterpartyUsername: 'bob', reason: 'payment', refId: 'ord-relay-1', memo: '', createdAt: new Date().toISOString() }]
+  await ts.handleOrderRelayFrame('acct-b', {
+    type: 'order.paid', orderId: 'ord-relay-1', productId: 'p1',
+    buyer: { accountId: 'acct-b', username: 'bob' }, buyerKemPub: 'x', priceCents: 10,
+  })
+  assert.equal((await mod.tradeDb.localGetOrder('ord-relay-1'))?.status, 'paid', 'verified order.paid → paid')
+  assert.ok(ts.useTradeStore.getState().notices.length >= 1, 'local notice pushed for paid order')
+  // order.deliver：本地买家订单 + 来源=卖家才接受
   await mod.tradeDb.localPutOrder({
     id: 'ord-buyer-1', productId: 'p1', productName: '测试商品',
     sellerAccountId: 's1', sellerUsername: 's', sellerDisplayName: 'S',
@@ -497,16 +523,23 @@ assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result
     buyerInputCipher: { v: 2, alg: 'MLKEM768-HKDF-SHA3-AES256GCM', kemCt: 'x', iv: 'y', ct: 'z' },
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   })
-  await ts.handleOrderRelayFrame('s1', {
-    type: 'order.deliver',
-    orderId: 'ord-buyer-1',
-    productId: 'p1',
-    buyerAccountId: 'acct-a',
-    buyerKemPub: 'x',
-    deliveryCipher: { v: 2, alg: 'MLKEM768-HKDF-SHA3-AES256GCM', kemCt: 'x', iv: 'y', ct: 'z' },
+  const forgedDeliver = { v: 2, alg: 'MLKEM768-HKDF-SHA3-AES256GCM', kemCt: 'forged', iv: 'y', ct: 'z' }
+  await ts.handleOrderRelayFrame('other-seller', {
+    type: 'order.deliver', orderId: 'ord-buyer-1', productId: 'p1',
+    buyerAccountId: 'acct-a', buyerKemPub: 'x', deliveryCipher: forgedDeliver,
   })
-  const deliveredOrder = ts.useTradeStore.getState().orders.find((o) => o.id === 'ord-buyer-1')
-  assert.equal(deliveredOrder?.status, 'completed', 'order.deliver relay updates buyer order to delivered/completed')
+  assert.equal((await mod.tradeDb.localGetOrder('ord-buyer-1'))?.deliveryCipher, undefined, 'forged seller order.deliver ignored')
+  const realDeliver = { v: 2, alg: 'MLKEM768-HKDF-SHA3-AES256GCM', kemCt: 'real', iv: 'y', ct: 'z' }
+  await ts.handleOrderRelayFrame('s1', {
+    type: 'order.deliver', orderId: 'ord-buyer-1', productId: 'p1',
+    buyerAccountId: 'acct-a', buyerKemPub: 'x', deliveryCipher: realDeliver,
+  })
+  const deliveredOrder = (await mod.tradeDb.localGetOrder('ord-buyer-1'))
+  assert.equal(deliveredOrder?.status, 'delivered', 'verified order.deliver applied')
+  assert.deepEqual(deliveredOrder?.deliveryCipher, realDeliver)
+  await ts.refreshOrders()
+  const visible = ts.useTradeStore.getState().orders.find((o) => o.id === 'ord-buyer-1')
+  assert.equal(visible?.status, 'completed', 'buyer UI order delivered/completed')
   globalThis.fetch = keepFetch
 }
 
