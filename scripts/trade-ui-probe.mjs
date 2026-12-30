@@ -201,6 +201,7 @@ const assertEq = (actual, expected, label) => {
 }
 // 6c. 幂等下单请求：带 Bearer 与 packId/idempotencyKey 的 POST；401 清会话并抛 HiveAuthError
 {
+  globalThis.__probeSavedGlobals = { fetch: globalThis.fetch }
   const requests = []
   globalThis.fetch = async (url, init) => {
     requests.push({ url: String(url), method: init?.method ?? 'GET', headers: init?.headers, body: init?.body })
@@ -321,7 +322,21 @@ const assertEq = (actual, expected, label) => {
     handle5.cancel()
   }
 
-  // 6e. 基线存取：下单前记住余额，回跳后读取并清除
+  // 6e0. 到账提示文案：模板已含单位，只传原始数字（不得出现 积分 积分 / 积分 points）
+{
+  const zhSrc = readFileSync(path.join(root, 'src/i18n/zh.ts'), 'utf8')
+  const enSrc = readFileSync(path.join(root, 'src/i18n/en.ts'), 'utf8')
+  const appSrc = readFileSync(path.join(root, 'src/app/App.tsx'), 'utf8')
+  const zhTpl = zhSrc.match(/hiveRechargeReturnRefreshed:\s*'([^']+)'/)[1]
+  const enTpl = enSrc.match(/hiveRechargeReturnRefreshed:\s*'([^']+)'/)[1]
+  const renderedZh = zhTpl.replace('{balance}', '250')
+  const renderedEn = enTpl.replace('{balance}', '250')
+  assert.equal(renderedZh, '积分已到账：当前 250 积分。')
+  assert.equal(renderedEn, 'Points credited: you now have 250 points.')
+  assert.ok(appSrc.includes("{ balance: String(balance) }"), 'App 应传原始数字（模板已带单位）')
+  assert.ok(!appSrc.includes('formatBalance(balance)'), '不得再传 formatBalance（会重复单位）')
+}
+// 6e. 基线存取：下单前记住余额，回跳后读取并清除
   {
     const store = new Map()
     globalThis.sessionStorage = {
@@ -337,8 +352,10 @@ const assertEq = (actual, expected, label) => {
 }
 
 // 清理探针产物与全局 stub（避免污染后续脚本/CI 工作区）
+const savedGlobals = globalThis.__probeSavedGlobals || {}
+if ('fetch' in savedGlobals) globalThis.fetch = savedGlobals.fetch
 delete globalThis.window
 delete globalThis.localStorage
-delete globalThis.fetch
+delete globalThis.sessionStorage
 rmSync(outDir, { recursive: true, force: true })
 console.log('PROBE PASS: presets 校验/注入 + UI 选择器/文案/挂载探针 + 充值行为探针全部通过；testids =', requiredTestIds.length)

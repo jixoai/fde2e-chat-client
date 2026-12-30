@@ -55,6 +55,8 @@ export const HiveAccountDialog = () => {
 
   useEffect(() => {
     if (!open) {
+      // 关闭账号弹窗即作废在途下单（迟到的 resolve 不得再跳转收银台/回写状态）。
+      rechargeSeqRef.current += 1
       setBusy(false)
       setError(null)
       setRechargeOpen(false)
@@ -127,6 +129,7 @@ export const HiveAccountDialog = () => {
     if (busy) {
       return
     }
+    rechargeSeqRef.current += 1
     setError(null)
     closeHiveAccount()
   }
