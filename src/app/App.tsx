@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useTranslate } from '../i18n/index.js'
+import { translate, useTranslate } from '../i18n/index.js'
 import { useSettings } from '../services/settings.js'
 import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
 import {
@@ -12,15 +12,19 @@ import {
 } from '../services/chat/store.js'
 import {
   HIVE_ENABLED,
+  refreshHiveMeta,
   reloadRuntimeConfig,
   useRuntimeConfig,
 } from '../services/config.js'
 import {
   completeHiveOidcCallbackIfPresent,
   hasHiveOidcCallbackParams,
+  hasHiveRechargeReturnParams,
   startHiveOidcLogin,
+  stripHiveRechargeReturnParams,
   type HiveOidcCallbackResult,
 } from '../services/hive.js'
+import { showToast } from '../components/base/toastState.js'
 import { setMiniAppPanelOpen, stopAllMiniApps, useMiniApp } from '../services/miniapp/host.js'
 import { resetBackgroundSessions } from '../services/chat/backgroundSessions.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
@@ -123,6 +127,10 @@ export const App = () => {
   useEffect(() => {
     void initChat()
     oidcMountedRef.current = true
+    const fromCheckout = hasHiveRechargeReturnParams()
+    if (fromCheckout) {
+      stripHiveRechargeReturnParams()
+    }
     void bootstrapRuntime()
       .then((result) => {
         if (!oidcMountedRef.current || !result.handled) {
@@ -140,6 +148,16 @@ export const App = () => {
         setOidcError(error instanceof Error ? error.message : String(error))
         setOidcChecking(false)
       })
+    if (fromCheckout) {
+      // 从 PAY 收银台回跳：积分入账可能稍晚于回跳，先立即刷新一次并提示状态，
+      // 其余由 account:<id> SSE 事件触发的运行时配置重载补齐。
+      void refreshHiveMeta().then(() => {
+        if (!oidcMountedRef.current) {
+          return
+        }
+        showToast(translate('hiveRechargeReturnSuccess'))
+      })
+    }
     return () => {
       oidcMountedRef.current = false
     }

@@ -105,6 +105,20 @@ export const normalizeModelConfigs = (input: unknown): ChatModelOption[] => {
   return result
 }
 
+export type HiveRechargePack = {
+  id: string
+  title: string
+  /** 到账积分（balanceCents 增量） */
+  creditsCents: number
+  /** 售价（人民币分） */
+  priceCents: number
+}
+
+export type HiveRechargeConfig = {
+  enabled: boolean
+  packs: HiveRechargePack[]
+}
+
 export type HiveRuntimeConfig = {
   enabled: boolean
   baseUrl?: string
@@ -116,6 +130,8 @@ export type HiveRuntimeConfig = {
   /** 登录者分组信息（仅展示用，不参与模型解析逻辑） */
   groupKey?: string
   groupName?: string
+  /** 积分充值配置（是否启用 + 可购买积分包） */
+  recharge?: HiveRechargeConfig
 }
 
 export type HiveChatConfigResponse = {
@@ -497,6 +513,33 @@ export type HiveOidcCallbackResult = {
 }
 
 /** 当前 URL 是否携带 Hive OIDC 回调参数（code/state/error）。 */
+/** PAY 收银台回跳标记（return_url 追加 `?recharge=return`）。 */
+export const HiveRechargeReturnParam = 'recharge'
+export const HiveRechargeReturnValue = 'return'
+
+/** 当前 URL 是否带 PAY 收银台回跳标记（`?recharge=return` 或 `out_trade_no`）。 */
+export const hasHiveRechargeReturnParams = (): boolean => {
+  try {
+    const params = new URL(window.location.href).searchParams
+    return params.get(HiveRechargeReturnParam) === HiveRechargeReturnValue
+  } catch {
+    return false
+  }
+}
+
+/** 移除 PAY 回跳 query 参数，避免刷新时重复提示。 */
+export const stripHiveRechargeReturnParams = (): void => {
+  try {
+    const url = new URL(window.location.href)
+    url.searchParams.delete(HiveRechargeReturnParam)
+    url.searchParams.delete('out_trade_no')
+    const next = `${url.pathname}${url.search}${url.hash}`
+    window.history.replaceState(window.history.state, '', next)
+  } catch {
+    // history 不可用时不阻断页面
+  }
+}
+
 export const hasHiveOidcCallbackParams = (): boolean => {
   try {
     const params = new URL(window.location.href).searchParams
@@ -612,6 +655,61 @@ export const logoutHive = async (): Promise<void> => {
 /** 读取 chat 运行时配置与当前登录者的专属 Key 状态（不含 Key 明文）。 */
 export const fetchHiveChatConfig = (token: string): Promise<HiveChatConfigResponse> =>
   hiveRequest<HiveChatConfigResponse>(token, '/api/chat/config')
+
+export type HiveRechargeOrder = {
+  id: string
+  packId: string
+  packTitle: string
+  creditsCents: number
+  priceCents: number
+  payOrderId: string
+  merchantOrderNo: string
+  checkoutUrl: string
+  status: 'pending' | 'credited'
+  expiresAt: string
+  createdAt: string
+  creditedAt?: string
+}
+
+/** 创建积分充值订单（返回 PAY 收银台链接）。 */
+export const createHiveRechargeOrder = async (
+  token: string | null,
+  packId: string,
+  idempotencyKey?: string
+): Promise<HiveRechargeOrder> => {
+  if (!token) {
+    throw new HiveAuthError('请先登录 FDE2E 账号', 401, 'E_UNAUTHENTICATED')
+  }
+  const body: { packId: string; idempotencyKey?: string } = { packId }
+  if (idempotencyKey) {
+    body.idempotencyKey = idempotencyKey
+  }
+  const response = await hiveRequest<{ order: HiveRechargeOrder }>(token, '/api/chat/recharge/orders', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+  if (getHiveToken() !== token) {
+    throw new HiveAuthError('登录状态已失效，请重新登录', 401, 'E_UNAUTHENTICATED')
+  }
+  return response.order
+}
+
+/** 轻量刷新登录者专属 Key/积分的展示元数据（不重建 Key；供充值到账事件/回跳后调用）。 */
+export const refreshHiveKeyMeta = async (): Promise<void> => {
+  const token = getHiveToken()
+  if (!token || !HIVE_ENABLED) {
+    return
+  }
+  try {
+    const response = await fetchHiveChatConfig(token)
+    if (getHiveToken() !== token) {
+      return
+    }
+    setHiveKeyMeta(response.key)
+  } catch {
+    // 刷新失败保持现有展示；下次进入/重载会再取
+  }
+}
 
 /** 首次使用或刷新时，取回/创建登录者本人的专属 Magpie Key。 */
 export const ensureHiveKey = async (

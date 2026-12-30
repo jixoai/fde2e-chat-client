@@ -14,6 +14,7 @@ import {
   type ChatModelOption,
   type HiveChatAccount,
   type HiveKeyInfo,
+  type HiveRechargePack,
   type HiveRuntimeConfig,
 } from './hive.js'
 
@@ -66,6 +67,8 @@ type RuntimeConfigState = {
   hiveKeyError: string | null
   /** Hive 运行时配置（模型/提示词；登录后可用） */
   hiveRuntime: HiveRuntimeConfig | null
+  /** Hive 积分充值配置（登录后可用；匿名时为 null） */
+  hiveRecharge: { enabled: boolean; packs: HiveRechargePack[] } | null
 }
 
 export const useRuntimeConfig = create<RuntimeConfigState>(() => ({
@@ -77,6 +80,7 @@ export const useRuntimeConfig = create<RuntimeConfigState>(() => ({
   hiveKey: null,
   hiveKeyError: null,
   hiveRuntime: null,
+  hiveRecharge: null,
 }))
 
 // Keep the runtime store in sync with the hive session store.
@@ -357,6 +361,7 @@ export const initRuntimeConfig = (): Promise<void> => {
         ready: true,
         config,
         hiveRuntime: runtime,
+        hiveRecharge: runtime?.recharge ? { enabled: runtime.recharge.enabled, packs: runtime.recharge.packs ?? [] } : null,
         loadError: null,
         hiveKeyError: keyError,
       })
@@ -436,6 +441,7 @@ export const reloadRuntimeConfig = async (): Promise<void> => {
     loadError: null,
     modelInfos: [],
     hiveRuntime: null,
+    hiveRecharge: null,
     hiveKeyError: null,
   })
   await initRuntimeConfig()
@@ -494,6 +500,32 @@ export const setActiveModel = (model: string) => {
       },
     }
   })
+}
+
+/** 轻量刷新：只更新登录者 Key 元数据（积分）与充值配置，不重建 Key/模型校验。 */
+export const refreshHiveMeta = async (): Promise<void> => {
+  if (!HIVE_ENABLED) {
+    return
+  }
+  const token = getHiveToken()
+  if (!token) {
+    return
+  }
+  try {
+    const response = await fetchHiveChatConfig(token)
+    if (getHiveToken() !== token) {
+      return
+    }
+    setHiveKeyMeta(response.key)
+    useRuntimeConfig.setState({
+      hiveRuntime: response.config,
+      hiveRecharge: response.config?.recharge
+        ? { enabled: response.config.recharge.enabled, packs: response.config.recharge.packs ?? [] }
+        : null,
+    })
+  } catch {
+    // 刷新失败保持现状，下次重载再取
+  }
 }
 
 export { DEFAULT_BASE_URL, DEFAULT_MODEL, CHAT_CONFIG_URL, HIVE_API_ORIGIN, HIVE_ENABLED }

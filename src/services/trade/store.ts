@@ -10,6 +10,7 @@
  */
 import { create } from 'zustand'
 import { getHiveToken, useHiveSession } from '../hive.js'
+import { refreshHiveMeta } from '../config.js'
 import { setUnlockedE2eeKeys } from '../e2ee/keySession.js'
 import {
   getMessageKey,
@@ -553,6 +554,7 @@ const EVENT_REFRESH_DATA_TYPES = new Set([
   'trade.payment.completed',
   'order.paid',
   'order.delivered',
+  'points.recharged',
 ])
 
 let eventRefreshTimer: ReturnType<typeof setTimeout> | null = null
@@ -587,6 +589,8 @@ const runEventRefresh = async (): Promise<void> => {
   }
   eventRefreshInFlight = true
   try {
+    // 充值到账等积分变动事件同时刷新运行时 Key/积分展示（auth 面板与侧栏）
+    void refreshHiveMeta()
     await refreshOrders()
     await refreshTrade()
   } catch {
