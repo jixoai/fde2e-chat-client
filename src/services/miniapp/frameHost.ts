@@ -437,6 +437,13 @@ const observeScale = (entry: FrameEntry, env: MiniAppFrameEnv): void => {
   if (!rect || !entry.visible || !(env.width > 0) || !(env.height > 0)) {
     return
   }
+  // data: 引导页（in-process 渲染）视口 == 元素 CSS 尺寸，永远无需补偿：
+  // 槽位尺寸变化时（面板拖拽/并排切换）env 消息有节流延迟/可能滞后，若参与观测会把滞后的 env
+  // 误判为内在缩放比并放大 iframe 元素，随后新的 env 又反馈回来形成缩放振荡/裁切；
+  // 补偿只用于 srcdoc 回退路径（OOPIF DPR 缩视口），fallbackToSrcdoc 已重置 lockedScale/comp。
+  if (entry.dataMode) {
+    return
+  }
   // 槽位尺寸明显变化（>8%）→ 解锁重新观测
   if (
     entry.lockedScaleW !== null &&
@@ -447,9 +454,12 @@ const observeScale = (entry: FrameEntry, env: MiniAppFrameEnv): void => {
     entry.lockedScaleH = null
   }
   if (entry.lockedScaleW === null || entry.lockedScaleH === null) {
-    // 首次观测：此时 comp 应为 1（元素 == 槽位），env / 槽位 = 内在缩放比（正常浏览器 1；Chromium OOPIF+DPR 为 1/dpr）
-    const scaleW = env.width / rect.width
-    const scaleH = env.height / rect.height
+    // 观测内在缩放比 = 子文档视口 / 元素当前 CSS 尺寸（= 槽位 × 当前 comp）；
+    // comp!=1 时（srcdoc 回退路径缩放中）必须除以当前 comp，否则用 env/rect 会算错并振荡
+    const elementW = rect.width * entry.compW
+    const elementH = rect.height * entry.compH
+    const scaleW = env.width / elementW
+    const scaleH = env.height / elementH
     if (!Number.isFinite(scaleW) || !Number.isFinite(scaleH) || scaleW <= 0 || scaleH <= 0) {
       return
     }
@@ -457,7 +467,7 @@ const observeScale = (entry: FrameEntry, env: MiniAppFrameEnv): void => {
     entry.lockedScaleH = scaleH
     entry.observedRectW = rect.width
     entry.observedRectH = rect.height
-    const { compW, compH } = frameCompFor(rect.width, rect.height, env.width, env.height)
+    const { compW, compH } = frameCompFor(elementW, elementH, env.width, env.height)
     if (Math.abs(compW - entry.compW) > 0.01 || Math.abs(compH - entry.compH) > 0.01) {
       entry.compW = compW
       entry.compH = compH
