@@ -143,6 +143,12 @@ assert.ok(en.includes('FDE2E points admin page'))
 const zhKeys = [...zh.matchAll(/^\s{2}([A-Za-z0-9_]+):/gm)].map((m) => m[1])
 const enKeys = [...en.matchAll(/^\s{2}([A-Za-z0-9_]+):/gm)].map((m) => m[1])
 assert.deepEqual(enKeys, zhKeys, 'zh/en i18n key 必须同步')
+// Owner 2026-12-30：交易密码最短 6 位（文案不得再写 8 位）
+const tradeDialogsSrc = readFileSync(path.join(root, 'src/components/trade/TradeDialogs.tsx'), 'utf8')
+assert.ok(tradeDialogsSrc.includes('密码至少 6 位'), 'TradeDialogs notice mentions 6 chars')
+assert.ok(tradeDialogsSrc.includes('交易密码（至少 6 位）'), 'TradeDialogs set label mentions 6 chars')
+assert.ok(tradeDialogsSrc.includes('新交易密码（至少 6 位）'), 'TradeDialogs rotate label mentions 6 chars')
+assert.ok(!tradeDialogsSrc.includes('至少 8 位'), 'TradeDialogs must not say 8 chars anymore')
 
 // 5. App 挂载与 Sider/Account 入口
 assert.ok(app.includes('<TradePanel />') && app.includes('<TradeDialogs />'), 'App 应挂载 TradePanel 与 TradeDialogs')

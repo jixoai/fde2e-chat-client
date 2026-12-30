@@ -627,10 +627,10 @@ const PasswordDialog = () => {
         {mode === 'set' ? (
           <>
             <p className={styles.notice}>
-              交易密码只在本机派生密钥，服务端只保存公钥；忘记只能重置/轮换。密码至少 8 位。
+              交易密码只在本机派生密钥，服务端只保存公钥；忘记只能重置/轮换。密码至少 6 位。
             </p>
             <label className={styles.field}>
-              <span className={styles.fieldLabel}>交易密码（至少 8 位）</span>
+              <span className={styles.fieldLabel}>交易密码（至少 6 位）</span>
               <input
                 className={styles.input}
                 type="password"
@@ -684,7 +684,7 @@ const PasswordDialog = () => {
               />
             </label>
             <label className={styles.field}>
-              <span className={styles.fieldLabel}>新交易密码（至少 8 位）</span>
+              <span className={styles.fieldLabel}>新交易密码（至少 6 位）</span>
               <input
                 className={styles.input}
                 type="password"

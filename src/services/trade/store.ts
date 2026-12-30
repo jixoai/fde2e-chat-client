@@ -680,10 +680,10 @@ export const refreshMe = async (): Promise<TradeMeResponse | null> => {
 // 交易密码：设置 / 解锁 / 确认签名 / 轮换
 // ---------------------------------------------------------------------------
 
-/** 校验交易密码强度：按 spec 要求至少 8 位（上限 128 防滥用） */
+/** 校验交易密码强度：至少 6 位（符合常见支付密码习惯；上限 128 防滥用） */
 export const validateTradePassword = (password: string): string | null => {
-  if (password.length < 8) {
-    return '交易密码至少 8 位'
+  if (password.length < 6) {
+    return '交易密码至少 6 位'
   }
   if (password.length > 128) {
     return '交易密码过长'
