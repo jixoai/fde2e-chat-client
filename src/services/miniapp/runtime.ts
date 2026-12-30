@@ -39,7 +39,7 @@
  */
 
 /** 注入的 runtime 版本；改协议时递增（inject 用它做幂等替换）。 */
-export const MINIAPP_RUNTIME_VERSION = 4
+export const MINIAPP_RUNTIME_VERSION = 5
 
 export const MINIAPP_RUNTIME_SCRIPT_ID = 'fde2e-miniapp-bridge'
 export const MINIAPP_RUNTIME_MARKER_BEGIN = 'fde2e-miniapp-bridge begin'
@@ -117,6 +117,8 @@ export const MINIAPP_NOTICE_MAX_CONCURRENCY = 4
 export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
   "use strict";
   var VERSION = __FDE2E_RUNTIME_VERSION__;
+  var DOC_ID = "doc-" + Date.now().toString(36) + "-" + Math.floor(Math.random() * 1e9).toString(36);
+  try { window.__FDE2E_DOC_ID__ = DOC_ID; } catch (error) { /* no-op */ }
   var TOOL_MESSAGE = "fde2e:miniapp:tool";
   var READY_MESSAGE = "fde2e:miniapp:ready";
   var SEMANTIC_MESSAGE = "fde2e:miniapp:semantic";
@@ -1298,7 +1300,8 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
     var actions = gameActions();
     var state = gameState();
     try { lastAnnounced = JSON.stringify({ actions: actions, state: state }); } catch (error) { /* ignore */ }
-    post({ type: kind, version: VERSION, title: clean(document.title, 120), actions: actions, state: state });
+    // docId：每次文档执行一个唯一值（旧文档迟到的 ready 携带旧 docId，宿主据此忽略）
+    post({ type: kind, version: VERSION, title: clean(document.title, 120), actions: actions, state: state, docId: DOC_ID });
   }
   function announceSemanticIfChanged() {
     if (game() === null) return;

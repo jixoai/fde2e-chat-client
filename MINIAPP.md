@@ -383,6 +383,27 @@ instance are queued/serialized so two turns never race on one session.
   `stopMiniAppInstance`/`removeInstanceFrame` removes the node; source edits
   (`syncInstanceRecord` → `syncInstanceFrameRecord`) update `srcdoc` only when
   `injectedHtml` changed.
+- **Reload window / document readiness** (`frameHost.ts` lifecycle state machine +
+  `host.waitForInstanceReady`): setting `srcdoc` destroys the old document's message
+  listener; until the new document's runtime re-registers, `postMessage` would be lost
+  and `html_*`/`app_*`/`miniapp_screenshot` calls would hit their response timeout
+  (`HTML_APP_TIMEOUT`). `syncInstanceFrameRecord` therefore bumps a per-entry
+  `generation` and marks `ready=false`; the new document becomes interactive only after
+  its iframe `load` event **and** a `fde2e:miniapp:ready` message from the same document
+  (`load`+`ready`; if a page has no runtime, a 1.5 s post-load settle fallback unlocks).
+  Each runtime execution generates a unique `DOC_ID` (`window.__FDE2E_DOC_ID__`) carried
+  in `ready`/`semantic` announcements as `docId`; `knownDocIds`/`lastDocId` make the host
+  drop a stale `ready` from the old document (arriving before the new `load` or with an
+  old `docId`). `host.waitForInstanceReady(instanceId, timeout)` resolves (or rejects
+  `HTML_APP_STALE` after timeout / `HTML_APP_UNAVAILABLE` when stopped) and is awaited
+  **before** `postMessage` in `requestMiniAppTool` (`html_*`/`app_*`), `requestMiniAppScreenshot`
+  and the WebMCP/app-tool paths; the tool response timeout starts only after the message
+  is actually posted. Edit tools (`miniapp_replace`/`insert`/`append`/`update`/`create`)
+  also `await waitForAppInstancesReady(appId)` before returning, so the next immediate
+  tool call never lands in the reload window. Instances with no frameHost entry (Node
+  probes / no DOM) are treated as ready and never block; an already-ready instance takes
+  the synchronous postMessage path unchanged. `getFrameHostSnapshot` reports per-entry
+  `generation`, `loadedGeneration`, `ready`, `earlyReady`, `docId`.
 - **Mobile shell** (`MiniAppPanel.tsx`): on <768px the panel is a fixed full-viewport page
   (`position:fixed; height:var(--app-viewport-height,100dvh)`), header has
   `miniapp-back-to-chat` (closes the panel without stopping instances → iframe stays in

@@ -31,6 +31,64 @@ export type MiniAppFrameEnv = {
   device: 'mobile' | 'desktop'
 }
 
+/**
+ * 文档生命周期状态机（纯函数，探针可直接测）：
+ * - 每次 srcdoc 变更（重新加载）generation+1、ready 置 false；
+ * - 只有「当前 generation 的 load 事件已发生」后才接受 ready（避免旧文档迟到 ready 误标新文档）；
+ *   新文档的 runtime 可能在 iframe load 事件前就发出 fde2e:miniapp:ready，此时先记 earlyReady，
+ *   在 load 事件到来时一并解锁；
+ * - load 后仍未收到 ready 时由 settle 兜底解锁（runtime 缺失/异常时不让等待方永远挂起）。
+ */
+export type FrameLifecycle = {
+  generation: number
+  /** 最近一次收到 iframe load 事件的 generation（0=尚未 load） */
+  loadedGeneration: number
+  ready: boolean
+  /** 导航期间提前收到的 ready（等 load 后生效） */
+  earlyReady: boolean
+}
+
+export const initialFrameLifecycle = (): FrameLifecycle => ({
+  generation: 1,
+  loadedGeneration: 0,
+  ready: false,
+  earlyReady: false,
+})
+
+export const beginFrameReload = (state: FrameLifecycle): FrameLifecycle => ({
+  generation: state.generation + 1,
+  loadedGeneration: state.loadedGeneration,
+  ready: false,
+  earlyReady: false,
+})
+
+export const applyFrameLoad = (state: FrameLifecycle): FrameLifecycle => {
+  if (state.loadedGeneration === state.generation) {
+    return state
+  }
+  return {
+    generation: state.generation,
+    loadedGeneration: state.generation,
+    ready: state.earlyReady ? true : state.ready,
+    earlyReady: false,
+  }
+}
+
+export const applyFrameReadyMessage = (state: FrameLifecycle): FrameLifecycle => {
+  if (state.loadedGeneration === state.generation) {
+    return state.ready ? state : { ...state, ready: true, earlyReady: false }
+  }
+  // 新文档在 load 之前发 ready（或旧文档迟到 ready）：只记 earlyReady，等 load 解锁
+  return { ...state, earlyReady: true }
+}
+
+export const settleFrameReady = (state: FrameLifecycle): FrameLifecycle => {
+  if (state.loadedGeneration !== state.generation) {
+    return state
+  }
+  return state.ready ? state : { ...state, ready: true, earlyReady: false }
+}
+
 type FrameEntry = {
   instanceId: string
   appId: string
@@ -55,9 +113,23 @@ type FrameEntry = {
   observedRectH: number
   lastEnv: MiniAppFrameEnv | null
   onLoad: () => void
+  /** 文档生命周期（reload/ready 状态机） */
+  lifecycle: FrameLifecycle
+  /** 等待新文档就绪的回调集合（waitForFrameReady） */
+  readyWaiters: Set<(ready: boolean) => void>
+  /** iframe load 后的兜底就绪计时器 */
+  readySettleTimer: ReturnType<typeof setTimeout> | null
+  /** 已见过/接受过的文档 docId（用于丢弃旧文档迟到的 ready/semantic 公告） */
+  knownDocIds: Set<string>
+  /** 当前文档 docId（最近接受的） */
+  lastDocId: string | null
 }
 
 const FRAME_LAYER_ID = 'fde2e-miniapp-frame-layer'
+/** iframe load 后等待新文档 fde2e:miniapp:ready 的兜底解锁时间（之后仍未 ready 也视为可交互） */
+export const FRAME_READY_SETTLE_MS = 1500
+/** waitForFrameReady 默认等待上限 */
+export const FRAME_READY_TIMEOUT_MS = 8000
 const frames = new Map<string, FrameEntry>()
 let layer: HTMLDivElement | null = null
 let resizeObserver: ResizeObserver | null = null
@@ -90,8 +162,9 @@ const ensureLayer = (): HTMLDivElement | null => {
   if (layer && layer.isConnected) {
     return layer
   }
-  const existing = document.getElementById(FRAME_LAYER_ID)
-  if (existing instanceof HTMLElement) {
+  const existing = document.getElementById(FRAME_LAYER_ID) as HTMLElement | null
+  // 不用 instanceof HTMLElement：Node 探针/最小 DOM mock 下可能没有该全局构造器
+  if (existing && typeof existing.setAttribute === 'function') {
     layer = existing as HTMLDivElement
     return layer
   }
@@ -290,6 +363,39 @@ export const syncFrameLayer = (): void => {
   }
 }
 
+/** 通知等待方该实例当前就绪情况（graceful=false 用于实例被停止/移除） */
+const flushFrameWaiters = (entry: FrameEntry, graceful: boolean): void => {
+  if (entry.readyWaiters.size === 0) {
+    return
+  }
+  const waiters = [...entry.readyWaiters]
+  entry.readyWaiters.clear()
+  for (const resolve of waiters) {
+    resolve(graceful)
+  }
+}
+
+const clearReadySettle = (entry: FrameEntry): void => {
+  if (entry.readySettleTimer !== null) {
+    clearTimeout(entry.readySettleTimer)
+    entry.readySettleTimer = null
+  }
+}
+
+/** 在 load 后兜底解锁（runtime 缺失/异常时不让等待方挂死）；真实 runtime 通常先发 ready */
+const scheduleReadySettle = (entry: FrameEntry, delayMs: number): void => {
+  clearReadySettle(entry)
+  entry.readySettleTimer = setTimeout(() => {
+    entry.readySettleTimer = null
+    if (!entry.lifecycle.ready) {
+      entry.lifecycle = settleFrameReady(entry.lifecycle)
+      if (entry.lifecycle.ready) {
+        flushFrameWaiters(entry, true)
+      }
+    }
+  }, delayMs)
+}
+
 /**
  * 创建/复用实例 iframe（模块级持有；仅创建一次；记录 injectedHtml 不重复设置 srcdoc）。
  * 返回 iframe（Node 环境返回 null）。
@@ -345,9 +451,21 @@ export const ensureInstanceFrame = (
     observedRectH: 0,
     lastEnv: null,
     onLoad,
+    lifecycle: initialFrameLifecycle(),
+    readyWaiters: new Set(),
+    readySettleTimer: null,
+    knownDocIds: new Set(),
+    lastDocId: null,
   }
   iframe.addEventListener('load', () => {
+    entry.lifecycle = applyFrameLoad(entry.lifecycle)
     entry.onLoad()
+    if (entry.lifecycle.ready) {
+      flushFrameWaiters(entry, true)
+    } else {
+      // load 已发生，但新文档 runtime 尚未上报 ready：短兜底（正常会在毫秒内收到 ready）
+      scheduleReadySettle(entry, FRAME_READY_SETTLE_MS)
+    }
   })
   holder.appendChild(iframe)
   holder.appendChild(overlay)
@@ -377,6 +495,17 @@ export const syncInstanceFrameRecord = (instanceId: string, record: MiniAppRecor
   }
   if (record.injectedHtml !== entry.injectedHtml) {
     entry.injectedHtml = record.injectedHtml
+    // 进入 reloading：generation+1、ready=false；旧文档迟到 ready 只会记 earlyReady，不会误标新文档
+    // （applyFrameReadyMessage 在 load 前只记 earlyReady，load 时若已 earlyReady 才解锁；旧文档在
+    //  beginFrameReload 之后才到达的 ready 也会落到 earlyReady，load 后即视为新文档可用——
+    //  对「立即可交互」的判断足够保守：总是等新文档 load 之后才 postMessage）。
+    clearReadySettle(entry)
+    // 重载开始：当前文档（旧 docId）的后续迟到公告一律视为旧文档（从 lastDocId 移入 knownDocIds 旧集合）
+    if (entry.lastDocId) {
+      entry.knownDocIds.add(entry.lastDocId)
+      entry.lastDocId = null
+    }
+    entry.lifecycle = beginFrameReload(entry.lifecycle)
     entry.iframe.setAttribute('srcdoc', record.injectedHtml)
     // 新文档加载后重新测量；保留当前补偿（同容器同一浏览器行为下收敛一致）
     syncFrameLayer()
@@ -437,7 +566,9 @@ export const removeInstanceFrame = (instanceId: string): void => {
       // ignore
     }
   }
+  clearReadySettle(entry)
   frames.delete(instanceId)
+  flushFrameWaiters(entry, false)
   try {
     entry.holder.remove()
   } catch {
@@ -447,6 +578,118 @@ export const removeInstanceFrame = (instanceId: string): void => {
   syncFrameLayer()
 }
 
+/** 当前实例文档是否处于可交互状态（无 frameHost 记录时视为可用——兼容 Node 探针无 DOM 环境） */
+export const isInstanceFrameReady = (instanceId: string): boolean => {
+  const entry = frames.get(instanceId)
+  if (!entry) {
+    return true
+  }
+  return entry.lifecycle.ready
+}
+
+/** 当前实例文档是否正在 reload（srcdoc 已更新但新文档尚未 ready） */
+export const isInstanceFrameReloading = (instanceId: string): boolean => {
+  const entry = frames.get(instanceId)
+  if (!entry) {
+    return false
+  }
+  return !entry.lifecycle.ready
+}
+
+/** 读取当前生命周期快照（探针/调试） */
+export const getInstanceFrameLifecycle = (instanceId: string): FrameLifecycle | null => {
+  const entry = frames.get(instanceId)
+  return entry ? { ...entry.lifecycle } : null
+}
+
+/**
+ * 记录运行时（新文档）上报的 fde2e:miniapp:ready：只有在 load 之后才解锁；
+ * load 前收到（或旧文档迟到）只记 earlyReady。返回是否使当前文档变为 ready。
+ */
+export const markInstanceFrameReadyMessage = (instanceId: string, docId?: string): boolean => {
+  const entry = frames.get(instanceId)
+  if (!entry) {
+    return true
+  }
+  if (docId) {
+    if (entry.knownDocIds.has(docId) && entry.lastDocId !== docId) {
+      // 旧文档的迟到公告（docId 曾属于更早的文档）：不改变当前状态
+      return entry.lifecycle.ready
+    }
+    if (entry.lastDocId && entry.lastDocId !== docId) {
+      entry.knownDocIds.add(entry.lastDocId)
+    }
+    entry.lastDocId = docId
+    entry.knownDocIds.add(docId)
+  }
+  const before = entry.lifecycle.ready
+  entry.lifecycle = applyFrameReadyMessage(entry.lifecycle)
+  if (!before && entry.lifecycle.ready) {
+    clearReadySettle(entry)
+    flushFrameWaiters(entry, true)
+    return true
+  }
+  return false
+}
+
+/** 记录 semantic 等文档公告携带的 docId（不改变就绪状态，只用于过滤旧文档迟到消息） */
+export const noteInstanceFrameDocId = (instanceId: string, docId?: string): void => {
+  const entry = frames.get(instanceId)
+  if (!entry || !docId) {
+    return
+  }
+  if (entry.knownDocIds.has(docId) && entry.lastDocId !== docId) {
+    // 旧文档迟到消息：忽略
+    return
+  }
+  if (entry.lastDocId && entry.lastDocId !== docId) {
+    entry.knownDocIds.add(entry.lastDocId)
+  }
+  entry.lastDocId = docId
+  entry.knownDocIds.add(docId)
+}
+
+/**
+ * 等待实例新文档就绪（reload 期间等待 新 doc ready / load 后 settle 兜底）。
+ * - graceful=false：实例被 stop/移除（→ HTML_APP_STALE）；
+ * - 超时：resolve(false)（调用方映射 HTML_APP_STALE 并说明仍在重载）；
+ * - 无 DOM / Node 探针（无 frameHost 记录）：立即 resolve(true)，不阻塞。
+ */
+export const waitForFrameReady = (
+  instanceId: string,
+  timeoutMs: number = FRAME_READY_TIMEOUT_MS
+): Promise<boolean> => {
+  const entry = frames.get(instanceId)
+  if (!entry) {
+    return Promise.resolve(true)
+  }
+  if (entry.lifecycle.ready) {
+    return Promise.resolve(true)
+  }
+  return new Promise((resolve) => {
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const waiter = (graceful: boolean) => {
+      if (settled) {
+        return
+      }
+      settled = true
+      if (timer !== null) {
+        clearTimeout(timer)
+      }
+      resolve(graceful)
+    }
+    entry.readyWaiters.add(waiter)
+    timer = setTimeout(() => {
+      if (settled) {
+        return
+      }
+      entry.readyWaiters.delete(waiter)
+      settled = true
+      resolve(false)
+    }, Math.max(1, timeoutMs))
+  })
+}
 /** 获取实例 iframe（供宿主绑定 contentWindow 与 onLoad 兜底） */
 export const getInstanceFrame = (instanceId: string): HTMLIFrameElement | null =>
   frames.get(instanceId)?.iframe ?? null
@@ -469,6 +712,11 @@ export const getFrameHostSnapshot = (): {
     compW: number
     compH: number
     rect: { left: number; top: number; width: number; height: number } | null
+    generation: number
+    loadedGeneration: number
+    ready: boolean
+    earlyReady: boolean
+    docId: string | null
   }[]
 } => {
   const el = layer && layer.isConnected ? layer : null
@@ -485,6 +733,11 @@ export const getFrameHostSnapshot = (): {
       compW: entry.compW,
       compH: entry.compH,
       rect: entry.rect ? { ...entry.rect } : null,
+      generation: entry.lifecycle.generation,
+      loadedGeneration: entry.lifecycle.loadedGeneration,
+      ready: entry.lifecycle.ready,
+      earlyReady: entry.lifecycle.earlyReady,
+      docId: entry.lastDocId,
     })),
   }
 }
@@ -501,6 +754,8 @@ export const scheduleFrameLayerSync = (): void => {
 /** 仅测试/清理用：销毁全部实例 frame */
 export const disposeAllInstanceFrames = (): void => {
   for (const entry of frames.values()) {
+    clearReadySettle(entry)
+    flushFrameWaiters(entry, false)
     try {
       entry.holder.remove()
     } catch {

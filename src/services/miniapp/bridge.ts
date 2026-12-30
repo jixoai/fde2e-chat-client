@@ -49,6 +49,8 @@ export type RuntimeAnnouncement = {
   actions: RuntimeAction[]
   state: unknown
   kind: 'ready' | 'semantic'
+  /** 文档标识（runtime 每次文档执行生成；宿主据此忽略旧文档迟到的 ready） */
+  docId?: string
 }
 
 export type ResultMessage = {
@@ -170,12 +172,16 @@ export const parseAnnouncement = (value: unknown): RuntimeAnnouncement | null =>
   const state = isSerializableAtMost(value.state, MAX_BRIDGE_MESSAGE_BYTES)
     ? value.state
     : null
+  const docId = typeof value.docId === 'string' && value.docId.length > 0 && value.docId.length <= 96
+    ? value.docId
+    : undefined
   return {
     version,
     title,
     actions: parseActions(value.actions),
     state,
     kind: value.type === MINIAPP_READY_MESSAGE ? 'ready' : 'semantic',
+    ...(docId !== undefined ? { docId } : {}),
   }
 }
 

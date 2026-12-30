@@ -76,8 +76,12 @@ import {
   applyInstanceEnv,
   ensureInstanceFrame,
   getInstanceFrame,
+  isInstanceFrameReady,
+  markInstanceFrameReadyMessage,
+  noteInstanceFrameDocId,
   removeInstanceFrame,
   syncInstanceFrameRecord,
+  waitForFrameReady,
   type MiniAppFrameEnv,
 } from './frameHost.js'
 import { SNAPDOM_SOURCE } from '../../assets/snapdom-inline.js'
@@ -516,7 +520,7 @@ export const runMiniAppInSession = async (
     })
     return { ok: false, code: 'MINIAPP_NOT_FOUND', message: '小程序不存在或已被删除' }
   }
-  // 旧 runtime 版本（如 v3）的已存记录在运行时自动重新注入当前 runtime（env/screenshot 依赖 v4+）；
+  // 旧 runtime 版本（如 v3/v4）的已存记录在运行时自动重新注入当前 runtime（env/screenshot/docId 依赖 v5+）；
   // 不改 updatedAt，再次运行时已是最新版本则跳过。失败时沿用原记录。
   if (!options.record && record.runtimeVersion !== MINIAPP_RUNTIME_VERSION) {
     try {
@@ -980,20 +984,32 @@ export const requestMiniAppTool = (
     return Promise.reject(error)
   }
   logRequest()
-  const requestId = `t${++toolSeq}-${Date.now().toString(36)}`
   const timeout = name === 'html_wait' ? WAIT_TIMEOUT_MS : TOOL_TIMEOUT_MS
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      pendingTools.delete(requestId)
-      const error = new BridgeError('HTML_APP_TIMEOUT', `页面在 ${timeout / 1000}s 内没有响应`)
-      logFailure(error, Date.now() - startedAt)
-      reject(error)
-    }, timeout)
-    pendingTools.set(requestId, { resolve, reject: (error: unknown) => {
-      logFailure(error, Date.now() - startedAt)
-      reject(error)
-    }, timer, instanceId })
-    postToInstance(instanceId, { type: MINIAPP_TOOL_MESSAGE, requestId, name, args })
+  // reload 窗口（源码编辑后 srcdoc 重载）先等新文档就绪再 postMessage；超时/停止 → HTML_APP_STALE。
+  // 工具响应超时从真正 post 之后开始计时（等待就绪的时间不扣减响应预算）。
+  // 已就绪 / 无 frameHost 记录（Node 探针）时走同步路径：立刻 postMessage（保持既有同步行为与最低延迟）。
+  const send = (): Promise<unknown> => {
+    const requestId = `t${++toolSeq}-${Date.now().toString(36)}`
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingTools.delete(requestId)
+        const error = new BridgeError('HTML_APP_TIMEOUT', `页面在 ${timeout / 1000}s 内没有响应`)
+        logFailure(error, Date.now() - startedAt)
+        reject(error)
+      }, timeout)
+      pendingTools.set(requestId, { resolve, reject: (error: unknown) => {
+        logFailure(error, Date.now() - startedAt)
+        reject(error)
+      }, timer, instanceId })
+      postToInstance(instanceId, { type: MINIAPP_TOOL_MESSAGE, requestId, name, args })
+    })
+  }
+  const pending = isInstanceFrameReady(instanceId)
+    ? send()
+    : waitForInstanceReady(instanceId, timeout + EDIT_READY_WAIT_MS).then(send)
+  return pending.catch((error) => {
+    logFailure(error, Date.now() - startedAt)
+    throw error
   }).then((result) => {
     if (logging) {
       pushMiniAppDebugLog({
@@ -1059,6 +1075,70 @@ export const markMiniAppLoaded = (instanceId?: string): void => {
   }
 }
 
+/** 源码编辑触发 reload 后，host 侧等待新文档就绪的默认上限（编辑工具返回前最多等这么久） */
+export const EDIT_READY_WAIT_MS = 6000
+
+/** 实例当前文档是否可交互（无 frameHost 记录 / Node 探针视为可用） */
+export const isInstanceReady = (instanceId: string): boolean => {
+  if (!getInstance(instanceId)) {
+    return false
+  }
+  return isInstanceFrameReady(instanceId)
+}
+
+/**
+ * 等待实例新文档就绪（srcdoc reload 期间等待新文档 fde2e:miniapp:ready / load 后 settle 兜底）。
+ * - 实例不存在/已停止/等待期间被停 → reject HTML_APP_UNAVAILABLE / HTML_APP_STALE；
+ * - 超过 timeoutMs 仍未就绪 → reject HTML_APP_STALE（小程序仍在重新加载）；
+ * - 已就绪或 Node 探针无 DOM（无 frameHost 记录）→ 立即 resolve，不阻塞。
+ * 调用方应在 await 之后再启动「工具响应超时」计时并从真正 postMessage 开始计时。
+ */
+export const waitForInstanceReady = (
+  instanceId: string,
+  timeoutMs: number = EDIT_READY_WAIT_MS
+): Promise<void> => {
+  if (!instanceId) {
+    return Promise.reject(new BridgeError('HTML_APP_UNAVAILABLE', '小程序未打开'))
+  }
+  const internal = instanceInternals.get(instanceId)
+  if (!internal || !internal.frame) {
+    return Promise.reject(new BridgeError('HTML_APP_UNAVAILABLE', '小程序未打开'))
+  }
+  return waitForFrameReady(instanceId, Math.max(1, timeoutMs)).then((ok) => {
+    // 等待期间实例被停止（frameHost 会移除并 resolve(false)）：优先报 STALE
+    if (!instanceInternals.has(instanceId)) {
+      throw new BridgeError('HTML_APP_STALE', '小程序已关闭或切换')
+    }
+    if (!ok) {
+      // 区分：graceful=false（stop/remove）已在上面处理；这里为等待超时
+      throw new BridgeError('HTML_APP_STALE', '小程序正在重新加载，请稍后重试')
+    }
+  })
+}
+
+/** 等待某 appId 的所有运行实例（跨会话）新文档就绪；超时/失败不抛出（写入已成功，后续工具调用会各自等待） */
+export const waitForAppInstancesReady = async (
+  appId: string,
+  timeoutMs: number = EDIT_READY_WAIT_MS
+): Promise<number> => {
+  const targets = getRunningInstances().filter((item) => item.appId === appId)
+  if (targets.length === 0) {
+    return 0
+  }
+  let readyCount = 0
+  await Promise.all(
+    targets.map(async (instance) => {
+      try {
+        await waitForInstanceReady(instance.instanceId, timeoutMs)
+        readyCount += 1
+      } catch {
+        // 写入已成功；就绪等待失败不阻断编辑工具（后续工具调用会再次等待就绪）
+      }
+    })
+  )
+  return readyCount
+}
+
 // ---------------------------------------------------------------------------
 // screenshot: 宿主 → iframe（内嵌 SnapDOM）→ PNG dataURL
 // ---------------------------------------------------------------------------
@@ -1103,20 +1183,27 @@ export const requestMiniAppScreenshot = (
   if (selector.length > 200) {
     return Promise.reject(new BridgeError('HTML_APP_ERROR', 'INVALID_SELECTOR'))
   }
-  const requestId = `s${++screenshotSeq}-${Date.now().toString(36)}`
-  return new Promise<MiniAppScreenshotResult>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      pendingScreenshots.delete(requestId)
-      reject(new BridgeError('HTML_APP_TIMEOUT', `截图在 ${SCREENSHOT_TIMEOUT_MS / 1000}s 内没有完成`))
-    }, SCREENSHOT_TIMEOUT_MS)
-    pendingScreenshots.set(requestId, { resolve, reject, timer, instanceId })
-    postToInstance(instanceId, {
-      type: MINIAPP_SCREENSHOT_MESSAGE,
-      requestId,
-      ...(selector ? { selector } : {}),
-      source: SNAPDOM_SOURCE,
+  // reload 窗口先等新文档就绪再发截图请求；截图超时从 post 之后开始计时。
+  // 已就绪 / 无 frameHost 记录（Node 探针）时同步发请求。
+  const send = (): Promise<MiniAppScreenshotResult> => {
+    const requestId = `s${++screenshotSeq}-${Date.now().toString(36)}`
+    return new Promise<MiniAppScreenshotResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingScreenshots.delete(requestId)
+        reject(new BridgeError('HTML_APP_TIMEOUT', `截图在 ${SCREENSHOT_TIMEOUT_MS / 1000}s 内没有完成`))
+      }, SCREENSHOT_TIMEOUT_MS)
+      pendingScreenshots.set(requestId, { resolve, reject, timer, instanceId })
+      postToInstance(instanceId, {
+        type: MINIAPP_SCREENSHOT_MESSAGE,
+        requestId,
+        ...(selector ? { selector } : {}),
+        source: SNAPDOM_SOURCE,
+      })
     })
-  })
+  }
+  return isInstanceFrameReady(instanceId)
+    ? send()
+    : waitForInstanceReady(instanceId, SCREENSHOT_TIMEOUT_MS).then(send)
 }
 
 /** 停止实例时拒绝其 pending 截图（HTML_APP_STALE） */
@@ -2059,6 +2146,13 @@ const onWindowMessage = (event: MessageEvent) => {
     }
     const instance = getInstance(resolvedInstanceId)
     if (!instance) {return}
+    // 只有 ready 消息驱动 frameHost 文档就绪状态机（semantic 只记录 docId）；load 后的 ready 解锁 reload 等待方
+    // docId：runtime 每次文档执行生成唯一值，旧文档迟到的 ready 会被 frameHost 按已知旧 docId 丢弃。
+    if (announcement.kind === 'ready') {
+      markInstanceFrameReadyMessage(resolvedInstanceId, announcement.docId)
+    } else {
+      noteInstanceFrameDocId(resolvedInstanceId, announcement.docId)
+    }
     const internal = instanceInternals.get(resolvedInstanceId)
     const appName = internal?.record.name ?? instance.appId
     if (debugEnabled()) {

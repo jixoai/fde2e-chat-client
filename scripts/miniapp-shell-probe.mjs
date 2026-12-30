@@ -49,6 +49,7 @@ export * as config from '${root}/src/services/config.ts'
 export * as hive from '${root}/src/services/hive.ts'
 export * as dbMock from '${root}/scripts/__hostchat-db-mock.ts'
 export * as idbMock from '${root}/scripts/__idb-mock.ts'
+export * as frameHost from '${root}/src/services/miniapp/frameHost.ts'
 `
 )
 
@@ -118,7 +119,7 @@ globalThis.__API_ORIGIN__ = 'https://fde2e.test'
 globalThis.__CHAT_CONFIG_URL__ = ''
 
 const mod = requireProbe(path.join(outDir, 'probe.cjs'))
-const { chatStore, host, registry, runtime, bridge, miniappTools, manager, lintBridge, storage, config, hive, idbMock } = mod
+const { chatStore, host, registry, runtime, bridge, miniappTools, manager, lintBridge, storage, config, hive, idbMock, frameHost } = mod
 void bridge
 void miniappTools
 void storage
@@ -707,6 +708,119 @@ const HTML_EDIT = `<!doctype html>
   assert.ok(replyArea.includes('tool-step-image') && replyArea.includes('data:${image.mediaType}'), 'ReplyArea renders screenshot thumbnails')
   assert.ok(replyArea.includes('tool-step-images'), 'ReplyArea thumbnails testid')
   console.log('OK 6: 移动端 shell testid / 保活 layer / 系统提示词与工具描述 / i18n / tool_result image 静态检查')
+}
+
+// ===========================================================================
+// 7. 编辑重载窗口：文档生命周期状态机（纯函数）+ 编辑工具等待就绪 + 无 DOM 不阻塞
+// ===========================================================================
+{
+  // 7a. 纯状态机：initial → load → ready；reload 进入 reloading；load 前 ready 记 earlyReady；
+  //     load 后解锁；load 后 settle 兜底；旧文档迟到 ready 不会解锁新文档
+  let st = frameHost.initialFrameLifecycle()
+  assert.equal(st.generation, 1)
+  assert.equal(st.ready, false, 'initial not ready before load')
+  st = frameHost.applyFrameReadyMessage(st)
+  assert.equal(st.ready, false, 'ready before load is not accepted')
+  assert.equal(st.earlyReady, true, 'early ready noted')
+  st = frameHost.applyFrameLoad(st)
+  assert.equal(st.ready, true, 'load + earlyReady unlocks')
+  assert.equal(st.loadedGeneration, 1)
+  // reload：ready 重置；旧文档迟到 ready（load 前）只记 earlyReady 不立即解锁
+  st = frameHost.beginFrameReload(st)
+  assert.equal(st.generation, 2)
+  assert.equal(st.ready, false, 'reloading → not ready')
+  assert.equal(st.earlyReady, false)
+  const staleReady = frameHost.applyFrameReadyMessage(st)
+  assert.equal(staleReady.ready, false, 'ready before new load must not unlock')
+  assert.equal(staleReady.earlyReady, true)
+  const afterLoad = frameHost.applyFrameLoad(staleReady)
+  assert.equal(afterLoad.ready, true, 'new doc load + ready unlocks')
+  // 无 ready 的新文档：load 后 settle 兜底
+  const reload2 = frameHost.settleFrameReady(frameHost.applyFrameLoad(frameHost.beginFrameReload(afterLoad)))
+  assert.equal(reload2.generation, 3)
+  assert.equal(reload2.ready, true, 'settle after load unlocks')
+  // settle 在 load 前无效
+  const beforeLoad = frameHost.settleFrameReady(frameHost.beginFrameReload(reload2))
+  assert.equal(beforeLoad.ready, false, 'settle before load does nothing')
+  // 重复 load 幂等
+  const sameLoad = frameHost.applyFrameLoad(afterLoad)
+  assert.equal(sameLoad, afterLoad, 'duplicate load is a no-op')
+
+  // 7b. 运行时 announcement 携带 docId（每次文档唯一）
+  assert.ok(runtime.MINIAPP_RUNTIME_SOURCE.includes('DOC_ID'), 'runtime has per-document DOC_ID')
+  const ann = bridge.parseAnnouncement({ type: 'fde2e:miniapp:ready', version: runtime.MINIAPP_RUNTIME_VERSION, title: 't', actions: [], state: null, docId: 'doc-abc' })
+  assert.equal(ann?.docId, 'doc-abc', 'parseAnnouncement keeps docId')
+  const annNoDoc = bridge.parseAnnouncement({ type: 'fde2e:miniapp:ready', version: runtime.MINIAPP_RUNTIME_VERSION, title: 't', actions: [], state: null })
+  assert.equal(annNoDoc?.docId, undefined, 'docId optional (older pages/runtime)')
+  const annBadDoc = bridge.parseAnnouncement({ type: 'fde2e:miniapp:ready', version: runtime.MINIAPP_RUNTIME_VERSION, title: 't', actions: [], state: null, docId: 'x'.repeat(200) })
+  assert.equal(annBadDoc?.docId, undefined, 'overlong docId dropped')
+
+  // 7c. waitForInstanceReady 无 DOM/无 frameHost 记录（Node 探针）：立即 resolve 不阻塞
+  //     先创建一个运行实例并 attach 假 frame（无 frameHost 记录 → 视为 ready）
+  const chat = chatStore.useChatStore
+  await chatStore.initChat()
+  chatStore.useChatStore.setState({
+    ready: true,
+    sessions: [{ id: 'reload-session', title: 'reload', createdAt: Date.now(), updatedAt: Date.now() }],
+  })
+  host.setActiveMiniAppSession('reload-session')
+  const probeRecord = {
+    id: 'reload-probe',
+    name: 'reload-probe',
+    html: '<html><body><p>hi</p></body></html>',
+    injectedHtml: '<html><body><p>hi</p></body></html>',
+    originalHash: 'h',
+    injectedHash: 'h',
+    runtimeVersion: runtime.MINIAPP_RUNTIME_VERSION,
+    originalBytes: 1,
+    createdAt: 0,
+    updatedAt: 0,
+  }
+  const runReload = await host.runMiniAppInSession('reload-probe', 'reload-session', { record: probeRecord })
+  assert.equal(runReload.ok, true, JSON.stringify(runReload))
+  const fakeFrame = { posted: [], postMessage(msg) { fakeFrame.posted.push(msg) } }
+  host.attachMiniAppFrame(runReload.instanceId, { contentWindow: fakeFrame })
+  host.markMiniAppLoaded(runReload.instanceId)
+  assert.equal(host.isInstanceReady(runReload.instanceId), true, 'no frameHost entry → ready (Node probe)')
+  const tReady = Date.now()
+  await host.waitForInstanceReady(runReload.instanceId, 1000)
+  assert.ok(Date.now() - tReady < 100, 'waitForInstanceReady resolves immediately without DOM frame host')
+  // 请求工具仍走同步路径（立即 postMessage，既有探针时序不变）
+  const toolP = host.requestMiniAppTool('html_snapshot', {}, { instanceId: runReload.instanceId })
+  assert.equal(fakeFrame.posted.length, 1, 'ready instance posts tool synchronously')
+  const req = fakeFrame.posted[0]
+  chatStore.useChatStore.setState({})
+  // 回结果收尾（避免 6s 超时挂起）
+  hostWindow.dispatchEvent({ type: 'message', source: fakeFrame, data: { type: 'fde2e:miniapp:result', requestId: req.requestId, ok: true, result: { title: 'x' } } })
+  await toolP
+  // 错误路径：未知实例 → HTML_APP_UNAVAILABLE；已停止实例 → HTML_APP_UNAVAILABLE（校验 BridgeError.code）
+  const unknownErr = await host.waitForInstanceReady('no-such-instance', 100).then(
+    () => null,
+    (error) => error
+  )
+  assert.equal(unknownErr?.code, 'HTML_APP_UNAVAILABLE', `unknown instance rejects HTML_APP_UNAVAILABLE: ${unknownErr?.code}`)
+  host.stopMiniAppInstance(runReload.instanceId)
+  const stoppedErr = await host.waitForInstanceReady(runReload.instanceId, 100).then(
+    () => null,
+    (error) => error
+  )
+  assert.equal(stoppedErr?.code, 'HTML_APP_UNAVAILABLE', 'stopped instance rejects HTML_APP_UNAVAILABLE')
+
+  // 7d. 编辑工具：写入后立即调用 html_* 不超时（Node 探针无 DOM → waitForAppInstancesReady 立即返回，工具照常成功）
+  lintBridge.setLintRunner(async () => ({ diagnostics: [] }))
+  const editCreated = await execute('miniapp_create', { html: HTML_EDIT.replace('Hello', 'Reload'), name: 'reload-app' })
+  assert.equal(editCreated.json.ok, true, editCreated.outcome.text)
+  const editId = editCreated.json.id
+  const editIns = await execute('miniapp_insert', { id: editId, startLine: 2, content: '<!-- r -->' })
+  assert.equal(editIns.json.ok, true, editIns.outcome.text)
+  // 写入返回内已等待 ready（Node 下为 no-op）；随后 requestMiniAppTool 等路径可用
+  assert.equal(typeof host.waitForAppInstancesReady, 'function', 'host exports waitForAppInstancesReady')
+  const readyCount = await host.waitForAppInstancesReady(editId, 50)
+  assert.equal(readyCount, 0, 'no running instance for app → 0 (no block)')
+  // 停止所有探针实例（清理）
+  host.stopAllMiniApps()
+  host.setActiveMiniAppSession(null)
+  console.log('OK 7: 编辑重载等待（frameHost 生命周期状态机 + docId + waitForInstanceReady + 编辑工具写入后等待）')
 }
 
 console.log('PROBE PASS: miniapp-shell（env/screenshot 协议 + 编辑工具 + lint 自动返回 + iframe 白名单 + 移动端 shell 静态）全部通过')

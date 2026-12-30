@@ -26,6 +26,7 @@ import {
   loadMiniApps,
   requestMiniAppScreenshot,
   runMiniAppInSession,
+  waitForAppInstancesReady,
   stopAllMiniAppsInSession,
   stopInstancesByAppId,
   stopMiniAppInSession,
@@ -244,7 +245,9 @@ const writeResult = async (
   record: MiniAppRecord,
   extra: Record<string, unknown> = {}
 ): Promise<Record<string, unknown>> => {
-  // 写入后重新校验+注入+落库 + 同步运行实例（仅 injectedHtml 变化才更新 srcdoc）
+  // 写入已同步实例并触发 srcdoc 重载：等新文档就绪后再返回，使「写入后立刻下一次工具调用」不落入重载窗口。
+  // Node 探针无 DOM / 无运行实例时立即 resolve（不阻塞）；等待超时不抛错（写入已成功，后续工具调用会自行等待）。
+  await waitForAppInstancesReady(record.id)
   await loadMiniApps()
   const split = splitLines(record.html)
   const lint = await lintForHtml(record.html)
@@ -344,6 +347,7 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
       }
       // 同哈希重导入可能更新既有记录（保留 name/description 等）→ 同步运行实例
       syncInstanceRecord(result.record.id, result.record)
+      await waitForAppInstancesReady(result.record.id)
       await loadMiniApps()
       const lint = await lintForHtml(result.record.html)
       return { ok: true, id: result.record.id, name: result.record.name, lint }
@@ -410,6 +414,8 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
       }
       // P2-2：元数据/源码编辑后同步所有运行该 appId 的实例（record/injectedHtml/title/actions）
       syncInstanceRecord(record.id, record)
+      // 源码变更会重载实例：等待新文档就绪再返回（避免调用方立刻调用 html_*/app_*/截图落入重载窗口超时）
+      await waitForAppInstancesReady(record.id)
       await loadMiniApps()
       const lint = await lintForHtml(record.html)
       return { ok: true, id: record.id, name: record.name, updatedAt: record.updatedAt, lint }
