@@ -528,4 +528,43 @@ export const refreshHiveMeta = async (): Promise<void> => {
   }
 }
 
+let pointsRechargeSubscribed = false
+
+/**
+ * 订阅账户积分事件（`account:<id>` 主题，data.type=points.recharged）：充值到账后轻量刷新
+ * 积分与充值配置，不依赖交易面板是否已打开（trade store 的事件刷新要求已加载交易账户）。
+ * 幂等，未登录或 events 服务不可用时静默。
+ */
+export const ensurePointsRechargeSubscription = (): void => {
+  if (pointsRechargeSubscribed || typeof window === 'undefined') {
+    return
+  }
+  pointsRechargeSubscribed = true
+  void import('./events/someevents.js')
+    .then((mod) => {
+      mod.subscribeEvents((event) => {
+        try {
+          const data = event.data
+          if (data === null || typeof data !== 'object') {
+            return
+          }
+          if ((data as { type?: unknown }).type !== 'points.recharged') {
+            return
+          }
+          if (!getHiveToken()) {
+            return
+          }
+          void refreshHiveMeta()
+        } catch {
+          // 订阅回调异常不影响 SSE
+        }
+      })
+    })
+    .catch(() => {
+      pointsRechargeSubscribed = false
+    })
+}
+
+ensurePointsRechargeSubscription()
+
 export { DEFAULT_BASE_URL, DEFAULT_MODEL, CHAT_CONFIG_URL, HIVE_API_ORIGIN, HIVE_ENABLED }

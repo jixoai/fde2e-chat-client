@@ -694,24 +694,6 @@ export const createHiveRechargeOrder = async (
   return response.order
 }
 
-/** 轻量刷新登录者专属 Key/积分的展示元数据（不重建 Key；供充值到账事件/回跳后调用）。 */
-export const refreshHiveKeyMeta = async (): Promise<void> => {
-  const token = getHiveToken()
-  if (!token || !HIVE_ENABLED) {
-    return
-  }
-  try {
-    const response = await fetchHiveChatConfig(token)
-    if (getHiveToken() !== token) {
-      return
-    }
-    setHiveKeyMeta(response.key)
-  } catch {
-    // 刷新失败保持现有展示；下次进入/重载会再取
-  }
-}
-
-/** 首次使用或刷新时，取回/创建登录者本人的专属 Magpie Key。 */
 export const ensureHiveKey = async (
   token: string | null = getHiveToken(),
   options: { force?: boolean } = {}
