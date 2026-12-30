@@ -763,10 +763,11 @@ assert.deepEqual(miniappTools.toolRuntimeArgs('html_type', { instanceId: 'u1', v
   const userText1 = typeof lastUser1.content === 'string'
     ? lastUser1.content
     : lastUser1.content.filter((b) => b.type === 'text').map((b) => b.text).join('')
-  assert.equal(
-    userText1,
-    `[FROM app:玄枰 · 3D 中国象棋] ${noticeName}｜${noticeDesc}\n[实例] ${instS2}\n[指令] ${command}`,
-    'model projection v2: FROM app + name｜description + [实例] uuid + [指令] command'
+  const expectedUser1 = `[FROM app:玄枰 · 3D 中国象棋] ${noticeName}｜${noticeDesc}\n[实例] ${instS2}\n[指令] ${command}`
+  // P1-新C：相邻 user 合并为同一条；若前面有未获回复的 notice 残留，本投影位于合并文本末尾
+  assert.ok(
+    userText1 === expectedUser1 || userText1.endsWith(expectedUser1),
+    `model projection v2: FROM app + name｜description + [实例] uuid + [指令] command; got ${JSON.stringify(userText1)}`
   )
   assert.ok(body1.system.includes('玄枰 · 3D 中国象棋'), 'system prompt includes S2 session instance context')
   assert.ok(body1.system.includes(`实例 UUID：${instS2}`), 'system prompt includes instance UUID')
@@ -957,14 +958,20 @@ assert.deepEqual(miniappTools.toolRuntimeArgs('html_type', { instanceId: 'u1', v
   assert.equal(hiddenRes.result.sessionId, S2, 'hidden notice runs in instance owner session S2')
   assert.equal(requests.length, 1, 'hidden + run:true still triggers model turn')
   const hiddenBody = requests[0].body
+  // P1-新C：相邻 user 消息合并为同一条（严格 user/assistant 交替）；此前未获回复的 notice（仅卡片通知/网关缺失通知）
+  // 也保留在上下文中（P2-5），因此最后一条 user 是合并后的文本，须包含 hidden notice 的投影。
+  const hiddenRoles = hiddenBody.messages.map((m) => m.role)
+  for (let i = 1; i < hiddenRoles.length; i += 1) {
+    assert.notEqual(hiddenRoles[i], hiddenRoles[i - 1], `请求中不得有连续同角色消息: ${JSON.stringify(hiddenRoles)}`)
+  }
   const hiddenLastUser = hiddenBody.messages.filter((m) => m.role === 'user').at(-1)
   const hiddenText = typeof hiddenLastUser.content === 'string'
     ? hiddenLastUser.content
     : hiddenLastUser.content.filter((b) => b.type === 'text').map((b) => b.text).join('')
-  assert.equal(
-    hiddenText,
-    `[FROM app:玄枰 · 3D 中国象棋] ${hiddenName}｜${hiddenDesc}\n[实例] ${instS2}\n[指令] ${hiddenCmd}`,
-    'hidden notice model projection unchanged (FROM app + name｜description + [实例] + [指令])'
+  const hiddenProjection = `[FROM app:玄枰 · 3D 中国象棋] ${hiddenName}｜${hiddenDesc}\n[实例] ${instS2}\n[指令] ${hiddenCmd}`
+  assert.ok(
+    hiddenText.endsWith(hiddenProjection) || hiddenText === hiddenProjection,
+    `hidden notice model projection unchanged (FROM app + name｜description + [实例] + [指令]); got ${JSON.stringify(hiddenText)}`
   )
   const hiddenMsg = chat.getState().sessionCache[S2].messages.find((m) => m.role === 'user' && m.notice?.name === hiddenName)
   assert.ok(hiddenMsg, 'hidden notice written as UserMessage.notice')
@@ -1236,7 +1243,15 @@ assert.deepEqual(miniappTools.toolRuntimeArgs('html_type', { instanceId: 'u1', v
   const extBody = requests[0].body
   const extLastUser = extBody.messages.filter((m) => m.role === 'user').at(-1)
   const extText = typeof extLastUser.content === 'string' ? extLastUser.content : extLastUser.content.filter((b) => b.type === 'text').map((b) => b.text).join('')
-  assert.equal(extText, `[FROM app:玄枰 · 3D 中国象棋] 黑方胜 · 将死｜黑方将死红方，共 30 手\n[实例] ${instS2b}\n[指令] 请总结本局`)
+  const expectedExt = `[FROM app:玄枰 · 3D 中国象棋] 黑方胜 · 将死｜黑方将死红方，共 30 手\n[实例] ${instS2b}\n[指令] 请总结本局`
+  assert.ok(
+    extText === expectedExt || extText.endsWith(expectedExt),
+    `external notice projection present at tail of merged user content; got ${JSON.stringify(extText)}`
+  )
+  // P1-新C：严格交替
+  for (let i = 1; i < extBody.messages.length; i += 1) {
+    assert.notEqual(extBody.messages[i].role, extBody.messages[i - 1].role, 'request roles strictly alternate')
+  }
   assert.ok(extBody.system.includes(`实例 UUID：${instS1}`) && extBody.system.includes(`实例 UUID：${instS2b}`) || extBody.system.includes(`实例 UUID：${instS2b}`), 'system lists instance UUIDs')
   // miniapp_list_running 返回 UUID；miniapp_run 返回 UUID + appId/name（用临时 record 不在 IndexedDB 时走 host 直调）
   const listOut = JSON.parse((await registry.executeTool('miniapp_list_running', {})).text)
@@ -1435,7 +1450,8 @@ assert.deepEqual(miniappTools.toolRuntimeArgs('html_type', { instanceId: 'u1', v
     usage: {},
   }
   const question = { id: 'u-q', role: 'user', content: '当前轮到谁？', files: [], createdAt: 6 }
-  const history = [noticeEvent, noticeEvent2, noticeTrigger, assistantReply, assistantReply2, question]
+  const question2 = { id: 'u-q2', role: 'user', content: '第二轮提问', files: [], createdAt: 5.5 }
+  const history = [noticeEvent, noticeEvent2, noticeTrigger, assistantReply, question2, assistantReply2, question]
   // 注意：事件卡与 hidden 触发为连续 user 消息，后跟 assistant 回复 → 配对为一个 round，事件卡不得丢弃
   const reqMessages = reply.toRequestMessages(history, { id: 'u-now', role: 'user', content: '继续', files: [], createdAt: 7 })
   const textBlob = JSON.stringify(reqMessages)
@@ -1443,14 +1459,47 @@ assert.deepEqual(miniappTools.toolRuntimeArgs('html_type', { instanceId: 'u1', v
   assert.ok(textBlob.includes('白方落子'), 'second event notice preserved')
   assert.ok(textBlob.includes('轮到白方落子'), 'hidden trigger preserved')
   assert.ok(textBlob.includes('AI 落子在 (7,7)'), 'assistant reply preserved')
-  // 失败回复后的 notice 事件也要保留
+  // P1-新C：输出必须严格 user/assistant 交替（无连续同角色）
+  const rolesOf = (messages) => messages.map((m) => m.role)
+  assert.deepEqual(rolesOf(reqMessages), ['user', 'assistant', 'user', 'assistant', 'user'], 'toRequestMessages roles strictly alternate')
+  // 合并后的同一条 user 保留事件卡顺序（黑方落子 → 白方落子 → 轮到白方落子 → 当前问题 → 继续）
+  const firstUserText = typeof reqMessages[0].content === 'string' ? reqMessages[0].content : JSON.stringify(reqMessages[0].content)
+  assert.ok(firstUserText.includes('黑方落子') && firstUserText.includes('白方落子') && firstUserText.includes('轮到白方落子'), 'merged first user keeps both event notices + hidden trigger')
+  assert.ok(firstUserText.indexOf('黑方落子') < firstUserText.indexOf('轮到白方落子'), 'event notice precedes trigger in merged text')
+  assert.ok(firstUserText.indexOf('白方落子') < firstUserText.indexOf('轮到白方落子'), 'second event notice precedes trigger')
+  const secondUserText = typeof reqMessages[2].content === 'string' ? reqMessages[2].content : JSON.stringify(reqMessages[2].content)
+  assert.ok(secondUserText.includes('第二轮提问'), 'second turn question preserved')
+  assert.equal(typeof reqMessages.at(-1).content, 'string', 'final question is plain string')
+  assert.ok(reqMessages.at(-1).content.includes('继续'))
+  // 失败回复后的 notice 事件也要保留，且严格交替
   const failedReply = { id: 'a-fail', role: 'assistant', blocks: [], status: 'error', stopReason: 'error', createdAt: 9, model: 'probe-model', usage: {} }
   const noticeAfterFail = { ...noticeEvent, id: 'u-after-fail', content: '[FROM app:五子棋 · 3D] 事件未配对｜事件未配对描述', createdAt: 10, notice: { app: 'gomoku-3d', appName: '五子棋 · 3D', name: '事件未配对', description: '事件未配对描述', text: '事件未配对', kind: 'move' } }
   const req2 = reply.toRequestMessages([noticeEvent, failedReply, noticeAfterFail], { id: 'u-now2', role: 'user', content: '问', files: [], createdAt: 11 })
   assert.ok(JSON.stringify(req2).includes('事件未配对'), 'notice event survives adjacent failed reply')
   assert.equal(JSON.stringify(req2).includes('AI 落子在'), false)
+  const roles2 = rolesOf(req2)
+  for (let i = 1; i < roles2.length; i += 1) {
+    assert.notEqual(roles2[i], roles2[i - 1], `req2 roles alternate: ${JSON.stringify(roles2)}`)
+  }
+  assert.equal(roles2[0], 'user', 'starts with user')
+  assert.equal(roles2.at(-1), 'user', 'ends with current question (user)')
+  // 含块（tool_result）的 user 消息相邻合并时保留块结构，不拆散 tool_result
+  const blockHistory = [
+    { ...noticeEvent, id: 'u-n1', content: '事件A', notice: { ...noticeEvent.notice, name: '事件A' } },
+    { ...noticeEvent, id: 'u-n2', content: '事件B', notice: { ...noticeEvent.notice, name: '事件B' } },
+  ]
+  const req3 = reply.toRequestMessages(blockHistory, { id: 'u-now3', role: 'user', content: '问3', files: [], createdAt: 12 })
+  const roles3 = rolesOf(req3)
+  assert.deepEqual(roles3, ['user'], 'consecutive trailing user messages merged into one')
+  // prefix（续写）：最后一条 assistant 文本保留且不产生连续 assistant
+  const prefix = { id: 'a-pref', role: 'assistant', blocks: [{ type: 'text', text: '已在生成' }], status: 'streaming', createdAt: 13, model: 'probe-model', usage: {}, prefix: true }
+  const req4 = reply.toRequestMessages(history, { id: 'u-now4', role: 'user', content: '续写', files: [], createdAt: 14 }, prefix)
+  const roles4 = rolesOf(req4)
+  for (let i = 1; i < roles4.length; i += 1) {
+    assert.notEqual(roles4[i], roles4[i - 1], `prefixed roles alternate: ${JSON.stringify(roles4)}`)
+  }
   host.stopAllMiniAppsInSession(Sdup)
-  console.log('OK 10: P2-4 duplicate requestId → CHAT_FAILED；P2-5 notice 事件卡保留进模型上下文')
+  console.log('OK 10: P2-4 duplicate requestId → CHAT_FAILED；P2-5 notice 事件卡保留进模型上下文；P1-新C 严格 user/assistant 交替')
 }
 
 // ---------------------------------------------------------------------------

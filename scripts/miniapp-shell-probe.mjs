@@ -664,9 +664,14 @@ const HTML_EDIT = `<!doctype html>
   const partial = await lintBridge.lintForHtml(HTML_EDIT)
   assert.equal(partial.available, false, 'runner error → available:false')
   assert.equal(partial.error, 'biome wasm init failed', 'LintResult.error preserved in summary')
+  // P2-新A：runner 返回被取代结果 {diagnostics:[], superseded:true} → 不得伪装成干净结果
+  lintBridge.setLintRunner(async () => ({ diagnostics: [], superseded: true }))
+  const superseded = await lintBridge.lintForHtml(HTML_EDIT)
+  assert.equal(superseded.available, false, 'superseded lint → available:false')
+  assert.equal(superseded.error, 'LINT_SUPERSEDED', 'superseded error preserved')
   // 恢复
   lintBridge.setLintRunner(async () => ({ diagnostics: [] }))
-  console.log('OK 3: lint 自动返回形状（0 诊断/不可用/截断/范围过滤/runner throw→available:false）')
+  console.log('OK 3: lint 自动返回形状（0 诊断/不可用/截断/范围过滤/runner throw→available:false/superseded→available:false）')
 }
 
 // ===========================================================================

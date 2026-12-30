@@ -8,6 +8,7 @@ import type {
   TextBlockParam,
   ToolResultParam,
   ToolUseParam,
+  UserContentPart,
 } from '../api/types.js'
 import type {
   AssistantMessage,
@@ -397,19 +398,6 @@ export const toAssistantParams = (reply: AssistantMessage): MessageParam[] => {
   return messages
 }
 
-/** 历史中会进入请求上下文的轮次：提问后紧跟可用回答的才保留 */
-export const getContextRounds = (history: Message[]): [UserMessage, AssistantMessage][] => {
-  const rounds: [UserMessage, AssistantMessage][] = []
-  for (let i = 0; i + 1 < history.length; i++) {
-    const [user, reply] = [history[i], history[i + 1]]
-    if (user.role === 'user' && isUsableReply(reply)) {
-      rounds.push([user, reply])
-      i++
-    }
-  }
-  return rounds
-}
-
 export type ContextTurn =
   | { notices: UserMessage[]; question: UserMessage; reply: AssistantMessage }
   | { notices: UserMessage[]; question: null; reply: null }
@@ -449,8 +437,51 @@ export const getContextTurns = (history: Message[]): ContextTurn[] => {
 }
 
 /**
+ * P1-新C：合并相邻的同角色 user 消息为一条，保持请求消息严格 user/assistant 交替
+ * （事件卡 + 触发/提问是连续 user 消息；严格 Anthropic 兼容网关要求交替）。
+ * 文本拼成 `text1\n\ntext2`；含内容块时合并为块数组，文本块并入（不拆开 tool_result 结构）。
+ */
+const mergeAdjacentUserMessages = (messages: MessageParam[]): MessageParam[] => {
+  const merged: MessageParam[] = []
+  for (const message of messages) {
+    const prev = merged[merged.length - 1]
+    if (!prev || prev.role !== 'user' || message.role !== 'user') {
+      merged.push(message)
+      continue
+    }
+    const prevContent = prev.content
+    const curContent = message.content
+    const prevIsBlocks = Array.isArray(prevContent)
+    const curIsBlocks = Array.isArray(curContent)
+    if (!prevIsBlocks && !curIsBlocks) {
+      const combined = [prevContent, curContent].filter((text) => text !== '').join('\n\n')
+      merged[merged.length - 1] = { role: 'user', content: combined }
+      continue
+    }
+    const toBlocks = (content: string | UserContentPart[]): UserContentPart[] => {
+      if (Array.isArray(content)) {
+        return content
+      }
+      return content === '' ? [] : [{ type: 'text', text: content }]
+    }
+    let blocks = [...toBlocks(prevContent), ...toBlocks(curContent)]
+    // 合并后的连续纯文本块不必拆分（但保留 tool_result / image 结构）
+    if (blocks.length === 0) {
+      blocks = []
+    }
+    if (blocks.length === 1 && blocks[0]?.type === 'text') {
+      merged[merged.length - 1] = { role: 'user', content: blocks[0].text }
+      continue
+    }
+    merged[merged.length - 1] = { role: 'user', content: blocks }
+  }
+  return merged
+}
+
+/**
  * 把会话转成请求的 messages：只保留「提问 + 有回答的回复」成对的轮次（前置 notice 事件卡保留），
- * 最后接上本轮提问。失败或没有回答的轮次不进上下文（notice 事件卡除外）。续写时末尾再带上本轮 assistant 前缀。
+ * 最后接上本轮提问；相邻同角色 user 合并，保持严格交替。失败或没有回答的轮次不进上下文
+ * （notice 事件卡除外）。续写时末尾再带上本轮 assistant 前缀。
  */
 export const toRequestMessages = (
   history: Message[],
@@ -476,6 +507,7 @@ export const toRequestMessages = (
     messages.push(...toAssistantParams(turn.reply))
   }
   messages.push(toUserParam(question, resolveFile))
+  const finalMessages = mergeAdjacentUserMessages(messages)
   if (prefix?.prefix) {
     const assistant = toAssistantParams(prefix)
     // 只有文本前缀才有意义；含工具调用时不能作为续写前缀
@@ -483,11 +515,11 @@ export const toRequestMessages = (
     if (tail && tail.role === 'assistant' && typeof tail.content !== 'string') {
       const hasTool = tail.content.some((block) => block.type === 'tool_use')
       if (!hasTool) {
-        messages.push(tail)
+        finalMessages.push(tail)
       }
     }
   }
-  return messages
+  return finalMessages
 }
 
 /** 思考用时（秒），至少 1 秒 */

@@ -38,6 +38,8 @@ export type LintResult = {
   durationMs?: number
   /** 部分/整体检查失败时的错误摘要（不得丢弃，配合 available:false） */
   error?: string
+  /** 并发 lint 被更新请求取代（新结果优先，本结果诊断被丢弃；不得当作干净结果） */
+  superseded?: boolean
 }
 
 export type LintRunner = (html: string) => Promise<LintResult> | LintResult
@@ -116,12 +118,15 @@ export const runLint = async (html: string): Promise<{ available: boolean; resul
       raw && typeof raw.error === 'string' && raw.error.trim() !== ''
         ? raw.error.trim().slice(0, 300)
         : undefined
+    // P2-新A：被更新请求取代的结果不是干净结果（诊断为被丢弃，不能当作 count:0）
+    const superseded = raw?.superseded === true
+    const error = engineError ?? (superseded ? 'LINT_SUPERSEDED' : undefined)
     return {
-      available: engineError === undefined,
+      available: error === undefined,
       result: {
         diagnostics: list,
         ...(typeof raw?.durationMs === 'number' ? { durationMs: raw.durationMs } : {}),
-        ...(engineError !== undefined ? { error: engineError } : {}),
+        ...(error !== undefined ? { error } : {}),
       },
     }
   } catch (error) {
