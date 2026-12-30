@@ -8,8 +8,8 @@
 import type { DBSchema } from 'idb'
 
 export const CHAT_DEMO_DB_NAME = 'chat-demo'
-/** v12：新增 products / orders / deliveries / goodsKeys（零存储本地交易） */
-export const CHAT_DEMO_DB_VERSION = 12
+/** v13：分块消息/消息索引/压缩摘要（sessionChunks/messageIndex/sessionCompactions）+ 零存储本地交易（products/orders/deliveries/goodsKeys） */
+export const CHAT_DEMO_DB_VERSION = 13
 
 export type LocalProductRecord = {
   id: string
@@ -138,5 +138,11 @@ export const ensureChatDemoSchema = (
   }
   if (!db.objectStoreNames.contains('goodsKeys')) {
     db.createObjectStore('goodsKeys', { keyPath: 'accountId' })
+  }
+  // 自动压缩分块存储（v13）：键 `${sessionId}\u0000${chunkIndex}` 等，使用 keyPath 'key'
+  for (const name of ['sessionChunks', 'messageIndex', 'sessionCompactions'] as const) {
+    if (!db.objectStoreNames.contains(name)) {
+      db.createObjectStore(name, { keyPath: 'key' })
+    }
   }
 }

@@ -12,6 +12,7 @@ import type {
 import { HIVE_ENABLED, getGatewayConfig, getModelOption, useRuntimeConfig } from '../config.js'
 import { useSettings } from '../settings.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
+import { INITIAL_WINDOW_CHUNKS, MAX_WINDOW_CHUNKS } from './chunking.js'
 import * as db from './db.js'
 import {
   clearAllDrafts,
@@ -24,12 +25,22 @@ import {
   applyEvent,
   canContinueReply,
   settleReply,
+  prependPinnedSummary,
+  toCompactionSummaryText,
   toRequestMessages,
   toolResultContent,
   type InlineFilePart,
 } from './reply.js'
 import { getFileViewType, isAcceptedExt, isImage, resolveMimeType } from '../attachments.js'
-import { buildThinkingFields, trimMessagesForContext } from './context.js'
+import { buildTemperatureField, buildThinkingFields, trimMessagesForContext } from './context.js'
+import {
+  loadCompactionConfig,
+  markJobFailed,
+  planCompaction,
+  runCompactionJob,
+  type CompactionConfig,
+} from './compaction.js'
+import { isSummaryUsable, loadOlderContextHistory } from './contextBuilder.js'
 import {
   actionForToolName,
   bridgeMessage,
@@ -79,6 +90,7 @@ import {
   type Message,
   type ReplyBlock,
   type Session,
+  type SequencedMessage,
   type SessionSummary,
   type UserMessage,
   type UserNotice,
@@ -88,8 +100,6 @@ import {
 const DEFAULT_SYSTEM_PROMPT = '该助手为 DeepSeek，由深度求索公司创造。'
 /** 保留最近打开的详情；当前会话、生成中及尚未成功保存的会话不淘汰。 */
 const SESSION_CACHE_LIMIT = 5
-/** 单轮请求默认最大输出 token（含思考） */
-const DEFAULT_MAX_TOKENS = 8192
 /** 一次回复里最多允许的客户端工具往返轮数 */
 const MAX_TOOL_ROUNDS = 8
 /** 文本附件内联上限（字符） */
@@ -169,6 +179,163 @@ let accessSequence = 0
 let historyEpoch = 0
 let initTask: Promise<void> | undefined
 const sessionLoads = new Map<string, { promise: Promise<void> }>()
+/** 进行中的后台压缩任务（每会话最多一个；不占 streaming、不阻塞用户发送）。 */
+const compactionTasks = new Map<string, { controller: AbortController; promise: Promise<void> }>()
+/** 自动压缩开关/阈值（localStorage 可调；探针可经 setCompactionConfigForTest 调整内存配置）。 */
+let compactionConfigOverride: CompactionConfig | null = null
+const currentCompactionConfig = (): CompactionConfig =>
+  compactionConfigOverride ?? loadCompactionConfig()
+const maxContextTokensFor = (): number | null => {
+  const config = getGatewayConfig()
+  const option = config ? getModelOption(config, config.model) : undefined
+  return option?.maxContextTokens ?? null
+}
+const abortCompaction = (sessionId: string) => {
+  const task = compactionTasks.get(sessionId)
+  if (task) {
+    task.controller.abort()
+  }
+}
+const abortAllCompactions = () => {
+  for (const id of [...compactionTasks.keys()]) {
+    abortCompaction(id)
+  }
+}
+
+/**
+ * 后台压缩执行：占位后调用 runCompactionJob；成功/失败/中止分别更新内存会话与持久化摘要。
+ * 不修改 streaming，不追加用户可见消息；完成后只更新 activeCompaction/compactionJob/compactionCount。
+ */
+const runBackgroundCompaction = (sessionId: string, job: NonNullable<Session['compactionJob']>): void => {
+  if (compactionTasks.has(sessionId)) {
+    return
+  }
+  const controller = new AbortController()
+  const epoch = historyEpoch
+  const promise = (async () => {
+    const result = await runCompactionJob(sessionId, job, { signal: controller.signal })
+    if (epoch !== historyEpoch || deletingSessions.has(sessionId)) {
+      return
+    }
+    if (result.ok) {
+      updateSession(sessionId, (session) => {
+        const record = result.record
+        return {
+          ...session,
+          activeCompaction: {
+            ordinal: record.ordinal,
+            id: record.id,
+            fromSeq: record.covers.fromSeq,
+            toSeq: record.covers.toSeq,
+            fromMessageId: record.covers.fromMessageId,
+            toMessageId: record.covers.toMessageId,
+            createdAt: record.createdAt,
+          },
+          compactionJob: null,
+          compactionCount: Math.max(session.compactionCount ?? 0, record.ordinal),
+        }
+      })
+    } else if (!result.aborted) {
+      const failed = await markJobFailed(sessionId, job, result.error)
+      if (epoch === historyEpoch) {
+        updateSession(sessionId, (session) =>
+          session.compactionJob && session.compactionJob.id === job.id
+            ? { ...session, compactionJob: failed }
+            : session
+        )
+      }
+    }
+  })().catch((error: unknown) => {
+    db.reportStorageError('compact session')(error)
+  })
+  compactionTasks.set(sessionId, { controller, promise })
+  void promise.finally(() => {
+    if (compactionTasks.get(sessionId)?.controller === controller) {
+      compactionTasks.delete(sessionId)
+    }
+    // 压缩结束（成功/失败）后如仍有未完成作业，延后到下一次回复完成或加载会话再评估。
+    if (!getStreamController(sessionId) && !deletingSessions.has(sessionId)) {
+      trimSessionCache()
+    }
+  })
+}
+
+/**
+ * 检查并启动后台压缩：条件满足 → 快照作业写内存与持久化，然后异步运行。
+ * 仅在回复完成落盘后或会话加载恢复时调用；压缩中/流式中/已有作业时不重复启动。
+ */
+const maybeStartCompaction = (sessionId: string): void => {
+  if (get().importingHistory || deletingSessions.has(sessionId)) {
+    return
+  }
+  if (compactionTasks.has(sessionId) || getStreamController(sessionId)) {
+    return
+  }
+  const session = getSession(sessionId)
+  if (!session) {
+    return
+  }
+  const config = currentCompactionConfig()
+  if (!config.enabled) {
+    return
+  }
+  if (session.compactionJob) {
+    // 失败/残留作业：以同一快照重试（幂等）；仅在没有进行中任务时调度一次。
+    if (session.compactionJob.status === 'failed' && !compactionTasks.has(sessionId)) {
+      scheduleCompactionResume(sessionId)
+    }
+    return
+  }
+  const plan = planCompaction(session, {
+    config,
+    maxContextTokens: maxContextTokensFor(),
+  })
+  if (!plan.ready) {
+    return
+  }
+  const job = plan.job
+  updateSession(sessionId, (current) => ({ ...current, compactionJob: job }))
+  void db
+    .setCompactionJob(sessionId, job)
+    .catch(db.reportStorageError('save compaction job'))
+    .finally(() => {
+      runBackgroundCompaction(sessionId, job)
+    })
+}
+
+/** 会话加载后恢复未完成作业：pending/running/failed 均按同一快照幂等重跑。 */
+const scheduleCompactionResume = (sessionId: string): void => {
+  if (get().importingHistory || deletingSessions.has(sessionId)) {
+    return
+  }
+  if (getStreamController(sessionId)) {
+    return
+  }
+  const session = getSession(sessionId)
+  const job = session?.compactionJob
+  if (!job || compactionTasks.has(sessionId)) {
+    return
+  }
+  // 将其标记为 running（持久化）后运行；刷新中断的 running 作业在加载时按 pending 处理。
+  const resumed: NonNullable<Session['compactionJob']> = { ...job, status: 'running' }
+  updateSession(sessionId, (current) => ({ ...current, compactionJob: resumed }))
+  void db
+    .setCompactionJob(sessionId, resumed)
+    .catch(db.reportStorageError('resume compaction job'))
+    .finally(() => {
+      runBackgroundCompaction(sessionId, resumed)
+    })
+}
+
+/** 探针/测试：注入压缩配置（null 恢复 localStorage）；返回生效配置。 */
+export const setCompactionConfigForTest = (config: Partial<CompactionConfig> | null): CompactionConfig => {
+  if (config === null) {
+    compactionConfigOverride = null
+  } else {
+    compactionConfigOverride = { ...currentCompactionConfig(), ...config }
+  }
+  return currentCompactionConfig()
+}
 
 const touchSession = (id: string) => sessionAccess.set(id, ++accessSequence)
 
@@ -227,7 +394,14 @@ const updateReply = (sessionId: string, reply: AssistantMessage) =>
     ...session,
     messages: session.messages.map((message) =>
       message.id === reply.id
-        ? { ...reply, parentId: message.parentId, selectedChildId: message.selectedChildId }
+        ? {
+            ...reply,
+            parentId: message.parentId,
+            selectedChildId: message.selectedChildId,
+            ...(typeof (message as { seq?: number }).seq === 'number'
+              ? { seq: (message as { seq?: number }).seq }
+              : {}),
+          }
         : message
     ),
   }))
@@ -357,6 +531,8 @@ export const initChat = (): Promise<void> => {
   set({ initError: false })
   initTask = (async () => {
     try {
+      // v11 旧整文档会话惰性一次性迁移为分块存储（逐会话独立事务，失败保留旧文档下次重试）。
+      await db.migrateLegacySessions().catch(db.reportStorageError('migrate legacy sessions'))
       const summaries = await db.loadSessionSummaries()
       if (epoch === historyEpoch) {
         set({ ready: true, sessions: sortSessions(summaries) })
@@ -390,7 +566,8 @@ const ensureSessionLoaded = (id: string): Promise<void> => {
   sessionLoads.set(id, load)
   load.promise = (async () => {
     try {
-      const stored = await db.loadSession(id)
+      // 分页加载：只加载最近 INITIAL_WINDOW_CHUNKS 块（≤64 条）；内存窗口有上限。
+      const window = await db.loadSessionWindow(id, { chunkLimit: INITIAL_WINDOW_CHUNKS })
       if (epoch !== historyEpoch || sessionLoads.get(id) !== load) {
         return
       }
@@ -398,9 +575,10 @@ const ensureSessionLoaded = (id: string): Promise<void> => {
       if (!summary) {
         return
       }
-      if (!stored) {
+      if (!window) {
         throw new Error(`Session ${id} is missing from local storage`)
       }
+      const stored = window.session
       const settled = settleInterrupted(normalizeSession(stored))
       const session = sameSummary(settled, summary) ? settled : { ...settled, ...summary }
       touchSession(id)
@@ -409,6 +587,8 @@ const ensureSessionLoaded = (id: string): Promise<void> => {
         persist(id)
       }
       trimSessionCache()
+      // 存在未完成压缩作业（刷新/崩溃残留或失败）：按快照幂等重跑。
+      scheduleCompactionResume(id)
     } catch (error) {
       if (epoch === historyEpoch && sessionLoads.get(id) === load) {
         set((state) => ({ sessionLoadErrors: { ...state.sessionLoadErrors, [id]: true } }))
@@ -454,6 +634,7 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
     for (const controller of Object.values(get().streaming)) {
       controller.abort()
     }
+    abortAllCompactions()
     await Promise.all(deletionTasks)
     historyEpoch += 1
     initTask = undefined
@@ -505,6 +686,100 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
     }
   }
 }
+
+/**
+ * 加载更早消息（分页）：从当前窗口起点向前加载 maxChunks 块，合并进内存窗口；
+ * 窗口超过 MAX_WINDOW_CHUNKS 时丢弃最旧块（内存有界）。
+ */
+export const loadEarlierMessages = async (sessionId: string, maxChunks = 2): Promise<boolean> => {
+  if (get().importingHistory || deletingSessions.has(sessionId)) {
+    return false
+  }
+  const session = getSession(sessionId)
+  if (!session) {
+    return false
+  }
+  const windowStartSeq = session.windowStartSeq ?? 1
+  if (windowStartSeq <= 1) {
+    return false
+  }
+  const older = await db.loadMessagesBefore(sessionId, windowStartSeq, maxChunks)
+  if (older.messages.length === 0) {
+    return false
+  }
+  if (deletingSessions.has(sessionId) || !getSession(sessionId)) {
+    return false
+  }
+  updateSession(sessionId, (current) => {
+    const existing = new Set(current.messages.map((message) => message.id))
+    const merged = [
+      ...older.messages.filter((message) => !existing.has(message.id)),
+      ...current.messages,
+    ].sort(
+      (a, b) =>
+        ((a as SequencedMessage).seq ?? 0) - ((b as SequencedMessage).seq ?? 0)
+    )
+    // 内存窗口上限：最多保留最近 MAX_WINDOW_CHUNKS 块（384 条）；丢弃最旧块后 windowStartSeq 前移
+    // （丢弃部分仍在磁盘，可再次按页加载）。
+    const maxMessages = MAX_WINDOW_CHUNKS * 32
+    const bounded = merged.length > maxMessages ? merged.slice(merged.length - maxMessages) : merged
+    return {
+      ...current,
+      messages: bounded,
+      windowStartSeq: ((bounded[0] as SequencedMessage | undefined)?.seq ?? 1),
+    }
+  })
+  trimSessionCache()
+  return true
+}
+
+/**
+ * 时间跳转：定位包含（或最近早于）timestamp 的块并加载其附近窗口（替换当前内存窗口）。
+ * 返回是否成功定位（没有消息返回 false）。
+ */
+export const jumpToTime = async (sessionId: string, timestamp: number): Promise<boolean> => {
+  if (get().importingHistory || deletingSessions.has(sessionId)) {
+    return false
+  }
+  if (!getSession(sessionId)) {
+    return false
+  }
+  const located = await db.locateWindowByTime(sessionId, timestamp, 1)
+  if (!located || located.messages.length === 0) {
+    return false
+  }
+  if (deletingSessions.has(sessionId) || !getSession(sessionId)) {
+    return false
+  }
+  updateSession(sessionId, (current) => ({
+    ...current,
+    messages: located.messages,
+    windowStartSeq: located.windowStartSeq,
+  }))
+  return true
+}
+
+/** 会话窗口加载状态（供 UI 显示「加载更早」按钮与压缩计数）。 */
+export const getWindowMeta = (sessionId: string): {
+  windowStartSeq: number
+  hasMoreBefore: boolean
+  totalMessages: number
+  compactionCount: number
+} | null => {
+  const session = getSession(sessionId)
+  if (!session) {
+    return null
+  }
+  const windowStartSeq = session.windowStartSeq ?? 1
+  return {
+    windowStartSeq,
+    hasMoreBefore: windowStartSeq > 1,
+    totalMessages: session.totalMessages ?? session.messages.length,
+    compactionCount: session.compactionCount ?? session.activeCompaction?.ordinal ?? 0,
+  }
+}
+
+export { MAX_WINDOW_CHUNKS }
 
 export const newChat = () => {
   if (!get().importingHistory) {
@@ -1513,37 +1788,85 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     const inlineFiles = await prepareInlineFiles(request, controller.signal)
     const resolveFile = (file: FileAttachment): InlineFilePart | null =>
       inlineFiles.get(file.id) ?? null
-    const baseMessages = toRequestMessages(
-      request.history,
-      request.question,
-      request.prefix,
-      resolveFile
-    )
     const systemParts = [DEFAULT_SYSTEM_PROMPT]
     if (config.systemPrompt) {systemParts.push(config.systemPrompt)}
     if (request.system) {systemParts.push(request.system)}
     const miniAppContext = miniAppSystemContext(sessionId)
-    if (miniAppContext) {
-      systemParts.push(miniAppContext)
-    }
+    if (miniAppContext) {systemParts.push(miniAppContext)}
     const system = systemParts.join('\n\n')
     const search = initial.search ?? false
     const tools = buildTools(search, sessionId)
     const model = config.model
     const modelOption = getModelOption(config, model)
-    // 用户思考开关开启且当前模型配置了合法 thinkingEffort 时，随请求带 output_config.effort；
-    // 开关关闭或无强度配置保持原行为（每轮工具循环使用同一份字段）
+    // 用户思考开关开启且当前模型配置了合法 thinkingEffort/thinkingBudgetTokens 时透传；
+    // temperature（含 0）配置存在时始终透传；开关关闭只发 thinking disabled。
     const thinking = initial.thinking ?? false
-    const thinkingFields = buildThinkingFields(thinking, modelOption?.thinkingEffort)
+    const thinkingFields = buildThinkingFields(
+      thinking,
+      modelOption?.thinkingEffort,
+      modelOption?.thinkingBudgetTokens,
+      request.maxTokens
+    )
+    const temperatureField = buildTemperatureField(modelOption?.temperature)
     const maxContextTokens = modelOption?.maxContextTokens ?? null
     // 固定开销（系统提示词 + 工具定义 JSON）计入上下文预算
     const overheadChars = system.length + (tools.length > 0 ? JSON.stringify(tools).length : 0)
     const overheadText = 'x'.repeat(overheadChars)
-
-    let roundMessages: MessageParam[] = trimMessagesForContext(baseMessages, {
+    // 上下文 = [隐藏压缩摘要 C_k（若有）, seq > covers.toSeq 的未压缩可见路径轮次, 当前问题]；
+    // 内存窗口不含更早消息（分页）时，按预算从分块存储回溯加载更早的未压缩轮次；
+    // 摘要作为 pinned 前缀永不裁剪，且不整会话加载。
+    let summaryText: string | undefined
+    let coverToSeq = 0
+    // 上下文历史以完整可见路径为准（调用时 history 是窗口内可见路径；若消息超出窗口/来自存储
+    // 回溯加载，则按完整可见路径过滤摘要覆盖区 + 保留当前问题与续写前缀）。
+    let history = request.history
+    const liveSession = getSession(sessionId)
+    if (liveSession) {
+      if (isSummaryUsable(liveSession)) {
+        const active = liveSession.activeCompaction
+        if (active) {
+          const record = await db.getCompactionRecord(sessionId, active.ordinal)
+          if (record && record.content.trim()) {
+            summaryText = record.content
+            coverToSeq = active.toSeq
+          }
+        }
+      }
+    }
+    // 分页窗口只含最近消息：窗口外更早的未压缩历史（seq ∈ (coverToSeq, windowStartSeq)）按
+    // 上下文预算从分块存储回溯加载（有界，不整会话加载）。摘要覆盖区内的历史不再加载。
+    if (liveSession && (liveSession.windowStartSeq ?? 1) > 1) {
+      const older = await loadOlderContextHistory(
+        sessionId,
+        liveSession,
+        coverToSeq,
+        maxContextTokens
+      )
+      const windowSeq = new Set(history.map((message) => (message as SequencedMessage).seq))
+      const extra = older.filter(
+        (message) => !windowSeq.has((message as SequencedMessage).seq)
+      )
+      history = [...extra, ...history]
+    }
+    if (coverToSeq > 0) {
+      // 窗口内历史被摘要覆盖的部分替换为摘要（摘要作为 pinned 首位；仅保留 seq > covers.toSeq）。
+      history = history.filter(
+        (message) => ((message as SequencedMessage).seq ?? 0) > coverToSeq
+      )
+    }
+    const baseMessages = toRequestMessages(history, request.question, request.prefix, resolveFile)
+    // 隐藏摘要 C_k 作为 pinned 前缀：计入固定开销，永不随轮次裁剪（含工具循环多轮）。
+    const pinnedSummary = summaryText ? toCompactionSummaryText(summaryText) : undefined
+    const budgetOverheadEvents = pinnedSummary
+      ? `${overheadText}${'x'.repeat(pinnedSummary.length)}`
+      : overheadText
+    let contextMessages: MessageParam[] = trimMessagesForContext(baseMessages, {
       maxContextTokens,
-      overheadText,
+      overheadText: budgetOverheadEvents,
     })
+    let roundMessages: MessageParam[] = pinnedSummary
+      ? prependPinnedSummary(contextMessages, pinnedSummary)
+      : contextMessages
     for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
       const startIndex = reply.blocks.length
       const blockIndexes = new Map<number, number>()
@@ -1552,7 +1875,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         system,
         messages: roundMessages,
         ...thinkingFields,
-        max_tokens: request.maxTokens ?? DEFAULT_MAX_TOKENS,
+        ...temperatureField,
+        max_tokens: thinkingFields.maxTokens,
         ...(tools.length > 0 ? { tools } : {}),
       }
       const events = streamMessage(config.apiKey, config.baseUrl, body, controller.signal)
@@ -1624,15 +1948,19 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         break
       }
       // 工具循环新增的消息同样计入 maxContextTokens 预算：
-      // 保留本轮完整配对（assistant tool_use + user tool_result），超预算时由裁剪函数整轮保护当前轮
-      roundMessages = trimMessagesForContext(
+      // 保留本轮完整配对（assistant tool_use + user tool_result），超预算时由裁剪函数整轮保护当前轮；
+      // 裁剪作用于不含摘要的 contextMessages（摘要计入开销并在此后重新 pinned），摘要永不丢弃。
+      contextMessages = trimMessagesForContext(
         [
-          ...roundMessages,
+          ...contextMessages,
           { role: 'assistant', content: assistantContent },
           { role: 'user', content: executed.results },
         ],
-        { maxContextTokens, overheadText }
+        { maxContextTokens, overheadText: budgetOverheadEvents }
       )
+      roundMessages = pinnedSummary
+        ? prependPinnedSummary(contextMessages, pinnedSummary)
+        : contextMessages
     }
   } catch (error) {
     if (controller.signal.aborted) {
@@ -1680,6 +2008,11 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     // P1-5：已删除会话不再因流结束被重新加入后台运行
     if (sessionExists) {
       noteSessionActivity(sessionId)
+    }
+    // 回复完成落盘后检查自动压缩（异步后台任务，不占 streaming、不阻塞下一次发送）。
+    if (!controller.signal.aborted) {
+      // 延迟到下一次事件循环，确保未完成的上一次压缩任务清理完毕（finally 回调先于此处执行）。
+      setTimeout(() => maybeStartCompaction(sessionId), 0)
     }
   }
 }

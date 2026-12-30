@@ -435,4 +435,11 @@ export const zh = {
   miniAppStashHint: '收起后小程序仍在后台运行（保活）',
   toolStepScreenshotAlt: '{name} 截图',
   miniAppShotSize: '截图 {width}×{height}',
+  loadEarlierMessages: '加载更早消息',
+  loadEarlierLoading: '加载中…',
+  loadEarlierFailed: '加载更早消息失败',
+  jumpToTimeLabel: '跳转到时间',
+  jumpToTimePlaceholder: '输入时间（如 2026-12-30）',
+  jumpToTimeFailed: '该时间附近没有可跳转的消息',
+  compactedNotice: '已压缩 {count} 段历史',
 } as const

@@ -154,15 +154,84 @@ export type AssistantMessage = MessageBranch & {
 
 export type Message = UserMessage | AssistantMessage
 
+/** 消息的追加序号（会话内单调递增；表面数据与压缩覆盖范围的索引锚点）。 */
+export type SequencedMessage = Message & { seq?: number }
+
+/** 压缩摘要覆盖的表面区间（seq 闭区间 + 首尾消息 id + 轮次范围）。 */
+export type CompactionCovers = {
+  fromSeq: number
+  toSeq: number
+  fromMessageId: string
+  toMessageId: string
+  turnFrom: number
+  turnTo: number
+  messageCount: number
+}
+
+/** 隐藏压缩摘要记录（C_k；不对用户展示，但作为模型上下文前缀）。 */
+export type CompactionRecord = {
+  id: string
+  sessionId: string
+  ordinal: number
+  content: string
+  covers: CompactionCovers
+  /** 生成该摘要时使用的上一摘要序号（0 表示无前序摘要） */
+  baseOrdinal: number
+  model: string | null
+  createdAt: number
+  source: 'auto' | 'manual'
+}
+
+/** 持久化的异步压缩作业（快照不可变；刷新/崩溃后按同一快照幂等重跑）。 */
+export type CompactionJob = {
+  id: string
+  baseOrdinal: number
+  fromSeq: number
+  toSeq: number
+  fromMessageId: string
+  toMessageId: string
+  turnFrom: number
+  turnTo: number
+  createdAt: number
+  attempt: number
+  status: 'pending' | 'running' | 'failed'
+  error?: string
+}
+
+/** 会话当前生效的压缩摘要引用（仅元数据，正文按需读取）。 */
+export type ActiveCompactionRef = {
+  ordinal: number
+  id: string
+  fromSeq: number
+  toSeq: number
+  fromMessageId: string
+  toMessageId: string
+  createdAt: number
+}
+
 export type Session = {
   id: string
   title: string
   createdAt: number
   updatedAt: number
-  /** 包含所有分支的消息，按创建顺序存储。 */
+  /** 当前内存窗口内的消息（可能只含最近若干块；另有全部分支按块存在 IndexedDB）。 */
   messages: Message[]
   /** undefined 表示线性消息列表；null 表示空会话。 */
   rootMessageId?: string | null
+  /** 当前可见路径的末端消息 id（分页窗口回溯可见路径的锚点）。 */
+  leafMessageId?: string | null
+  /** 窗口首条消息的 seq；>1 表示还有更早消息可按页加载。 */
+  windowStartSeq?: number
+  /** 会话表面消息总数（含窗口外与分支兄弟版本）。 */
+  totalMessages?: number
+  /** 会话内已分配的最大追加序号 seq。 */
+  lastSeq?: number
+  /** 当前生效的隐藏压缩摘要引用（仅元数据）。 */
+  activeCompaction?: ActiveCompactionRef
+  /** 尚未完成的压缩作业（存在则加载/回复后恢复重跑；null 表示显式清除）。 */
+  compactionJob?: CompactionJob | null
+  /** 已生成的压缩摘要总数（用于展示与清理）。 */
+  compactionCount?: number
 }
 
 /** 会话列表元数据；消息只在打开会话时加载。 */

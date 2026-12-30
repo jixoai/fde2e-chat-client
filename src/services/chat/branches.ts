@@ -1,23 +1,19 @@
-import type { Message, Session } from './types.js'
+import type { Message, SequencedMessage, Session } from './types.js'
+import { normalizeSessionRecord, visiblePathFromLeaf } from './chunking.js'
 
-/** 将线性消息列表规范化为单分支，保留消息 ID、内容及时间。 */
-export const normalizeSession = (session: Session): Session =>
-  session.rootMessageId !== undefined
-    ? session
-    : {
-        ...session,
-        rootMessageId: session.messages[0]?.id ?? null,
-        messages: session.messages.map((message, index, messages) => ({
-          ...message,
-          parentId: messages[index - 1]?.id ?? null,
-          selectedChildId: messages[index + 1]?.id,
-        })),
-      }
+/** 将线性消息列表规范化为单分支，保留消息 ID、内容、时间与追加序号 seq。 */
+export const normalizeSession = (session: Session): Session => normalizeSessionRecord(session)
 
-/** 展示内容与请求上下文共用当前选中的分支路径。 */
+/**
+ * 展示内容与请求上下文共用当前选中的分支路径。
+ * 分页窗口内可能不含 root：优先按 leafMessageId 沿 parentId 回溯；旧文档无 leaf 时按 root 前进。
+ */
 export const getVisibleMessages = (session: Session): Message[] => {
   if (session.rootMessageId === undefined) {
     return session.messages
+  }
+  if (session.leafMessageId) {
+    return visiblePathFromLeaf(session.messages, session.leafMessageId)
   }
   const byId = new Map(session.messages.map((message) => [message.id, message]))
   const path: Message[] = []
@@ -32,6 +28,32 @@ export const getVisibleMessages = (session: Session): Message[] => {
     id = message.selectedChildId ?? null
   }
   return path
+}
+
+/** 从 startId 沿 selectedChildId 走到窗口内可见链的末端；链走出窗口时 complete=false。 */
+const followSelectedChain = (
+  messages: Message[],
+  startId: string | null | undefined
+): { id: string | null; complete: boolean } => {
+  const byId = new Map(messages.map((message) => [message.id, message]))
+  let id = startId ?? null
+  const seen = new Set<string>()
+  while (id && !seen.has(id)) {
+    seen.add(id)
+    const message = byId.get(id)
+    if (!message) {
+      return { id, complete: false }
+    }
+    const next = message.selectedChildId
+    if (!next) {
+      return { id, complete: true }
+    }
+    if (!byId.has(next)) {
+      return { id, complete: false }
+    }
+    id = next
+  }
+  return { id, complete: false }
 }
 
 export type MessageVersions = { ids: string[]; index: number }
@@ -73,7 +95,10 @@ export const buildMessageVersions = (
   return unchanged ? previous : versions
 }
 
-/** 新消息挂在指定父节点下，并选择新分支；原节点与其后续对话保持不变。 */
+/**
+ * 新消息挂在指定父节点下，并选择新分支；原节点与其后续对话保持不变。
+ * 新消息分配会话内单调追加序号（seq = 当前 lastSeq + 1 …），并推进 leafMessageId/totalMessages/lastSeq。
+ */
 export const appendBranch = (
   original: Session,
   parentId: string | null,
@@ -84,17 +109,30 @@ export const appendBranch = (
   if (!first) {
     return session
   }
+  const baseSeq = Math.max(
+    session.lastSeq ?? 0,
+    session.totalMessages ?? 0,
+    ...session.messages.map((message) => (message as SequencedMessage).seq ?? 0)
+  )
+  const sequenced = messages.map((message, index) => ({
+    ...message,
+    seq: baseSeq + index + 1,
+  })) as (Message & { seq: number })[]
+  const lastNew = sequenced[sequenced.length - 1] as Message & { seq: number }
   return {
     ...session,
     rootMessageId: parentId === null ? first.id : session.rootMessageId,
+    leafMessageId: lastNew.id,
+    lastSeq: lastNew.seq,
+    totalMessages: (session.totalMessages ?? session.messages.length) + sequenced.length,
     messages: [
       ...session.messages.map((message) =>
         message.id === parentId ? { ...message, selectedChildId: first.id } : message
       ),
-      ...messages.map((message, index) => ({
+      ...sequenced.map((message, index) => ({
         ...message,
-        parentId: messages[index - 1]?.id ?? parentId,
-        selectedChildId: messages[index + 1]?.id,
+        parentId: sequenced[index - 1]?.id ?? parentId,
+        selectedChildId: sequenced[index + 1]?.id,
       })),
     ],
   }
@@ -107,11 +145,17 @@ export const selectVersion = (original: Session, messageId: string): Session => 
   if (!message || !getVisibleMessages(session).some((item) => item.parentId === message.parentId)) {
     return original
   }
+  const messages = session.messages.map((item) =>
+    item.id === message.parentId ? { ...item, selectedChildId: message.id } : item
+  )
+  const followed = followSelectedChain(messages, message.id)
+  // 分支在窗口外延续（窗口只含最近块）时，以窗口内可达的最深节点作为可见路径末端
+  // （阶段 2 分页分支限制：窗外延续部分需重新加载窗口后可见）。
+  const leafMessageId = followed.id ?? session.leafMessageId
   return {
     ...session,
     rootMessageId: message.parentId === null ? message.id : session.rootMessageId,
-    messages: session.messages.map((item) =>
-      item.id === message.parentId ? { ...item, selectedChildId: message.id } : item
-    ),
+    leafMessageId,
+    messages,
   }
 }

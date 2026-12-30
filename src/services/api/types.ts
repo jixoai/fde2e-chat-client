@@ -168,13 +168,18 @@ export type ClientToolDef = {
 
 export type ToolDef = ServerWebSearchTool | ClientToolDef
 
+/** 思考块：budget_tokens 为最大思考量（Anthropic 兼容字段，需 1024 ≤ budget < max_tokens） */
+export type ThinkingParam = { type: 'enabled' | 'disabled'; budget_tokens?: number }
+
 export type CreateMessageRequest = {
   model: ChatModel
   system?: string
   messages: MessageParam[]
-  thinking: { type: 'enabled' | 'disabled' }
+  thinking: ThinkingParam
   /** Anthropic 标准思考强度字段（Magpie 在 deepseek host 识别 output_config.effort）；仅模型配置了 thinkingEffort 且思考开启时携带 */
   output_config?: { effort?: ThinkingEffort }
+  /** 采样温度（0..1）；仅模型配置了 temperature 时携带（0 为合法显式值） */
+  temperature?: number
   tools?: ToolDef[]
   max_tokens?: number
 }

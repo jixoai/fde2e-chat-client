@@ -20,13 +20,27 @@ const backupFileName = (date: Date) => `deepseek_data-${formatDate(date)}.zip`
 /** 导出为历史会话导出格式的 ZIP，可再次导入。 */
 export const exportHistory = (): Promise<{ name: string; blob: Blob }> =>
   enqueueBackup(async () => {
-    // 列表和已加载内容保留导出开始时的快照；未打开的会话逐条读取，不填满详情缓存。
+    // 分页存储下内存缓存只含窗口：导出以磁盘完整会话为准，并合并当前窗口里尚未落盘的最新消息。
     const { sessions, sessionCache } = useChatStore.getState()
     async function* readSessions(): AsyncGenerator<Session> {
       for (const summary of sessions) {
-        const session = Object.hasOwn(sessionCache, summary.id)
+        const stored = await db.loadSession(summary.id)
+        const cached = Object.hasOwn(sessionCache, summary.id)
           ? sessionCache[summary.id]
-          : await db.loadSession(summary.id)
+          : undefined
+        let session: Session | undefined
+        if (stored && cached) {
+          const byId = new Map(stored.messages.map((message) => [message.id, message]))
+          for (const message of cached.messages) {
+            byId.set(message.id, message)
+          }
+          const merged = [...byId.values()].sort(
+            (a, b) => ((a as { seq?: number }).seq ?? 0) - ((b as { seq?: number }).seq ?? 0)
+          )
+          session = { ...stored, ...cached, messages: merged, totalMessages: Math.max(stored.totalMessages ?? 0, merged.length) }
+        } else {
+          session = stored ?? cached
+        }
         if (!session) {
           throw new Error(`History session disappeared during export: ${summary.id}`)
         }

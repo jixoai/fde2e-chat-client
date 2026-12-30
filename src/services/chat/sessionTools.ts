@@ -20,6 +20,14 @@ import {
 import { getInstanceRecord, getSessionInstances, type MiniAppInstance } from '../miniapp/host.js'
 import { SESSION_INBOX_FROM, SESSION_INBOX_TOPIC } from '../events/someevents.js'
 import { MAX_WAITING_INPUT_PROMPT } from './sessionStatus.js'
+import * as db from './db.js'
+import {
+  getSessionMessage,
+  querySessionMessages,
+  SessionQueryError,
+  QUERY_MAX_LIMIT,
+} from './sessionQuery.js'
+
 
 const str = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
 
@@ -43,14 +51,58 @@ const runningAppsFor = (sessionId: string) =>
     }
   })
 
-const sessionItem = (session: { id: string; title: string; updatedAt: number }, streaming: Record<string, unknown>) => ({
-  sessionId: session.id,
-  title: session.title,
-  updatedAt: session.updatedAt,
-  background: isBackgroundSession(session.id),
-  streaming: Object.prototype.hasOwnProperty.call(streaming, session.id),
-  runningApps: runningAppsFor(session.id),
-})
+const sessionItem = async (
+  session: {
+    id: string
+    title: string
+    updatedAt: number
+    totalMessages?: number
+    lastSeq?: number
+    activeCompaction?: {
+      ordinal: number
+      fromSeq: number
+      toSeq: number
+      createdAt: number
+    }
+    compactionJob?: unknown
+    compactionCount?: number
+  },
+  streaming: Record<string, unknown>
+) => {
+  let totalMessages = session.totalMessages
+  let lastSeq = session.lastSeq
+  let compacted = session.compactionCount !== undefined || session.activeCompaction !== undefined
+  let active = session.activeCompaction
+  let jobPending = Boolean(session.compactionJob)
+  if (totalMessages === undefined || lastSeq === undefined || !compacted) {
+    const summary = await db.getStoredSummary(session.id).catch(() => undefined)
+    if (summary) {
+      totalMessages ??= summary.totalMessages
+      lastSeq ??= summary.lastSeq
+      compacted = true
+      active = active ?? summary.activeCompaction
+      jobPending = jobPending || Boolean(summary.compactionJob)
+    }
+  }
+  return {
+    sessionId: session.id,
+    title: session.title,
+    updatedAt: session.updatedAt,
+    background: isBackgroundSession(session.id),
+    streaming: Object.prototype.hasOwnProperty.call(streaming, session.id),
+    runningApps: runningAppsFor(session.id),
+    messageCount: totalMessages ?? 0,
+    lastSeq: lastSeq ?? 0,
+    compaction: compacted
+      ? {
+          activeOrdinal: active?.ordinal ?? 0,
+          activeCoversToSeq: active?.toSeq ?? 0,
+          compactedCount: active?.ordinal ?? 0,
+          jobPending,
+        }
+      : null,
+  }
+}
 
 const chatState = async () => {
   const chatStore = await import('./store.js')
@@ -114,7 +166,7 @@ export const createSessionTools = (): WebMcpTool[] => [
     name: 'session_list',
     source: 'custom',
     description:
-      '列出会话（默认全部；backgroundOnly=true 仅运行中会话）。返回 {items:[{sessionId,title,updatedAt,background,streaming,runningApps:[{instanceId,appId,name,status}]}], backgroundIds}。',
+      '列出会话（默认全部；backgroundOnly=true 仅运行中会话）。返回 {items:[{sessionId,title,updatedAt,background,streaming,runningApps:[{instanceId,appId,name,status}],messageCount,lastSeq,compaction:{activeOrdinal,activeCoversToSeq,compactedCount,jobPending}|null}], backgroundIds}。',
     inputSchema: {
       type: 'object',
       properties: { backgroundOnly: { type: 'boolean' } },
@@ -138,7 +190,9 @@ export const createSessionTools = (): WebMcpTool[] => [
             }
             return b.updatedAt - a.updatedAt
           })
-      const items = source.map((session) => sessionItem(session, state.streaming))
+      const items = await Promise.all(
+        source.map((session) => sessionItem(session, state.streaming))
+      )
       return {
         items,
         backgroundIds,
@@ -208,6 +262,100 @@ export const createSessionTools = (): WebMcpTool[] => [
       const wasStreaming = Object.prototype.hasOwnProperty.call(state.streaming, sessionId)
       chatStore.stopReply(sessionId)
       return { ok: true, sessionId, stopped: wasStreaming }
+    },
+  },
+  {
+    name: 'session_messages',
+    source: 'custom',
+    description:
+      '遍历查询指定会话的表面消息（用户输入与助手输出，按追加序号 seq 稳定排序；隐藏压缩摘要不在其中）。每次最多 200 条（limit 1..200，默认 50），返回 {sessionId,order,total,returned,hasMore,nextCursor,prevCursor,messages:[{seq,id,role,createdAt,chars,preview}]}。游标：nextCursor 自包含，直接传回 cursor 继续翻页；也支持锚点 afterSeq/beforeSeq/afterId/beforeId（ID 游标经消息索引解析）、since/until（时间过滤，按 (createdAt,seq) 稳定续读，返回的 nextCursor 自带过滤）；锚点互斥；非法参数返回 error=E_VALIDATION。sessionId 缺省=当前工具循环会话 ctx.sessionId 或活跃会话；不存在返回 SESSION_NOT_FOUND。返回体按字节预算自适应（≤8KB），游标始终完整。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', minLength: 1, maxLength: 128 },
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+        cursor: { type: 'string', maxLength: 512 },
+        afterSeq: { type: 'integer', minimum: 0 },
+        beforeSeq: { type: 'integer', minimum: 0 },
+        afterId: { type: 'string', maxLength: 128 },
+        beforeId: { type: 'string', maxLength: 128 },
+        since: { type: 'number', minimum: 0 },
+        until: { type: 'number', minimum: 0 },
+        order: { type: 'string', enum: ['asc', 'desc'] },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
+    execute: async (args, ctx) => {
+      const chatStore = await chatState()
+      const state = chatStore.useChatStore.getState()
+      const explicit = str(args.sessionId)
+      const sessionId = explicit || ctx?.sessionId || state.activeId || ''
+      if (!sessionId) {
+        return { error: 'SESSION_NOT_FOUND', message: '当前没有可查询的会话' }
+      }
+      if (!state.sessions.some((session) => session.id === sessionId)) {
+        return { error: 'SESSION_NOT_FOUND', message: '会话不存在', sessionId }
+      }
+      try {
+        return await querySessionMessages({
+          sessionId,
+          limit: typeof args.limit === 'number' ? args.limit : undefined,
+          cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
+          afterSeq: typeof args.afterSeq === 'number' ? args.afterSeq : undefined,
+          beforeSeq: typeof args.beforeSeq === 'number' ? args.beforeSeq : undefined,
+          afterId: str(args.afterId) || undefined,
+          beforeId: str(args.beforeId) || undefined,
+          since: typeof args.since === 'number' ? args.since : undefined,
+          until: typeof args.until === 'number' ? args.until : undefined,
+          order: args.order === 'desc' ? 'desc' : args.order === 'asc' ? 'asc' : undefined,
+        })
+      } catch (error) {
+        if (error instanceof SessionQueryError) {
+          return { error: error.code, message: error.message, sessionId }
+        }
+        throw error
+      }
+    },
+  },
+  {
+    name: 'session_message_get',
+    source: 'custom',
+    description:
+      `读取指定会话的单条表面消息全文（含工具调用/附件元数据，脱敏不含密钥）。参数 sessionId（缺省同 session_messages）、messageId 或 seq（二选一）。返回 {sessionId,seq,id,role,createdAt,status?,chars,text,truncated,attachments?/toolCalls?}；超长文本截断（truncated:true）；不存在返回 MESSAGE_NOT_FOUND；参数非法 E_VALIDATION。最多 ${QUERY_MAX_LIMIT} 条仅适用分页工具；单条 ≤8KB。`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', minLength: 1, maxLength: 128 },
+        messageId: { type: 'string', maxLength: 128 },
+        seq: { type: 'integer', minimum: 1 },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
+    execute: async (args, ctx) => {
+      const chatStore = await chatState()
+      const state = chatStore.useChatStore.getState()
+      const explicit = str(args.sessionId)
+      const sessionId = explicit || ctx?.sessionId || state.activeId || ''
+      if (!sessionId) {
+        return { error: 'SESSION_NOT_FOUND', message: '当前没有可查询的会话' }
+      }
+      if (!state.sessions.some((session) => session.id === sessionId)) {
+        return { error: 'SESSION_NOT_FOUND', message: '会话不存在', sessionId }
+      }
+      try {
+        return await getSessionMessage({
+          sessionId,
+          messageId: str(args.messageId) || undefined,
+          seq: typeof args.seq === 'number' ? args.seq : undefined,
+        })
+      } catch (error) {
+        if (error instanceof SessionQueryError) {
+          return { error: error.code, message: error.message, sessionId }
+        }
+        throw error
+      }
     },
   },
   {
@@ -315,6 +463,8 @@ export const SESSION_TOOL_NAMES = [
   'session_stop',
   'session_set_background',
   'session_request_user_input',
+  'session_messages',
+  'session_message_get',
 ] as const
 
 export { useBackgroundSessions, SESSION_INBOX_FROM }

@@ -9,23 +9,81 @@ import { isThinkingEffort, type MessageParam, type ThinkingEffort } from '../api
  */
 export const CHARS_PER_TOKEN = 2
 
+/** 模型配置的最大思考量合法区间（与 Hive 契约一致）。 */
+export const THINKING_BUDGET_MIN = 1024
+export const THINKING_BUDGET_MAX = 1000000
+
+/** 默认输出上限（与 store.DEFAULT_MAX_TOKENS 一致，独立常量避免循环依赖）。 */
+const BASE_MAX_TOKENS = 8192
+/** 思考预算之外为可见回答预留的余量（Anthropic 要求 budget_tokens < max_tokens）。 */
+const THINKING_RESPONSE_HEADROOM = 4096
+
 /**
- * 思考请求字段：开关开启且模型配置了合法 thinkingEffort 时同时带 thinking enabled 与
- * output_config.effort（Anthropic 标准字段；Magpie 在 deepseek host 识别 output_config.effort）；
- * 开关关闭时仅 thinking disabled（不带 output_config）；无强度配置保持原行为。
+ * 计算请求 max_tokens 与可用思考预算：
+ * - 显式 maxTokens 优先；缺省时 max(8192, budget + 4096)（保证 > budget_tokens）；
+ * - 预算仅在 1024 ≤ budget < max_tokens 时可用，否则省略 budget_tokens（保持 thinking enabled）。
+ */
+export const resolveThinkingBudget = (
+  budgetTokens: number | null | undefined,
+  requestMaxTokens?: number
+): { maxTokens: number; usableBudget: number | null } => {
+  const validBudget =
+    typeof budgetTokens === 'number' &&
+    Number.isInteger(budgetTokens) &&
+    budgetTokens >= THINKING_BUDGET_MIN &&
+    budgetTokens <= THINKING_BUDGET_MAX
+      ? budgetTokens
+      : null
+  const maxTokens =
+    typeof requestMaxTokens === 'number' && requestMaxTokens > 0
+      ? requestMaxTokens
+      : validBudget !== null
+        ? Math.max(BASE_MAX_TOKENS, validBudget + THINKING_RESPONSE_HEADROOM)
+        : BASE_MAX_TOKENS
+  const usableBudget = validBudget !== null && validBudget < maxTokens ? validBudget : null
+  return { maxTokens, usableBudget }
+}
+
+export type ThinkingFields = {
+  thinking: { type: 'enabled' | 'disabled'; budget_tokens?: number }
+  output_config?: { effort: ThinkingEffort }
+  maxTokens: number
+}
+
+/**
+ * 思考请求字段：
+ * - 开关关闭：仅 thinking disabled（不带 output_config / budget_tokens）；
+ * - 开关开启：thinking enabled；合法 thinkingEffort 带 output_config.effort（Anthropic 标准字段，
+ *   Magpie 在 deepseek host 识别）；合法且可满足的 thinkingBudgetTokens 带 thinking.budget_tokens；
+ *   两者独立共存，无配置时保持原行为。
  */
 export const buildThinkingFields = (
   thinking: boolean,
-  effort?: ThinkingEffort | null
-): { thinking: { type: 'enabled' | 'disabled' }; output_config?: { effort: ThinkingEffort } } => {
+  effort?: ThinkingEffort | null,
+  budgetTokens?: number | null,
+  requestMaxTokens?: number
+): ThinkingFields => {
+  const { maxTokens, usableBudget } = resolveThinkingBudget(budgetTokens, requestMaxTokens)
   if (!thinking) {
-    return { thinking: { type: 'disabled' } }
+    return { thinking: { type: 'disabled' }, maxTokens }
   }
+  const thinkingField: { type: 'enabled'; budget_tokens?: number } = { type: 'enabled' }
+  if (usableBudget !== null) {
+    thinkingField.budget_tokens = usableBudget
+  }
+  const fields: ThinkingFields = { thinking: thinkingField, maxTokens }
   if (isThinkingEffort(effort)) {
-    return { thinking: { type: 'enabled' }, output_config: { effort } }
+    fields.output_config = { effort }
   }
-  return { thinking: { type: 'enabled' } }
+  return fields
 }
+
+/** 构造请求 temperature 字段：仅配置了 0..1 数值时携带（0 为合法显式值）。 */
+export const buildTemperatureField = (temperature: number | null | undefined): { temperature?: number } =>
+  typeof temperature === 'number' && Number.isFinite(temperature) && temperature >= 0 && temperature <= 1
+    ? { temperature }
+    : {}
+
 
 /** 估算一段文本的 token 数（空串为 0） */
 export const estimateTextTokens = (text: string): number =>

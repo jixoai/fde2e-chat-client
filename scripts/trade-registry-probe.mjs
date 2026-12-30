@@ -94,8 +94,8 @@ process.on('exit', () => {
   rmSync(entry, { force: true })
 })
 
-// 1. 垫片注册语义：trade_* (21) + someevents_* (5) + miniapp_* (14) + session_* (5) + contacts_* (8) + dm_* (10) = 63
-assert.equal(registry.getRegisteredTools().length, 63, "trade(21)+someevents(5)+miniapp(14)+session(5)+contacts(8)+dm(10) tools registered")
+// 1. 垫片注册语义：trade_* (21) + someevents_* (5) + miniapp_* (14: 8 管理 + read_metadata/read_lines/replace/insert/append/screenshot) + session_* (7: list/send/stop/set_background/request_user_input/messages/message_get) + contacts_* (8: list/get/add/remove/my_card/pending/accept/reject) + dm_* (10) = 65
+assert.equal(registry.getRegisteredTools().length, 65, "trade(21)+someevents(5)+miniapp(14)+session(7)+contacts(8)+dm(10) tools registered")
 const names = registry.getRegisteredTools().map((t) => t.name)
 for (const name of miniappManager.MINIAPP_MANAGER_TOOL_NAMES) {
   assert.ok(names.includes(name), `missing miniapp tool ${name}`)
@@ -544,5 +544,5 @@ assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result
 }
 
 globalThis.fetch = originalFetch
-assert.equal(names.length, 63, "tool count = 21 trade + 5 someevents + 14 miniapp + 5 session + 8 contacts + 10 dm")
+assert.equal(names.length, 65, "tool count = 21 trade + 5 someevents + 14 miniapp + 7 session + 8 contacts + 10 dm")
 console.log('PROBE PASS: registry/tools/events/bridge checks ok; tool count =', names.length)

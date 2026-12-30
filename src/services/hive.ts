@@ -40,6 +40,35 @@ export type ChatModelOption = {
   displayName?: string
   thinkingEffort?: ThinkingEffort | null
   maxContextTokens?: number | null
+  /** 采样温度 0..1（0 为合法显式值）；null/缺省未设置 */
+  temperature?: number | null
+  /** 最大思考量 thinking.budget_tokens（1024..1000000 整数）；null/缺省未设置 */
+  thinkingBudgetTokens?: number | null
+}
+
+/** 模型参数约束（与 Hive 契约一致）。 */
+export const THINKING_BUDGET_MIN = 1024
+export const THINKING_BUDGET_MAX = 1000000
+
+/** 归一化 temperature：有限数 0..1 才有效，其余忽略。 */
+export const normalizeTemperature = (value: unknown): number | null => {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) {
+    return null
+  }
+  return value
+}
+
+/** 归一化 thinkingBudgetTokens：1024..1000000 整数才有效，其余忽略。 */
+export const normalizeThinkingBudgetTokens = (value: unknown): number | null => {
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    value < THINKING_BUDGET_MIN ||
+    value > THINKING_BUDGET_MAX
+  ) {
+    return null
+  }
+  return value
 }
 
 /** 模型列表条目原始形态：字符串（仅 id）或结构化对象 */
@@ -94,6 +123,14 @@ export const normalizeModelConfigs = (input: unknown): ChatModelOption[] => {
         ) {
           // 与 Hive 契约一致：正整数 1..10000000
           option.maxContextTokens = Math.min(record.maxContextTokens, 10000000)
+        }
+        const temperature = normalizeTemperature(record.temperature)
+        if (temperature !== null) {
+          option.temperature = temperature
+        }
+        const budget = normalizeThinkingBudgetTokens(record.thinkingBudgetTokens)
+        if (budget !== null) {
+          option.thinkingBudgetTokens = budget
         }
       }
     }

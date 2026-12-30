@@ -2,12 +2,13 @@
  * Probe-only in-memory `idb` replacement.
  *
  * Supports multiple object stores per database and keyPath capture from the
- * upgrade callback (openDB(name, version, { upgrade(db) { db.createObjectStore(...) } })
+ * upgrade callback (openDB(name, version, { upgrade(db, oldVersion, newVersion, tx) { db.createObjectStore(...) } })
  * → db.getAll(store)/get(store,key)/put(store,value)/delete(store,key)/transaction).
  * Also supports client-scoped databases for simulating two browser profiles in one
  * Node process: when `globalThis.__IDB_CLIENT__` is set, each client gets an isolated
  * copy of every database (same probe convention as `fetch`/`localStorage` mocks).
  *
+ * Also counts store puts/getAll/getAllKeys on `globalThis.__IDB_MOCK_STATS__` (auto-compact probe).
  * Back-compat: single-store usage (miniapp storage) keeps working; `__resetIdb()` clears all.
  */
 type KeyPath = string
@@ -15,6 +16,23 @@ type Store = Map<unknown, unknown>
 type Database = { stores: Map<string, Store>; keyPaths: Map<string, KeyPath>; versions: Map<string, number> }
 
 const databases = new Map<string, Database>()
+
+type IdbStats = {
+  puts: Record<string, number>
+  getAll: Record<string, number>
+  getAllKeys: Record<string, number>
+}
+const stats = (): IdbStats => {
+  const g = globalThis as { __IDB_MOCK_STATS__?: IdbStats }
+  if (!g.__IDB_MOCK_STATS__) {
+    g.__IDB_MOCK_STATS__ = { puts: {}, getAll: {}, getAllKeys: {} }
+  }
+  return g.__IDB_MOCK_STATS__
+}
+const bump = (kind: keyof IdbStats, storeName: string) => {
+  const s = stats()
+  s[kind][storeName] = (s[kind][storeName] ?? 0) + 1
+}
 
 export const __resetIdb = (): void => {
   databases.clear()
@@ -64,9 +82,24 @@ type CursorRecord = { value: unknown; key: unknown; primaryKey: unknown; continu
 
 const storeHandle = (db: Database, storeName: string) => {
   const s = () => storeFor(db, storeName)
+  const indexStub = {
+    count: async (_key: unknown) => 0,
+    getAll: async () => [],
+    get: async () => undefined,
+    getKey: async () => undefined,
+    getAllKeys: async () => [],
+    openCursor: async () => null,
+  }
   return {
-    getAll: async () => [...s().values()].map((v) => structuredClone(v)),
-    getAllKeys: async () => [...s().keys()],
+    indexNames: { contains: (_name: string) => false },
+    getAll: async () => {
+      bump('getAll', storeName)
+      return [...s().values()].map((v) => structuredClone(v))
+    },
+    getAllKeys: async () => {
+      bump('getAllKeys', storeName)
+      return [...s().keys()]
+    },
     get: async (key: unknown) => {
       if (!s().has(key)) {
         return undefined
@@ -74,6 +107,7 @@ const storeHandle = (db: Database, storeName: string) => {
       return structuredClone(s().get(key))
     },
     put: async (value: unknown) => {
+      bump('puts', storeName)
       s().set(keyOf(db, storeName, value), structuredClone(value))
       return keyOf(db, storeName, value)
     },
@@ -92,66 +126,34 @@ const storeHandle = (db: Database, storeName: string) => {
       s().clear()
     },
     count: async () => s().size,
-    index: (indexName: string) => ({
-      getAll: async (query?: unknown) => {
-        const values = [...s().values()] as Array<Record<string, unknown>>
-        if (query === undefined) {
-          return values.map((v) => structuredClone(v))
+    index: (_indexName: string) => indexStub,
+    openCursor: async (_range?: unknown, direction?: string) => {
+      // Only default (ascending) and 'prev' cursor directions are needed.
+      const entries = [...s().entries()].sort((a, b) => {
+        if (a[0] === b[0]) return 0
+        return String(a[0]) < String(b[0]) ? -1 : 1
+      })
+      if (direction === 'prev') {
+        entries.reverse()
+      }
+      let position = 0
+      const makeCursor = (): CursorRecord | null => {
+        if (position >= entries.length) {
+          return null
         }
-        return values
-          .filter((v) => {
-            const field = (v as { [k: string]: unknown })[indexName]
-            if (Array.isArray(field)) {
-              return field.includes(query)
-            }
-            return field === query
-          })
-          .map((v) => structuredClone(v))
-      },
-      getAllKeys: async (query?: unknown) => {
-        const values = [...s().values()] as Array<Record<string, unknown>>
-        return values
-          .filter((v) => query === undefined || (v as { [k: string]: unknown })[indexName] === query)
-          .map((v) => keyOf(db, storeName, v))
-      },
-      count: async (query?: unknown) => {
-        const values = [...s().values()] as Array<Record<string, unknown>>
-        return values.filter((v) => query === undefined || (v as { [k: string]: unknown })[indexName] === query).length
-      },
-      openCursor: async (range?: unknown) => {
-        const all = [...s().entries()] as Array<[unknown, unknown]>
-        let list = all
-        if (range !== undefined) {
-          // 兼容 IDBKeyRange.only / bound 的 downlevel 对象：{ lower, upper, only }
-          const r = range as { only?: unknown; lower?: unknown; upper?: unknown }
-          if (r && 'only' in r && r.only !== undefined) {
-            list = all.filter(([, v]) => (v as { [k: string]: unknown })[indexName] === r.only)
-          } else if (r && ('lower' in r || 'upper' in r)) {
-            list = all.filter(([, v]) => {
-              const val = (v as { [k: string]: unknown })[indexName] as string | number
-              if (r.lower !== undefined && val < (r.lower as string | number)) return false
-              if (r.upper !== undefined && val > (r.upper as string | number)) return false
-              return true
-            })
-          }
+        const [key, value] = entries[position] as [unknown, unknown]
+        return {
+          key,
+          primaryKey: key,
+          value: structuredClone(value),
+          continue: async () => {
+            position += 1
+            return makeCursor()
+          },
         }
-        let idx = 0
-        const makeCursor = (): CursorRecord | null => {
-          if (idx >= list.length) {
-            return null
-          }
-          const [key, value] = list[idx] as [unknown, unknown]
-          idx += 1
-          return {
-            value: structuredClone(value),
-            key,
-            primaryKey: key,
-            continue: async () => makeCursor(),
-          }
-        }
-        return makeCursor()
-      },
-    }),
+      }
+      return makeCursor()
+    },
   }
 }
 
@@ -163,6 +165,7 @@ const createUpgradeDb = (db: Database) => ({
       db.keyPaths.set(name, options.keyPath)
     }
     return {
+      indexNames: { contains: (_name: string) => false },
       createIndex: (_indexName: string, _keyPath: string) => undefined,
     }
   },
@@ -185,6 +188,7 @@ const openDB = async (
   const handle = (storeName: string) => storeHandle(db, storeName)
   return {
     getAll: async (storeName: string) => handle(storeName).getAll(),
+    getAllKeys: async (storeName: string) => handle(storeName).getAllKeys(),
     get: async (storeName: string, key: unknown) => handle(storeName).get(key),
     put: async (storeName: string, value: unknown) => handle(storeName).put(value),
     add: async (storeName: string, value: unknown) => handle(storeName).add(value),
@@ -200,11 +204,19 @@ const openDB = async (
         store: {
           delete: async (key: unknown) => sh.delete(key),
           put: async (value: unknown) => sh.put(value),
+          add: async (value: unknown) => sh.add(value),
           get: async (key: unknown) => sh.get(key),
           getAll: async () => sh.getAll(),
           clear: async () => sh.clear(),
+          count: async () => sh.count(),
+          index: (name: string) => sh.index(name),
+          openCursor: async (range?: unknown, direction?: string) =>
+            sh.openCursor(range, direction),
         },
         objectStore: (storeName: string) => handle(storeName),
+        abort: () => {
+          // Best-effort abort: snapshot stores are not rolled back in the mock.
+        },
         done: Promise.resolve(),
       }
     },

@@ -447,4 +447,11 @@ export const en = {
   miniAppStashHint: 'Closing keeps the mini app running in the background',
   toolStepScreenshotAlt: '{name} screenshot',
   miniAppShotSize: 'Screenshot {width}×{height}',
+  loadEarlierMessages: 'Load earlier messages',
+  loadEarlierLoading: 'Loading…',
+  loadEarlierFailed: 'Failed to load earlier messages',
+  jumpToTimeLabel: 'Jump to time',
+  jumpToTimePlaceholder: 'Enter time (e.g. 2026-12-30)',
+  jumpToTimeFailed: 'No messages near that time',
+  compactedNotice: '{count} history segment(s) compacted',
 } satisfies Record<keyof typeof zh, string>

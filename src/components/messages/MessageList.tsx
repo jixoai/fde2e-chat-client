@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useTranslate } from '../../i18n/index.js'
 import { useIsMobile } from '../../app/viewport.js'
 import {
   buildMessageVersions,
   getVisibleMessages,
   type MessageVersions,
 } from '../../services/chat/branches.js'
-import { selectMessageVersion } from '../../services/chat/store.js'
+import { jumpToTime, loadEarlierMessages, selectMessageVersion } from '../../services/chat/store.js'
 import type { Session } from '../../services/chat/types.js'
 import { closeSearchPanel } from '../search/searchPanelState.js'
 import { AssistantMessage } from './AssistantMessage.js'
@@ -28,16 +29,24 @@ export const MessageList = ({
   footer: React.ReactNode
 }) => {
   const isMobile = useIsMobile()
+  const t = useTranslate()
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const stickyRef = useRef(true)
   const scrollTopRef = useRef(0)
   const restoreScrollRef = useRef<{ messageId: string; top: number } | null>(null)
+  const anchorTopRef = useRef<number | null>(null)
+  const [loadingEarlier, setLoadingEarlier] = useState(false)
+  const [jumpValue, setJumpValue] = useState('')
+  const [jumpError, setJumpError] = useState(false)
   // 协议 v3：hidden 通知仅供模型消费（如 AI 回合触发），只写会话/上下文，不在聊天消息列表渲染
   const allMessages = getVisibleMessages(session)
   const messages = allMessages.filter(
     (message) => !(message.role === 'user' && message.notice?.hidden === true)
   )
+  const windowStartSeq = session.windowStartSeq ?? 1
+  const hasMoreBefore = windowStartSeq > 1
+  const compactionCount = session.compactionCount ?? session.activeCompaction?.ordinal ?? 0
   const [previousVersions, setPreviousVersions] = useState(() =>
     buildMessageVersions(session, new Map())
   )
@@ -103,6 +112,68 @@ export const MessageList = ({
     [session.id, streaming]
   )
 
+  // 分页：加载更早消息（保持当前阅读位置锚定，不跳到底部）。
+  const loadEarlier = useCallback(async () => {
+    if (!hasMoreBefore || loadingEarlier) {
+      return
+    }
+    const el = scrollRef.current
+    anchorTopRef.current = el ? el.scrollTop : null
+    stickyRef.current = false
+    setLoadingEarlier(true)
+    try {
+      await loadEarlierMessages(session.id)
+    } finally {
+      setLoadingEarlier(false)
+    }
+  }, [hasMoreBefore, loadingEarlier, session.id])
+
+  // 加载更早后恢复滚动锚定（把原首条消息保持在原视口位置）。
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    const anchor = anchorTopRef.current
+    if (el && anchor !== null) {
+      anchorTopRef.current = null
+      el.scrollTop = anchor
+      scrollTopRef.current = el.scrollTop
+    }
+  }, [windowStartSeq])
+
+  // 时间跳转：解析输入时间，定位并加载目标时间附近窗口。
+  const jump = useCallback(async () => {
+    const raw = jumpValue.trim()
+    if (!raw) {
+      return
+    }
+    let ts: number
+    if (/^\d+$/.test(raw)) {
+      ts = Number(raw)
+    } else if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+      ts = Date.parse(`${raw}T00:00:00`)
+    } else {
+      ts = Date.parse(raw)
+    }
+    if (!Number.isFinite(ts)) {
+      setJumpError(true)
+      return
+    }
+    stickyRef.current = false
+    const ok = await jumpToTime(session.id, ts)
+    if (ok) {
+      setJumpError(false)
+      // 跳转后把视口定位到窗口首条（该时间附近），保持锚定。
+      requestAnimationFrame(() => {
+        const el = scrollRef.current
+        if (el) {
+          el.scrollTop = 0
+          scrollTopRef.current = 0
+        }
+      })
+    } else {
+      setJumpError(true)
+    }
+  }, [jumpValue, session.id])
+
   // 跨移动端断点时切换滚动层，并保持输入框及当前阅读位置。
   useLayoutEffect(() => {
     const el = scrollRef.current
@@ -134,6 +205,46 @@ export const MessageList = ({
       <div ref={isMobile ? undefined : scrollRef} className={styles.container}>
         <div ref={isMobile ? scrollRef : undefined} className={styles.scroll}>
           <div ref={contentRef} className={styles.column}>
+            {(hasMoreBefore || compactionCount > 0) && (
+              <div className={styles.toolbar}>
+                {hasMoreBefore && (
+                  <button
+                    type="button"
+                    className={styles.toolbarButton}
+                    disabled={loadingEarlier}
+                    onClick={() => void loadEarlier()}
+                  >
+                    {loadingEarlier ? t('loadEarlierLoading') : t('loadEarlierMessages')}
+                  </button>
+                )}
+                <input
+                  className={styles.timeInput}
+                  value={jumpValue}
+                  placeholder={t('jumpToTimePlaceholder')}
+                  aria-label={t('jumpToTimeLabel')}
+                  onChange={(event) => setJumpValue(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      void jump()
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className={styles.toolbarButton}
+                  onClick={() => void jump()}
+                >
+                  {t('jumpToTimeLabel')}
+                </button>
+                {jumpError && <span className={styles.toolbarButton}>{t('jumpToTimeFailed')}</span>}
+                {compactionCount > 0 && (
+                  <span className={styles.compactionBadge}>
+                    {t('compactedNotice', { count: compactionCount })}
+                  </span>
+                )}
+              </div>
+            )}
             {messages.map((message, index) =>
               message.role === 'user' ? (
                 <UserMessage

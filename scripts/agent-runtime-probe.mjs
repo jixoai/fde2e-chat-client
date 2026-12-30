@@ -222,9 +222,10 @@ config.useRuntimeConfig.setState({
   for (const name of sessionTools.SESSION_TOOL_NAMES) {
     assert.ok(names.includes(name), `missing ${name}`)
   }
-  // 工具数：21 trade + 5 someevents + 14 miniapp + 5 session + 7 html（chat store 注册）
-  //       + 8 contacts + 10 dm = 70
-  assert.equal(registry.getRegisteredTools().length, 70, 'tool count 70 (21 trade + 5 events + 14 miniapp + 5 session + 7 html + 8 contacts + 10 dm)')
+  // 工具数：21 trade（零存储本地交易）+ 5 someevents + 14 miniapp + 7 session（5 既有含
+  //       session_request_user_input + session_messages/session_message_get）+ 7 html（chat store 注册）
+  //       + 8 contacts（含 pending/accept/reject）+ 10 dm = 72
+  assert.equal(registry.getRegisteredTools().length, 72, 'tool count 72 (21 trade + 5 events + 14 miniapp + 7 session + 7 html + 8 contacts + 10 dm)')
   assert.ok(summaries.some((t) => t.name === 'miniapp_list' && t.source === 'custom'))
   console.log('OK 2: 注册表工具清单与 listTools 可见')
 }

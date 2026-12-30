@@ -1,9 +1,29 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
-import { toSessionSummary, type Session, type SessionSummary } from './types.js'
+import {
+  toSessionSummary,
+  type ActiveCompactionRef,
+  type CompactionJob,
+  type CompactionRecord,
+  type Message,
+  type Session,
+  type SessionSummary,
+} from './types.js'
 import { CHAT_DEMO_DB_NAME, CHAT_DEMO_DB_VERSION, ensureChatDemoSchema } from './schema.js'
+import {
+  CHUNK_SIZE,
+  chunkIndexForSeq,
+  chunkKey,
+  compactionKey,
+  messageIndexKey,
+  normalizeSessionRecord,
+  sessionChunkMeta,
+  visiblePathFromLeaf,
+  withSeq,
+  maxSeqOf,
+} from './chunking.js'
 
-/** IndexedDB 存储结构版本（与 trade 本地 store 共用 chat-demo schema）；新增或调整存储、索引时递增。 */
-const DB_VERSION = CHAT_DEMO_DB_VERSION
+/** IndexedDB 存储结构版本（与 trade 零存储本地交易共用 chat-demo schema；v13：分块消息/消息索引/压缩摘要）。 */
+export const DB_VERSION = CHAT_DEMO_DB_VERSION
 
 /** 文件原件按附件的本地 id 存储，所有引用同一 id 的消息共用一份；用于缩略图、打开查看，以及没有 serverId 时补传。 */
 export type StoredFile = {
@@ -11,11 +31,47 @@ export type StoredFile = {
   blob: Blob
 }
 
-/** 文件引用留在摘要中，删除会话时通过索引判断原件是否仍被引用。 */
-type StoredSessionSummary = SessionSummary & { fileIds: string[] }
+/** 带追加序号的存储消息（seq 为会话内单调追加序号：表面锚点与游标全序）。 */
+export type StoredMessage = Message & { seq: number }
+
+/** 每块 CHUNK_SIZE 条消息；chunkIndex=(seq-1)/CHUNK_SIZE。 */
+export type SessionChunk = {
+  key: string
+  sessionId: string
+  index: number
+  messages: StoredMessage[]
+  firstCreatedAt: number
+  lastCreatedAt: number
+}
+
+/** 按 messageId 定位所在块与偏移（ID 游标/单条读取）。 */
+export type MessageIndexEntry = {
+  key: string
+  sessionId: string
+  messageId: string
+  seq: number
+  chunkIndex: number
+  offset: number
+}
+
+/** 压缩摘要历史（仅磁盘；活跃摘要由 summary.activeCompaction 引用后按需读取）。 */
+export type StoredCompactionRecord = CompactionRecord & { key: string }
+
+/** 会话列表元数据；fileIds 用于删除会话时判断原件是否仍被引用。 */
+export type StoredSessionSummary = SessionSummary & {
+  fileIds: string[]
+  rootMessageId: string | null
+  leafMessageId: string | null
+  lastSeq: number
+  totalMessages: number
+  chunkCount: number
+  activeCompaction?: ActiveCompactionRef
+  compactionJob?: CompactionJob
+  compactionCount: number
+}
 
 interface ChatDB extends DBSchema {
-  /** 当前使用的会话，界面读写都在这里 */
+  /** 旧版整文档会话（v11 及以前）；惰性一次性迁移到分块存储后删除 */
   sessions: { key: string; value: Session }
   sessionSummaries: {
     key: string
@@ -24,6 +80,12 @@ interface ChatDB extends DBSchema {
   }
   /** 当前使用的文件原件 */
   files: { key: string; value: StoredFile }
+  /** 分块消息（v12） */
+  sessionChunks: { key: string; value: SessionChunk }
+  /** 消息 id → 块定位（v12） */
+  messageIndex: { key: string; value: MessageIndexEntry }
+  /** 隐藏压缩摘要 C_k（v12） */
+  sessionCompactions: { key: string; value: StoredCompactionRecord }
   /**
    * 历史导入的暂存：导入过程中会话与原件只写入这两个存储，`sessions` / `files` 保持不变；
    * 全部校验通过后在一个事务中替换正式数据并清空暂存，失败时只清空暂存。
@@ -34,16 +96,15 @@ interface ChatDB extends DBSchema {
 
 let dbPromise: Promise<IDBPDatabase<ChatDB>> | null = null
 
-const storedSummary = (session: Session): StoredSessionSummary => ({
-  ...toSessionSummary(session),
-  fileIds: [
-    ...new Set(
-      session.messages.flatMap((message) =>
-        message.role === 'user' ? message.files.map((file) => file.id) : []
-      )
-    ),
-  ],
-})
+export const getChunkCountFor = (lastSeq: number) => Math.ceil(Math.max(0, lastSeq) / CHUNK_SIZE)
+
+const fileIdsFromMessages = (messages: Message[]): string[] => [
+  ...new Set(
+    messages.flatMap((message) =>
+      message.role === 'user' ? message.files.map((file) => file.id) : []
+    )
+  ),
+]
 
 const abortTransaction = (tx: { abort(): void }) => {
   try {
@@ -57,7 +118,8 @@ const abortTransaction = (tx: { abort(): void }) => {
 const getDB = () =>
   (dbPromise ??= openDB<ChatDB>(CHAT_DEMO_DB_NAME, DB_VERSION, {
     upgrade(db, _oldVersion, _newVersion, tx) {
-      // 初始化当前格式需要的存储与索引（含本地交易 products/orders/deliveries/goodsKeys），不迁移旧消息。
+      // 初始化当前格式需要的存储与索引（含本地交易 products/orders/deliveries/goodsKeys 与
+      // 自动压缩分块 sessionChunks/messageIndex/sessionCompactions），统一由共享 schema 建表。
       ensureChatDemoSchema(db as unknown as Parameters<typeof ensureChatDemoSchema>[0], tx)
     },
   }).catch((error: unknown) => {
@@ -66,23 +128,488 @@ const getDB = () =>
     throw error
   }))
 
+/** 读取存盘摘要（含分块/压缩元数据）；不存在返回 undefined。 */
+export const getStoredSummary = async (
+  sessionId: string
+): Promise<StoredSessionSummary | undefined> =>
+  (await getDB()).get('sessionSummaries', sessionId)
+
+/** 读取单个块（查询/搬移使用）。 */
+export const getChunk = async (
+  sessionId: string,
+  chunkIndex: number
+): Promise<SessionChunk | undefined> =>
+  (await getDB()).get('sessionChunks', chunkKey(sessionId, chunkIndex))
+
+/** 读取消息索引项（ID 游标）。 */
+export const getMessageIndexEntry = async (
+  sessionId: string,
+  messageId: string
+): Promise<MessageIndexEntry | undefined> =>
+  (await getDB()).get('messageIndex', messageIndexKey(sessionId, messageId))
+
+const emptySummary = (session: Session): StoredSessionSummary => {
+  const meta = toSessionSummary(session)
+  return {
+    ...meta,
+    fileIds: [],
+    rootMessageId: session.rootMessageId ?? null,
+    leafMessageId: session.leafMessageId ?? null,
+    lastSeq: 0,
+    totalMessages: 0,
+    chunkCount: 0,
+    compactionCount: 0,
+  }
+}
+
+/**
+ * 把一条完整会话文档写成分块存储（单事务内）：块、消息索引、摘要。
+ * 用于 legacy 迁移与导入提交；不写 sessions 旧文档。
+ */
+type WritableTx = {
+  objectStore: (name: string) => {
+    put: (value: unknown) => Promise<unknown>
+    delete: (key: unknown) => Promise<unknown>
+  }
+}
+
+const writeFullSession = async (
+  tx: WritableTx,
+  doc: Session,
+  files?: StoredFile[]
+): Promise<StoredSessionSummary> => {
+  const t = tx
+  const normalized = normalizeSessionRecord(doc)
+  const sequenced = normalized.messages as StoredMessage[]
+  const chunkGroups = new Map<number, StoredMessage[]>()
+  for (const message of sequenced) {
+    const seq = message.seq
+    const index = chunkIndexForSeq(seq)
+    const group = chunkGroups.get(index)
+    if (group) {
+      group.push(message)
+    } else {
+      chunkGroups.set(index, [message])
+    }
+  }
+  for (const [index, messages] of chunkGroups) {
+    messages.sort((a, b) => a.seq - b.seq)
+    const chunk: SessionChunk = {
+      key: chunkKey(normalized.id, index),
+      sessionId: normalized.id,
+      index,
+      messages,
+      ...sessionChunkMeta(messages),
+    }
+    await t.objectStore('sessionChunks').put(chunk)
+    for (let offset = 0; offset < messages.length; offset += 1) {
+      const message = messages[offset] as StoredMessage
+      const entry: MessageIndexEntry = {
+        key: messageIndexKey(normalized.id, message.id),
+        sessionId: normalized.id,
+        messageId: message.id,
+        seq: message.seq,
+        chunkIndex: index,
+        offset,
+      }
+      await t.objectStore('messageIndex').put(entry)
+    }
+  }
+  for (const file of files ?? []) {
+    await t.objectStore('files').put(file)
+  }
+  const summary: StoredSessionSummary = {
+    ...toSessionSummary(normalized),
+    fileIds: fileIdsFromMessages(sequenced),
+    rootMessageId: normalized.rootMessageId ?? null,
+    leafMessageId: normalized.leafMessageId ?? null,
+    lastSeq: normalized.lastSeq ?? maxSeqOf(normalized.messages),
+    totalMessages: normalized.totalMessages ?? normalized.messages.length,
+    chunkCount: getChunkCountFor(normalized.lastSeq ?? maxSeqOf(normalized.messages)),
+    ...(normalized.activeCompaction ? { activeCompaction: normalized.activeCompaction } : {}),
+    ...(normalized.compactionJob ? { compactionJob: normalized.compactionJob } : {}),
+    compactionCount: normalized.compactionCount ?? 0,
+  }
+  await t.objectStore('sessionSummaries').put(summary)
+  return summary
+}
+
+/** 把一个 legacy 整文档会话迁移到分块存储（单事务；成功后删除旧文档）。 */
+const migrateLegacyDoc = async (doc: Session): Promise<StoredSessionSummary> => {
+  const db = await getDB()
+  const tx = db.transaction(
+    ['sessions', 'sessionChunks', 'messageIndex', 'sessionSummaries'],
+    'readwrite'
+  )
+  let summary: StoredSessionSummary | undefined
+  await Promise.all([
+    (async () => {
+      try {
+        summary = await writeFullSession(tx as unknown as WritableTx, doc)
+        await tx.objectStore('sessions').delete(doc.id)
+      } catch (error) {
+        abortTransaction(tx)
+        throw error
+      }
+    })(),
+    tx.done,
+  ])
+  return summary as StoredSessionSummary
+}
+
+/** 加载会话列表（只读摘要，不加载消息正文）。 */
 export const loadSessionSummaries = async (): Promise<SessionSummary[]> =>
   (await (await getDB()).getAll('sessionSummaries')).map(toSessionSummary)
 
-export const loadSession = async (id: string): Promise<Session | undefined> =>
-  (await getDB()).get('sessions', id)
+/**
+ * 把 v11 及以前残留的整文档 `sessions` 一次性迁移为分块存储（惰性：逐会话独立事务）。
+ * 返回迁移的会话数；无残留时为 0。初始化时调用一次即可。
+ */
+export const migrateLegacySessions = async (): Promise<number> => {
+  const db = await getDB()
+  const legacy = await db.getAll('sessions')
+  let migrated = 0
+  for (const doc of legacy) {
+    if (!doc || typeof doc.id !== 'string') {
+      continue
+    }
+    // 已有摘要说明该会话已被迁移/新写入（极端情况下旧文档残留），直接删除旧文档。
+    const existing = await db.get('sessionSummaries', doc.id)
+    if (existing) {
+      await db.delete('sessions', doc.id)
+      continue
+    }
+    await migrateLegacyDoc(doc)
+    migrated += 1
+  }
+  return migrated
+}
 
+/** 组装完整会话（导出/备份/兼容探针）；正常界面读取用 loadSessionWindow。 */
+export const loadSession = async (id: string): Promise<Session | undefined> => {
+  const db = await getDB()
+  const summary = await db.get('sessionSummaries', id)
+  if (!summary) {
+    const legacy = await db.get('sessions', id)
+    if (!legacy) {
+      return undefined
+    }
+    return normalizeSessionRecord(legacy)
+  }
+  const messages: StoredMessage[] = []
+  for (let index = 0; index < summary.chunkCount; index += 1) {
+    const chunk = await db.get('sessionChunks', chunkKey(id, index))
+    if (chunk) {
+      messages.push(...chunk.messages)
+    }
+  }
+  messages.sort((a, b) => a.seq - b.seq)
+  return {
+    id: summary.id,
+    title: summary.title,
+    createdAt: summary.createdAt,
+    updatedAt: summary.updatedAt,
+    messages,
+    rootMessageId: summary.rootMessageId,
+    leafMessageId: summary.leafMessageId,
+    windowStartSeq: messages[0]?.seq ?? 1,
+    totalMessages: summary.totalMessages,
+    lastSeq: summary.lastSeq,
+    ...(summary.activeCompaction ? { activeCompaction: summary.activeCompaction } : {}),
+    ...(summary.compactionJob ? { compactionJob: summary.compactionJob } : {}),
+    compactionCount: summary.compactionCount,
+  }
+}
+
+export type SessionWindow = {
+  session: Session
+  /** 窗口首条消息 seq；>1 表示磁盘上还有更早消息可按页加载 */
+  windowStartSeq: number
+  hasMoreBefore: boolean
+}
+
+const chunkRangeMessages = async (
+  db: IDBPDatabase<ChatDB>,
+  sessionId: string,
+  startChunk: number,
+  endChunk: number
+): Promise<StoredMessage[]> => {
+  const messages: StoredMessage[] = []
+  for (let index = startChunk; index <= endChunk; index += 1) {
+    const chunk = await db.get('sessionChunks', chunkKey(sessionId, index))
+    if (chunk) {
+      messages.push(...chunk.messages)
+    }
+  }
+  messages.sort((a, b) => a.seq - b.seq)
+  return messages
+}
+
+const buildWindowSession = (
+  summary: StoredSessionSummary,
+  messages: StoredMessage[],
+  hasMoreBefore: boolean
+): SessionWindow => ({
+  session: {
+    id: summary.id,
+    title: summary.title,
+    createdAt: summary.createdAt,
+    updatedAt: summary.updatedAt,
+    messages,
+    rootMessageId: summary.rootMessageId,
+    leafMessageId: summary.leafMessageId,
+    windowStartSeq: messages[0]?.seq ?? 1,
+    totalMessages: summary.totalMessages,
+    lastSeq: summary.lastSeq,
+    ...(summary.activeCompaction ? { activeCompaction: summary.activeCompaction } : {}),
+    ...(summary.compactionJob ? { compactionJob: summary.compactionJob } : {}),
+    compactionCount: summary.compactionCount,
+  },
+  windowStartSeq: messages[0]?.seq ?? 1,
+  hasMoreBefore,
+})
+
+/**
+ * 打开会话只加载最近 chunkLimit 块（默认 2 块 = ≤64 条）；legacy 文档首次打开时顺带迁移。
+ */
+export const loadSessionWindow = async (
+  id: string,
+  options: { chunkLimit?: number } = {}
+): Promise<SessionWindow | undefined> => {
+  const db = await getDB()
+  let summary = await db.get('sessionSummaries', id)
+  if (!summary) {
+    const legacy = await db.get('sessions', id)
+    if (!legacy) {
+      return undefined
+    }
+    summary = await migrateLegacyDoc(legacy)
+  }
+  const chunkLimit = Math.max(1, Math.floor(options.chunkLimit ?? 2))
+  const startChunk = Math.max(0, summary.chunkCount - chunkLimit)
+  const messages =
+    summary.chunkCount > 0
+      ? await chunkRangeMessages(db, id, startChunk, summary.chunkCount - 1)
+      : []
+  return buildWindowSession(summary, messages, startChunk > 0)
+}
+
+/** 从 beforeSeq 之前向上加载 maxChunks 块（分页加载更早消息）。 */
+export const loadMessagesBefore = async (
+  sessionId: string,
+  beforeSeq: number,
+  maxChunks = 2
+): Promise<{
+  messages: StoredMessage[]
+  hasMoreBefore: boolean
+  windowStartSeq: number
+}> => {
+  const db = await getDB()
+  const summary = await db.get('sessionSummaries', sessionId)
+  if (!summary) {
+    return { messages: [], hasMoreBefore: false, windowStartSeq: beforeSeq }
+  }
+  const startWindowChunk = chunkIndexForSeq(Math.max(1, beforeSeq))
+  const endChunk = startWindowChunk - 1
+  if (endChunk < 0) {
+    return { messages: [], hasMoreBefore: false, windowStartSeq: beforeSeq }
+  }
+  const startChunk = Math.max(0, endChunk - Math.max(1, maxChunks) + 1)
+  const messages = await chunkRangeMessages(db, sessionId, startChunk, endChunk)
+  return {
+    messages,
+    hasMoreBefore: startChunk > 0,
+    windowStartSeq: messages[0]?.seq ?? beforeSeq,
+  }
+}
+
+/** 读取 [fromSeq, toSeq] 的消息（按 seq 升序；上下文回溯/压缩输入使用，有界于调用方范围）。 */
+export const loadSessionRange = async (
+  sessionId: string,
+  fromSeq: number,
+  toSeq: number
+): Promise<StoredMessage[]> => {
+  if (toSeq < fromSeq || toSeq < 1) {
+    return []
+  }
+  const db = await getDB()
+  const summary = await db.get('sessionSummaries', sessionId)
+  if (!summary || summary.chunkCount === 0) {
+    return []
+  }
+  const startChunk = Math.max(0, chunkIndexForSeq(fromSeq))
+  const endChunk = Math.min(summary.chunkCount - 1, chunkIndexForSeq(toSeq))
+  const messages = await chunkRangeMessages(db, sessionId, startChunk, endChunk)
+  return messages.filter((message) => message.seq >= fromSeq && message.seq <= toSeq)
+}
+
+export type TimeAnchorWindow = {
+  messages: StoredMessage[]
+  windowStartSeq: number
+  hasMoreBefore: boolean
+  anchorChunk: number
+}
+
+/**
+ * 时间跳转：从尾部向前扫描块元数据，定位包含（或最近早于）timestamp 的块，
+ * 并加载以该块为中心前后各 span 块的窗口（用于翻页/跳页）。
+ */
+export const locateWindowByTime = async (
+  sessionId: string,
+  timestamp: number,
+  span = 1
+): Promise<TimeAnchorWindow | undefined> => {
+  const db = await getDB()
+  const summary = await db.get('sessionSummaries', sessionId)
+  if (!summary || summary.chunkCount === 0) {
+    return undefined
+  }
+  let anchor = summary.chunkCount - 1
+  for (let index = summary.chunkCount - 1; index >= 0; index -= 1) {
+    const chunk = await db.get('sessionChunks', chunkKey(sessionId, index))
+    if (!chunk) {
+      continue
+    }
+    if (chunk.firstCreatedAt <= timestamp) {
+      anchor = index
+      break
+    }
+    anchor = index
+  }
+  const startChunk = Math.max(0, anchor - Math.max(0, span))
+  const endChunk = Math.min(summary.chunkCount - 1, anchor + Math.max(0, span))
+  const messages = await chunkRangeMessages(db, sessionId, startChunk, endChunk)
+  return {
+    messages,
+    windowStartSeq: messages[0]?.seq ?? 1,
+    hasMoreBefore: startChunk > 0,
+    anchorChunk: anchor,
+  }
+}
+
+/**
+ * 保存会话当前内存窗口：只合并写窗口内的块（按 seq 合并进已有块）、消息索引与摘要。
+ * 不再整会话重写；窗口外的块保持不变。
+ */
 export const saveSession = async (session: Session, files: StoredFile[] = []): Promise<void> => {
-  const summary = storedSummary(session)
-  const tx = (await getDB()).transaction(['sessions', 'sessionSummaries', 'files'], 'readwrite')
+  const db = await getDB()
+  const tx = db.transaction(
+    ['sessionChunks', 'messageIndex', 'sessionSummaries', 'files', 'sessions'],
+    'readwrite'
+  )
   await Promise.all([
     (async () => {
       try {
+        const chunkStore = tx.objectStore('sessionChunks')
+        const indexStore = tx.objectStore('messageIndex')
+        const summaryStore = tx.objectStore('sessionSummaries')
+        const existing = await summaryStore.get(session.id)
+        const existingChunks = new Map<number, SessionChunk>()
+        const groups = new Map<number, StoredMessage[]>()
+        for (const message of session.messages as StoredMessage[]) {
+          if (typeof message.seq !== 'number') {
+            continue
+          }
+          const chunkIndex = chunkIndexForSeq(message.seq)
+          const group = groups.get(chunkIndex)
+          if (group) {
+            group.push(message)
+          } else {
+            groups.set(chunkIndex, [message])
+          }
+        }
+        for (const [chunkIndex, incoming] of groups) {
+          const key = chunkKey(session.id, chunkIndex)
+          let base = existingChunks.get(chunkIndex)
+          if (base === undefined) {
+            base = await chunkStore.get(key)
+            if (base) {
+              existingChunks.set(chunkIndex, base)
+            }
+          }
+          const merged = new Map<number, StoredMessage>()
+          for (const message of base?.messages ?? []) {
+            merged.set(message.seq, message)
+          }
+          for (const message of incoming) {
+            merged.set(message.seq, message)
+          }
+          const messages = [...merged.values()].sort((a, b) => a.seq - b.seq)
+          const chunk: SessionChunk = {
+            key,
+            sessionId: session.id,
+            index: chunkIndex,
+            messages,
+            ...sessionChunkMeta(messages),
+          }
+          await chunkStore.put(chunk)
+          for (let offset = 0; offset < messages.length; offset += 1) {
+            const message = messages[offset] as StoredMessage
+            const entry: MessageIndexEntry = {
+              key: messageIndexKey(session.id, message.id),
+              sessionId: session.id,
+              messageId: message.id,
+              seq: message.seq,
+              chunkIndex,
+              offset,
+            }
+            await indexStore.put(entry)
+          }
+        }
         for (const file of files) {
           await tx.objectStore('files').put(file)
         }
-        await tx.objectStore('sessions').put(session)
-        await tx.objectStore('sessionSummaries').put(summary)
+        const base = existing ?? emptySummary(session)
+        const windowFileIds = fileIdsFromMessages(session.messages)
+        const lastSeq = Math.max(
+          base.lastSeq,
+          session.lastSeq ?? 0,
+          maxSeqOf(session.messages)
+        )
+        const summary: StoredSessionSummary = {
+          ...base,
+          id: session.id,
+          title: session.title,
+          createdAt: session.createdAt,
+          updatedAt: session.updatedAt,
+          fileIds: [...new Set([...base.fileIds, ...windowFileIds])],
+          rootMessageId: session.rootMessageId ?? base.rootMessageId ?? null,
+          leafMessageId:
+            session.leafMessageId !== undefined ? session.leafMessageId : base.leafMessageId,
+          lastSeq,
+          totalMessages: Math.max(
+            base.totalMessages,
+            session.totalMessages ?? session.messages.length
+          ),
+          chunkCount: getChunkCountFor(lastSeq),
+          ...(session.activeCompaction !== undefined
+            ? session.activeCompaction
+              ? { activeCompaction: session.activeCompaction }
+              : {}
+            : base.activeCompaction
+              ? { activeCompaction: base.activeCompaction }
+              : {}),
+          ...(session.compactionJob !== undefined
+            ? session.compactionJob
+              ? { compactionJob: session.compactionJob }
+              : {}
+            : base.compactionJob
+              ? { compactionJob: base.compactionJob }
+              : {}),
+          compactionCount: Math.max(
+            base.compactionCount,
+            session.compactionCount ?? 0
+          ),
+        }
+        if (!summary.activeCompaction) {
+          delete (summary as Partial<StoredSessionSummary>).activeCompaction
+        }
+        if (!summary.compactionJob) {
+          delete (summary as Partial<StoredSessionSummary>).compactionJob
+        }
+        await summaryStore.put(summary)
+        // 若还存在未迁移的 legacy 文档，顺带删除（新写入已完整覆盖其内容）。
+        await tx.objectStore('sessions').delete(session.id)
       } catch (error) {
         abortTransaction(tx)
         throw error
@@ -92,18 +619,22 @@ export const saveSession = async (session: Session, files: StoredFile[] = []): P
   ])
 }
 
-/** 未打开的会话也可重命名，只读取该会话，原子更新详情和列表。 */
+/** 未打开的会话也可重命名：只更新摘要标题（消息正文在块中，无需重写）。 */
 export const renameSession = async (id: string, title: string): Promise<void> => {
-  const tx = (await getDB()).transaction(['sessions', 'sessionSummaries'], 'readwrite')
+  const db = await getDB()
+  const tx = db.transaction(['sessionSummaries', 'sessions'], 'readwrite')
   await Promise.all([
     (async () => {
       try {
-        const sessions = tx.objectStore('sessions')
-        const session = await sessions.get(id)
-        if (session) {
-          session.title = title
-          await sessions.put(session)
-          await tx.objectStore('sessionSummaries').put(storedSummary(session))
+        const summary = await tx.objectStore('sessionSummaries').get(id)
+        if (summary) {
+          summary.title = title
+          await tx.objectStore('sessionSummaries').put(summary)
+        }
+        const legacy = await tx.objectStore('sessions').get(id)
+        if (legacy) {
+          legacy.title = title
+          await tx.objectStore('sessions').put(legacy)
         }
       } catch (error) {
         abortTransaction(tx)
@@ -114,16 +645,46 @@ export const renameSession = async (id: string, title: string): Promise<void> =>
   ])
 }
 
-/** 删除会话，仅清理已无会话引用的本地原件；远端文件不删。 */
+/** 删除会话：清块、消息索引、压缩记录、摘要与 legacy 文档；仅清理已无会话引用的文件原件。 */
 export const deleteSession = async (sessionId: string): Promise<void> => {
-  const tx = (await getDB()).transaction(['sessions', 'sessionSummaries', 'files'], 'readwrite')
+  const db = await getDB()
+  const tx = db.transaction(
+    [
+      'sessionChunks',
+      'messageIndex',
+      'sessionCompactions',
+      'sessionSummaries',
+      'files',
+      'sessions',
+    ],
+    'readwrite'
+  )
   await Promise.all([
     (async () => {
       try {
         const summaries = tx.objectStore('sessionSummaries')
         const summary = await summaries.get(sessionId)
-        await tx.objectStore('sessions').delete(sessionId)
+        const chunks = tx.objectStore('sessionChunks')
+        const index = tx.objectStore('messageIndex')
+        const chunkCount =
+          summary?.chunkCount ??
+          (summary ? getChunkCountFor(summary.lastSeq) : 0)
+        for (let chunkIndex = 0; chunkIndex < chunkCount; chunkIndex += 1) {
+          const key = chunkKey(sessionId, chunkIndex)
+          const chunk = await chunks.get(key)
+          if (chunk) {
+            for (const message of chunk.messages) {
+              await index.delete(messageIndexKey(sessionId, message.id))
+            }
+            await chunks.delete(key)
+          }
+        }
+        const compactionCount = summary?.compactionCount ?? 0
+        for (let ordinal = 1; ordinal <= compactionCount; ordinal += 1) {
+          await tx.objectStore('sessionCompactions').delete(compactionKey(sessionId, ordinal))
+        }
         await summaries.delete(sessionId)
+        await tx.objectStore('sessions').delete(sessionId)
         for (const id of summary?.fileIds ?? []) {
           if ((await summaries.index('fileIds').count(id)) === 0) {
             await tx.objectStore('files').delete(id)
@@ -137,6 +698,139 @@ export const deleteSession = async (sessionId: string): Promise<void> => {
     tx.done,
   ])
 }
+
+// ---------------------------------------------------------------------------
+// 压缩作业 / 摘要记录
+// ---------------------------------------------------------------------------
+
+/** 读取一条压缩摘要记录（按序号）；不存在返回 undefined。 */
+export const getCompactionRecord = async (
+  sessionId: string,
+  ordinal: number
+): Promise<CompactionRecord | undefined> => {
+  const record = await (await getDB()).get(
+    'sessionCompactions',
+    compactionKey(sessionId, ordinal)
+  )
+  if (!record) {
+    return undefined
+  }
+  const { key: _key, ...rest } = record
+  void _key
+  return rest
+}
+
+/** 读取当前生效压缩摘要的正文记录（summary.activeCompaction.id 指向）。 */
+export const loadActiveCompaction = async (
+  sessionId: string
+): Promise<CompactionRecord | undefined> => {
+  const summary = await getStoredSummary(sessionId)
+  if (!summary?.activeCompaction) {
+    return undefined
+  }
+  return getCompactionRecord(sessionId, summary.activeCompaction.ordinal)
+}
+
+/** 列出会话的全部压缩摘要记录（按 ordinal 升序）。 */
+export const listCompactions = async (sessionId: string): Promise<CompactionRecord[]> => {
+  const summary = await getStoredSummary(sessionId)
+  if (!summary) {
+    return []
+  }
+  const out: CompactionRecord[] = []
+  for (let ordinal = 1; ordinal <= summary.compactionCount; ordinal += 1) {
+    const record = await getCompactionRecord(sessionId, ordinal)
+    if (record) {
+      out.push(record)
+    }
+  }
+  return out
+}
+
+/** 写入/清除持久化压缩作业（单事务更新摘要）。 */
+export const setCompactionJob = async (
+  sessionId: string,
+  job: CompactionJob | null
+): Promise<void> => {
+  const db = await getDB()
+  const tx = db.transaction('sessionSummaries', 'readwrite')
+  await Promise.all([
+    (async () => {
+      try {
+        const store = tx.store
+        const summary = await store.get(sessionId)
+        if (!summary) {
+          return
+        }
+        if (job) {
+          summary.compactionJob = job
+        } else {
+          delete summary.compactionJob
+        }
+        await store.put(summary)
+      } catch (error) {
+        abortTransaction(tx)
+        throw error
+      }
+    })(),
+    tx.done,
+  ])
+}
+
+/**
+ * 原子提交压缩结果：写入 CompactionRecord（C_ordinal）并把 summary.activeCompaction
+ * 指向它、清除 compactionJob（单事务）。返回是否提交（会话/摘要消失则 false）。
+ */
+export const commitCompactionResult = async (
+  sessionId: string,
+  record: CompactionRecord,
+  options: { clearJob?: boolean } = {}
+): Promise<boolean> => {
+  const db = await getDB()
+  const tx = db.transaction(['sessionCompactions', 'sessionSummaries'], 'readwrite')
+  let committed = false
+  await Promise.all([
+    (async () => {
+      try {
+        const summaries = tx.objectStore('sessionSummaries')
+        const summary = await summaries.get(sessionId)
+        if (!summary) {
+          return
+        }
+        const stored: StoredCompactionRecord = {
+          ...record,
+          key: compactionKey(sessionId, record.ordinal),
+        }
+        await tx.objectStore('sessionCompactions').put(stored)
+        const active: ActiveCompactionRef = {
+          ordinal: record.ordinal,
+          id: record.id,
+          fromSeq: record.covers.fromSeq,
+          toSeq: record.covers.toSeq,
+          fromMessageId: record.covers.fromMessageId,
+          toMessageId: record.covers.toMessageId,
+          createdAt: record.createdAt,
+        }
+        summary.activeCompaction = active
+        summary.compactionCount = Math.max(summary.compactionCount, record.ordinal)
+        if (options.clearJob !== false) {
+          delete summary.compactionJob
+        }
+        await summaries.put(summary)
+        committed = true
+      } catch (error) {
+        abortTransaction(tx)
+        throw error
+      }
+    })(),
+    tx.done,
+  ])
+  return committed
+}
+
+// ---------------------------------------------------------------------------
+// 历史导入暂存 / 提交（保持既有契约；提交时拆块写入正式存储）
+// ---------------------------------------------------------------------------
 
 const putFiles = async (store: 'files' | 'filesStaging', files: StoredFile[]) => {
   if (!files.length) {
@@ -216,43 +910,59 @@ export const updateStagingFileTypes = async (
 }
 
 /**
- * 导入完成后用暂存替换正式数据：同一事务中替换会话、摘要和原件，并清空暂存。
- * 逐条游标复制，同一时间只读取一条记录；事务失败时整体回滚，正式数据不变。
+ * 导入完成后用暂存替换正式数据：同一事务中替换分块会话、摘要、压缩记录、原件，并清空暂存。
+ * 逐条游标读取暂存会话并拆块写入；事务失败时整体回滚，正式数据不变。
  */
 export const commitStaging = async (): Promise<SessionSummary[]> => {
   const summaries: SessionSummary[] = []
-  const tx = (await getDB()).transaction(
-    ['sessions', 'sessionSummaries', 'files', 'sessionsStaging', 'filesStaging'],
+  const db = await getDB()
+  const tx = db.transaction(
+    [
+      'sessions',
+      'sessionSummaries',
+      'sessionChunks',
+      'messageIndex',
+      'sessionCompactions',
+      'files',
+      'sessionsStaging',
+      'filesStaging',
+    ],
     'readwrite'
   )
-  const move = async (from: 'sessionsStaging' | 'filesStaging', to: 'sessions' | 'files') => {
-    try {
-      const target = tx.objectStore(to)
-      await target.clear()
-      if (to === 'sessions') {
-        await tx.objectStore('sessionSummaries').clear()
-      }
-      for (
-        let cursor = await tx.objectStore(from).openCursor();
-        cursor;
-        cursor = await cursor.continue()
-      ) {
-        await target.put(cursor.value)
-        if (to === 'sessions') {
-          const summary = storedSummary(cursor.value as Session)
-          await tx.objectStore('sessionSummaries').put(summary)
-          summaries.push(toSessionSummary(summary))
-        }
-      }
-      await tx.objectStore(from).clear()
-    } catch (error) {
-      // 同步抛出的错误不会让事务自动回滚，需显式中止，避免只提交清空和部分移入。
-      abortTransaction(tx)
-      throw error
+  try {
+    // 只清空正式存储；暂存（sessionsStaging/filesStaging）保留供下面逐条迁移，结束再清空。
+    for (const name of [
+      'sessions',
+      'sessionSummaries',
+      'sessionChunks',
+      'messageIndex',
+      'sessionCompactions',
+      'files',
+    ] as const) {
+      await tx.objectStore(name).clear()
     }
+    for (
+      let cursor = await tx.objectStore('sessionsStaging').openCursor();
+      cursor;
+      cursor = await cursor.continue()
+    ) {
+      const summary = await writeFullSession(tx as unknown as WritableTx, cursor.value as Session)
+      summaries.push(toSessionSummary(summary))
+    }
+    for (
+      let cursor = await tx.objectStore('filesStaging').openCursor();
+      cursor;
+      cursor = await cursor.continue()
+    ) {
+      await tx.objectStore('files').put(cursor.value as StoredFile)
+    }
+    await tx.objectStore('sessionsStaging').clear()
+    await tx.objectStore('filesStaging').clear()
+    await tx.done
+  } catch (error) {
+    abortTransaction(tx)
+    throw error
   }
-  await Promise.all([move('sessionsStaging', 'sessions'), move('filesStaging', 'files'), tx.done])
-  // 直接返回本次提交的列表，调用方无需在替换成功后再发起可能失败的读取。
   return summaries
 }
 
@@ -261,3 +971,5 @@ export const reportStorageError = (action: string) => (error: unknown) => {
   // eslint-disable-next-line no-console
   console.error(`[storage] ${action} failed`, error)
 }
+
+export { withSeq, visiblePathFromLeaf }

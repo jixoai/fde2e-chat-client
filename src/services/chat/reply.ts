@@ -527,3 +527,41 @@ export const getThinkingSeconds = (startedAt: number, endedAt: number) =>
   Math.max(1, Math.round((endedAt - startedAt) / 1000))
 
 export type { ClientToolUseBlock, ToolUseParam }
+
+/** 压缩摘要作为模型上下文前缀文本（隐藏消息，不对用户展示；C_k）。 */
+export const COMPACTION_SUMMARY_PREFIX = '[历史对话压缩摘要]'
+export const COMPACTION_SUMMARY_SUFFIX = '\n[以上为已压缩的历史对话摘要，后续为未压缩的最近对话]'
+
+/** 把压缩摘要包装为 pinned 前缀文本。 */
+export const toCompactionSummaryText = (content: string): string =>
+  `${COMPACTION_SUMMARY_PREFIX}\n${content}${COMPACTION_SUMMARY_SUFFIX}`
+
+/**
+ * 把 pinned 摘要文本合并到首位 user 消息（保持严格 user/assistant 交替；不会被轮次裁剪）。
+ * 用于 trimMessagesForContext 之后注入，摘要永不丢弃。
+ */
+export const prependPinnedSummary = (
+  messages: MessageParam[],
+  summaryText: string
+): MessageParam[] => {
+  const first = messages[0]
+  if (!first) {
+    return [{ role: 'user', content: summaryText }]
+  }
+  if (first.role !== 'user') {
+    return [{ role: 'user', content: summaryText }, ...messages]
+  }
+  if (typeof first.content === 'string') {
+    return [
+      {
+        role: 'user',
+        content: first.content ? `${summaryText}\n\n${first.content}` : summaryText,
+      },
+      ...messages.slice(1),
+    ]
+  }
+  return [
+    { role: 'user', content: [{ type: 'text', text: summaryText }, ...first.content] },
+    ...messages.slice(1),
+  ]
+}
