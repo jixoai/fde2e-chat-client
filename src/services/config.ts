@@ -14,6 +14,7 @@ import {
   type ChatModelOption,
   type HiveChatAccount,
   type HiveKeyInfo,
+  type HiveRechargePack,
   type HiveRuntimeConfig,
 } from './hive.js'
 
@@ -66,6 +67,8 @@ type RuntimeConfigState = {
   hiveKeyError: string | null
   /** Hive 运行时配置（模型/提示词；登录后可用） */
   hiveRuntime: HiveRuntimeConfig | null
+  /** Hive 积分充值配置（登录后可用；匿名时为 null） */
+  hiveRecharge: { enabled: boolean; packs: HiveRechargePack[] } | null
 }
 
 export const useRuntimeConfig = create<RuntimeConfigState>(() => ({
@@ -77,6 +80,7 @@ export const useRuntimeConfig = create<RuntimeConfigState>(() => ({
   hiveKey: null,
   hiveKeyError: null,
   hiveRuntime: null,
+  hiveRecharge: null,
 }))
 
 // Keep the runtime store in sync with the hive session store.
@@ -357,6 +361,7 @@ export const initRuntimeConfig = (): Promise<void> => {
         ready: true,
         config,
         hiveRuntime: runtime,
+        hiveRecharge: runtime?.recharge ? { enabled: runtime.recharge.enabled, packs: runtime.recharge.packs ?? [] } : null,
         loadError: null,
         hiveKeyError: keyError,
       })
@@ -436,6 +441,7 @@ export const reloadRuntimeConfig = async (): Promise<void> => {
     loadError: null,
     modelInfos: [],
     hiveRuntime: null,
+    hiveRecharge: null,
     hiveKeyError: null,
   })
   await initRuntimeConfig()
@@ -495,5 +501,101 @@ export const setActiveModel = (model: string) => {
     }
   })
 }
+
+let metaRefreshSeq = 0
+
+/**
+ * 轻量刷新：只更新登录者 Key 元数据（积分）与充值配置，不重建 Key/模型校验。
+ * 并发/乱序保护：reloadRuntimeConfig 递增 loadGeneration 后，在途旧响应作废；
+ * 多次 refreshHiveMeta 只接受最后一次发起的响应，避免慢响应覆盖较新的状态。
+ */
+export const refreshHiveMeta = async (): Promise<void> => {
+  if (!HIVE_ENABLED) {
+    return
+  }
+  const token = getHiveToken()
+  if (!token) {
+    return
+  }
+  const generation = loadGeneration
+  const seq = ++metaRefreshSeq
+  try {
+    const response = await fetchHiveChatConfig(token)
+    if (getHiveToken() !== token || generation !== loadGeneration || seq !== metaRefreshSeq) {
+      return
+    }
+    setHiveKeyMeta(response.key)
+    useRuntimeConfig.setState({
+      hiveRuntime: response.config,
+      hiveRecharge: response.config?.recharge
+        ? { enabled: response.config.recharge.enabled, packs: response.config.recharge.packs ?? [] }
+        : null,
+    })
+  } catch {
+    // 刷新失败保持现状，下次重载再取
+  }
+}
+
+import {
+  scheduleRechargeReturnRefresh as scheduleReturnRefreshPure,
+  type RechargeReturnRefreshHandle,
+} from './rechargeReturnRefresh.js'
+
+export type { RechargeReturnRefreshHandle }
+
+/** 收银台回跳后的补刷新：绑定当前会话余额与 refreshHiveMeta，默认退避序列见纯调度模块。
+ * 基线（baselineBalance）由调用方在跳转收银台前记录；未传时退回当前余额。 */
+export const scheduleRechargeReturnRefresh = (
+  options: { baselineBalance?: number | null; delaysMs?: number[]; onCredited?: (balance: number) => void } = {}
+): RechargeReturnRefreshHandle =>
+  scheduleReturnRefreshPure({
+    initialBalance:
+      typeof options.baselineBalance === 'number'
+        ? options.baselineBalance
+        : (useRuntimeConfig.getState().hiveKey?.balanceCents ?? null),
+    refresh: refreshHiveMeta,
+    readBalance: () => useRuntimeConfig.getState().hiveKey?.balanceCents ?? null,
+    ...(options.delaysMs ? { delaysMs: options.delaysMs } : {}),
+    ...(options.onCredited ? { onCredited: options.onCredited } : {}),
+  })
+
+let pointsRechargeSubscribed = false
+
+/**
+ * 订阅账户积分事件（`account:<id>` 主题，data.type=points.recharged）：充值到账后轻量刷新
+ * 积分与充值配置，不依赖交易面板是否已打开（trade store 的事件刷新要求已加载交易账户）。
+ * 幂等，未登录或 events 服务不可用时静默。
+ */
+export const ensurePointsRechargeSubscription = (): void => {
+  if (pointsRechargeSubscribed || typeof window === 'undefined') {
+    return
+  }
+  pointsRechargeSubscribed = true
+  void import('./events/someevents.js')
+    .then((mod) => {
+      mod.subscribeEvents((event) => {
+        try {
+          const data = event.data
+          if (data === null || typeof data !== 'object') {
+            return
+          }
+          if ((data as { type?: unknown }).type !== 'points.recharged') {
+            return
+          }
+          if (!getHiveToken()) {
+            return
+          }
+          void refreshHiveMeta()
+        } catch {
+          // 订阅回调异常不影响 SSE
+        }
+      })
+    })
+    .catch(() => {
+      pointsRechargeSubscribed = false
+    })
+}
+
+ensurePointsRechargeSubscription()
 
 export { DEFAULT_BASE_URL, DEFAULT_MODEL, CHAT_CONFIG_URL, HIVE_API_ORIGIN, HIVE_ENABLED }

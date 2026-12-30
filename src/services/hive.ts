@@ -105,6 +105,20 @@ export const normalizeModelConfigs = (input: unknown): ChatModelOption[] => {
   return result
 }
 
+export type HiveRechargePack = {
+  id: string
+  title: string
+  /** 到账积分（balanceCents 增量） */
+  creditsCents: number
+  /** 售价（人民币分） */
+  priceCents: number
+}
+
+export type HiveRechargeConfig = {
+  enabled: boolean
+  packs: HiveRechargePack[]
+}
+
 export type HiveRuntimeConfig = {
   enabled: boolean
   baseUrl?: string
@@ -116,6 +130,8 @@ export type HiveRuntimeConfig = {
   /** 登录者分组信息（仅展示用，不参与模型解析逻辑） */
   groupKey?: string
   groupName?: string
+  /** 积分充值配置（是否启用 + 可购买积分包） */
+  recharge?: HiveRechargeConfig
 }
 
 export type HiveChatConfigResponse = {
@@ -496,6 +512,68 @@ export type HiveOidcCallbackResult = {
   error?: string
 }
 
+const RECHARGE_BASELINE_KEY = 'chat-demo:recharge-baseline'
+
+/** 下单前记下当前积分（sessionStorage；回跳后作为「已到账」判定的基线）。 */
+export const rememberRechargeBaseline = (balanceCents: number | null | undefined): void => {
+  try {
+    if (typeof sessionStorage === 'undefined') {
+      return
+    }
+    if (typeof balanceCents === 'number') {
+      sessionStorage.setItem(RECHARGE_BASELINE_KEY, String(balanceCents))
+    } else {
+      sessionStorage.removeItem(RECHARGE_BASELINE_KEY)
+    }
+  } catch {
+    // 存储不可用时不阻断充值
+  }
+}
+
+/** 读取并清除回跳基线（无基线返回 null）。 */
+export const takeRechargeBaseline = (): number | null => {
+  try {
+    if (typeof sessionStorage === 'undefined') {
+      return null
+    }
+    const raw = sessionStorage.getItem(RECHARGE_BASELINE_KEY)
+    sessionStorage.removeItem(RECHARGE_BASELINE_KEY)
+    if (raw === null || !/^\d+$/.test(raw)) {
+      return null
+    }
+    return Number(raw)
+  } catch {
+    return null
+  }
+}
+
+/** PAY 收银台回跳标记（return_url 追加 `?recharge=return`）。 */
+export const HiveRechargeReturnParam = 'recharge'
+export const HiveRechargeReturnValue = 'return'
+
+/** 当前 URL 是否带 PAY 收银台回跳标记（`?recharge=return`）。 */
+export const hasHiveRechargeReturnParams = (): boolean => {
+  try {
+    const params = new URL(window.location.href).searchParams
+    return params.get(HiveRechargeReturnParam) === HiveRechargeReturnValue
+  } catch {
+    return false
+  }
+}
+
+/** 移除 PAY 回跳 query 参数，避免刷新时重复提示。 */
+export const stripHiveRechargeReturnParams = (): void => {
+  try {
+    const url = new URL(window.location.href)
+    url.searchParams.delete(HiveRechargeReturnParam)
+    url.searchParams.delete('out_trade_no')
+    const next = `${url.pathname}${url.search}${url.hash}`
+    window.history.replaceState(window.history.state, '', next)
+  } catch {
+    // history 不可用时不阻断页面
+  }
+}
+
 /** 当前 URL 是否携带 Hive OIDC 回调参数（code/state/error）。 */
 export const hasHiveOidcCallbackParams = (): boolean => {
   try {
@@ -613,7 +691,64 @@ export const logoutHive = async (): Promise<void> => {
 export const fetchHiveChatConfig = (token: string): Promise<HiveChatConfigResponse> =>
   hiveRequest<HiveChatConfigResponse>(token, '/api/chat/config')
 
-/** 首次使用或刷新时，取回/创建登录者本人的专属 Magpie Key。 */
+/** PAY 收银台链接校验：只允许 https（本地开发可 http loopback），拒绝其它 scheme/host。 */
+export const isAllowedCheckoutUrl = (raw: string): boolean => {
+  try {
+    const url = new URL(raw)
+    if (url.username || url.password) {
+      return false
+    }
+    if (url.protocol === 'https:') {
+      return true
+    }
+    if (url.protocol === 'http:') {
+      const host = url.hostname.toLowerCase()
+      return host === 'localhost' || host === '127.0.0.1'
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+export type HiveRechargeOrder = {
+  id: string
+  packId: string
+  packTitle: string
+  creditsCents: number
+  priceCents: number
+  payOrderId: string
+  merchantOrderNo: string
+  checkoutUrl: string
+  status: 'pending' | 'credited'
+  expiresAt: string
+  createdAt: string
+  creditedAt?: string
+}
+
+/** 创建积分充值订单（返回 PAY 收银台链接）。 */
+export const createHiveRechargeOrder = async (
+  token: string | null,
+  packId: string,
+  idempotencyKey?: string
+): Promise<HiveRechargeOrder> => {
+  if (!token) {
+    throw new HiveAuthError('请先登录 FDE2E 账号', 401, 'E_UNAUTHENTICATED')
+  }
+  const body: { packId: string; idempotencyKey?: string } = { packId }
+  if (idempotencyKey) {
+    body.idempotencyKey = idempotencyKey
+  }
+  const response = await hiveRequest<{ order: HiveRechargeOrder }>(token, '/api/chat/recharge/orders', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+  if (getHiveToken() !== token) {
+    throw new HiveAuthError('登录状态已失效，请重新登录', 401, 'E_UNAUTHENTICATED')
+  }
+  return response.order
+}
+
 export const ensureHiveKey = async (
   token: string | null = getHiveToken(),
   options: { force?: boolean } = {}

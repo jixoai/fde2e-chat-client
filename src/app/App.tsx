@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useTranslate } from '../i18n/index.js'
+import { translate, useTranslate } from '../i18n/index.js'
 import { useSettings } from '../services/settings.js'
 import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
 import {
@@ -13,14 +13,19 @@ import {
 import {
   HIVE_ENABLED,
   reloadRuntimeConfig,
+  scheduleRechargeReturnRefresh,
   useRuntimeConfig,
 } from '../services/config.js'
 import {
   completeHiveOidcCallbackIfPresent,
   hasHiveOidcCallbackParams,
+  hasHiveRechargeReturnParams,
   startHiveOidcLogin,
+  takeRechargeBaseline,
+  stripHiveRechargeReturnParams,
   type HiveOidcCallbackResult,
 } from '../services/hive.js'
+import { showToast } from '../components/base/toastState.js'
 import { setMiniAppPanelOpen, stopAllMiniApps, useMiniApp } from '../services/miniapp/host.js'
 import { resetBackgroundSessions } from '../services/chat/backgroundSessions.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
@@ -123,7 +128,11 @@ export const App = () => {
   useEffect(() => {
     void initChat()
     oidcMountedRef.current = true
-    void bootstrapRuntime()
+    const fromCheckout = hasHiveRechargeReturnParams()
+    if (fromCheckout) {
+      stripHiveRechargeReturnParams()
+    }
+    const bootstrapTask = bootstrapRuntime()
       .then((result) => {
         if (!oidcMountedRef.current || !result.handled) {
           return
@@ -140,8 +149,27 @@ export const App = () => {
         setOidcError(error instanceof Error ? error.message : String(error))
         setOidcChecking(false)
       })
+    let checkoutRefresh: { cancel: () => void } | null = null
+    if (fromCheckout) {
+      // 从 PAY 收银台回跳：先等 bootstrap/reloadRuntimeConfig 完成（避免并发刷新竞态），
+      // 再提示并启动退避补刷新：入账可能晚于回跳且页面重载后 SSE 不补发历史事件。
+      void bootstrapTask.then(() => {
+        if (!oidcMountedRef.current) {
+          return
+        }
+        showToast(translate('hiveRechargeReturnSuccess'))
+        const baseline = takeRechargeBaseline()
+        checkoutRefresh = scheduleRechargeReturnRefresh({
+          ...(baseline !== null ? { baselineBalance: baseline } : {}),
+          onCredited: (balance) => {
+            showToast(translate('hiveRechargeReturnRefreshed', { balance: String(balance) }))
+          },
+        })
+      })
+    }
     return () => {
       oidcMountedRef.current = false
+      checkoutRefresh?.cancel()
     }
   }, [])
 

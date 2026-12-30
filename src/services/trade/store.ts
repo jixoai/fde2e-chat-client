@@ -553,6 +553,7 @@ const EVENT_REFRESH_DATA_TYPES = new Set([
   'trade.payment.completed',
   'order.paid',
   'order.delivered',
+  'points.recharged',
 ])
 
 let eventRefreshTimer: ReturnType<typeof setTimeout> | null = null
