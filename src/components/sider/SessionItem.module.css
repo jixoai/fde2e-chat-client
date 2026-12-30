@@ -73,16 +73,21 @@
     background-color: var(--dsw-alias-state-warning-primary);
   }
 
+  /* P1-1：媒体块内选择器必须与 streaming 规则同特异性 (0,2,0)（&[data-status='streaming']），
+     否则被上面的 streaming 规则压过、reduce 下仍呼吸。 */
   @media (prefers-reduced-motion: reduce) {
-    animation: none;
+    &[data-status='streaming'] {
+      animation: none;
+    }
   }
 }
 
+/* P1-2：呼吸最低帧保持可读对比度（opacity ≥0.85）；只做轻微缩放，不把 6px 点缩到看不清。 */
 @keyframes breathing {
   0%,
   100% {
-    opacity: 0.35;
-    transform: scale(0.82);
+    opacity: 0.9;
+    transform: scale(0.9);
   }
   50% {
     opacity: 1;

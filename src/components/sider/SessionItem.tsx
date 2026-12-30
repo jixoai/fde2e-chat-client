@@ -49,6 +49,9 @@ export const SessionItem = memo(function SessionItem({
   const isBackground = useBackgroundSessions((state) => state.ids.includes(session.id))
   // 会话状态点来源（优先级见 sessionStatus.ts：error > waiting-input > streaming > unread > default）
   const unread = useChatStore((state) => state.unreadSessions[session.id] === true)
+  // 取舍（P2-4）：红点 = AI-API 回复异常（sessionErrors）+ 本地会话读取失败（sessionLoadErrors）。
+  // 二者都意味着「该会话当前不可正常继续」，Owner 口径为「有会话异常（AI-API 异常）」；
+  // 本地读取失败保留为红色（否则用户完全看不到该会话加载失败、只会在点开后才发现）。
   const hasError = useChatStore(
     (state) =>
       state.sessionErrors[session.id] === true || state.sessionLoadErrors[session.id] === true
@@ -64,8 +67,13 @@ export const SessionItem = memo(function SessionItem({
   // 有状态信号（输出中/未读/异常/等待输入）时显示，避免给全部普通会话铺蓝点。
   const showStatusDot = background || status !== 'default'
   const statusLabel = t(sessionStatusLabelKey(status))
-  const statusTitle =
-    status === 'waiting-input' && waitingInputEntry?.prompt ? waitingInputEntry.prompt : statusLabel
+  // P2-6：prompt 最多 2000 字符，原生 tooltip 过长；展示截断（存储保留全文）。
+  const waitingPrompt = waitingInputEntry?.prompt
+    ? waitingInputEntry.prompt.length > 120
+      ? `${waitingInputEntry.prompt.slice(0, 120)}…`
+      : waitingInputEntry.prompt
+    : ''
+  const statusTitle = status === 'waiting-input' && waitingPrompt ? waitingPrompt : statusLabel
   const displayTitle = session.title || t('untitledChat')
 
   if (editing) {

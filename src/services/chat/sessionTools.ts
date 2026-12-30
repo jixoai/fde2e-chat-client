@@ -1,10 +1,10 @@
 /**
- * 后台运行会话管理 WebMCP 工具（session_*，spec chat-session-runtime / cross-session-events）：
- * - session_list：列出全部会话或仅后台运行会话，含 streaming / runningApps 状态；
+ * 运行中会话管理 WebMCP 工具（session_*，spec chat-session-runtime / cross-session-events）：
+ * - session_list：列出全部会话或仅运行中会话，含 streaming / runningApps 状态；
  * - session_send_message：向指定会话注入一条用户消息并触发 AI 回复（优先走跨会话全局订阅
  *   session:inbox 广播，并在本地同 messageId 去重兜底；未连接时直接本地路由）；
  * - session_stop：停止指定会话正在生成的回复；
- * - session_set_background：手动 pin / unpin 会话的后台运行属性（pin 后可被 list 看到）；
+ * - session_set_background：手动 pin / unpin 会话的运行中属性（pin 后可被 list 看到）；
  * - session_request_user_input：标记/清除会话「等待用户输入」（侧栏状态点橙色；供 AI 工具/未来澄清&审批链路接入）。
  */
 import { registerTool, WebMcpToolError, type WebMcpTool } from '../webmcp/registry.js'
@@ -19,6 +19,7 @@ import {
 } from './backgroundSessions.js'
 import { getInstanceRecord, getSessionInstances, type MiniAppInstance } from '../miniapp/host.js'
 import { SESSION_INBOX_FROM, SESSION_INBOX_TOPIC } from '../events/someevents.js'
+import { MAX_WAITING_INPUT_PROMPT } from './sessionStatus.js'
 
 const str = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
 
@@ -121,7 +122,7 @@ export const createSessionTools = (): WebMcpTool[] => [
     name: 'session_list',
     source: 'custom',
     description:
-      '列出会话（默认全部；backgroundOnly=true 仅后台运行会话）。返回 {items:[{sessionId,title,updatedAt,background,streaming,runningApps:[{instanceId,appId,name,status}]}], backgroundIds}。',
+      '列出会话（默认全部；backgroundOnly=true 仅运行中会话）。返回 {items:[{sessionId,title,updatedAt,background,streaming,runningApps:[{instanceId,appId,name,status}]}], backgroundIds}。',
     inputSchema: {
       type: 'object',
       properties: { backgroundOnly: { type: 'boolean' } },
@@ -157,7 +158,7 @@ export const createSessionTools = (): WebMcpTool[] => [
     name: 'session_send_message',
     source: 'custom',
     description:
-      '向指定会话（通常为后台运行会话）注入一条用户消息并触发 AI 回复：内容为 `[FROM session:<fromSessionId>]\\n<text>`，按 messageId 去重；优先经全局订阅 session:inbox 广播，本地兜底。参数 sessionId、text（≤4000 字符）、可选 fromSessionId（默认当前工具循环所在会话 ctx.sessionId 或 "agent"）。返回 {ok:true,sessionId} 或 {error:"SESSION_BUSY"|"SESSION_NOT_FOUND"|"NOT_READY"|"SESSION_INJECT_FAILED"|"CROSS_SESSION_FAILED"|"E_VALIDATION",message}。',
+      '向指定会话（通常为运行中会话）注入一条用户消息并触发 AI 回复：内容为 `[FROM session:<fromSessionId>]\\n<text>`，按 messageId 去重；优先经全局订阅 session:inbox 广播，本地兜底。参数 sessionId、text（≤4000 字符）、可选 fromSessionId（默认当前工具循环所在会话 ctx.sessionId 或 "agent"）。返回 {ok:true,sessionId} 或 {error:"SESSION_BUSY"|"SESSION_NOT_FOUND"|"NOT_READY"|"SESSION_INJECT_FAILED"|"CROSS_SESSION_FAILED"|"E_VALIDATION",message}。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -221,7 +222,7 @@ export const createSessionTools = (): WebMcpTool[] => [
     name: 'session_set_background',
     source: 'custom',
     description:
-      '设置会话的后台运行属性（仅内存，不持久化）：background=true 手动 pin（加入后台运行区并清除手动关闭标记）；background=false 取消 pin（不清除手动关闭标记）。参数 sessionId、background。返回 {ok:true, sessionId, background}。',
+      '设置会话的运行中属性（仅内存，不持久化）：background=true 手动 pin（加入运行中区并清除手动关闭标记）；background=false 取消 pin（不清除手动关闭标记）。参数 sessionId、background。返回 {ok:true, sessionId, background}。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -257,7 +258,7 @@ export const createSessionTools = (): WebMcpTool[] => [
     name: 'session_request_user_input',
     source: 'custom',
     description:
-      '标记指定会话「等待用户输入」（侧栏状态点橙色 waiting-input；仅内存）。参数 sessionId、可选 prompt（提示文案，随状态点 tooltip 展示，≤2000 字符）、可选 waiting（默认 true；false 清除）。用户在该会话发送下一条消息或新回复开始时自动清除。返回 {ok:true, sessionId, waitingInput, prompt?} 或 {error:"SESSION_NOT_FOUND"|"E_VALIDATION"}。',
+      '标记指定会话「等待用户输入」（侧栏状态点橙色 waiting-input；仅内存）。参数 sessionId、可选 prompt（提示文案，随状态点 tooltip 展示（超长省略），≤2000 字符，超限 E_VALIDATION）、可选 waiting（默认 true；false 清除）。用户在该会话发送下一条消息或新回复开始时自动清除。返回 {ok:true, sessionId, waitingInput, prompt?} 或 {error:"SESSION_NOT_FOUND"|"E_VALIDATION"}。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -280,13 +281,18 @@ export const createSessionTools = (): WebMcpTool[] => [
       if (args.prompt !== undefined && typeof args.prompt !== 'string') {
         throw new WebMcpToolError('E_VALIDATION', 'prompt 必须是字符串')
       }
+      const rawPrompt = typeof args.prompt === 'string' ? args.prompt.trim() : ''
+      // P2-2：与 session_send_message 一致，超限显式 E_VALIDATION，不静默截断
+      if (rawPrompt.length > MAX_WAITING_INPUT_PROMPT) {
+        throw new WebMcpToolError('E_VALIDATION', `prompt 超过 ${MAX_WAITING_INPUT_PROMPT} 字符上限`)
+      }
       const chatting = await chatState()
       const state = chatting.useChatStore.getState()
       if (!state.sessions.some((session) => session.id === sessionId)) {
         return { error: 'SESSION_NOT_FOUND', message: '会话不存在', sessionId }
       }
       const waiting = args.waiting !== false
-      const prompt = typeof args.prompt === 'string' ? args.prompt.trim().slice(0, 2000) : ''
+      const prompt = rawPrompt
       chatting.setSessionWaitingInput(sessionId, waiting, prompt || undefined)
       return {
         ok: true,

@@ -30,7 +30,14 @@ module.exports = {
     extensionAlias: { '.js': ['.ts', '.tsx', '.js'] },
   },
   module: {
+    parser: { 'css/module': { namedExports: false } },
+    generator: { 'css/module': { localIdentName: '[local]-[hash:6]' } },
     rules: [
+      {
+        test: /\.module\.css$/,
+        type: 'css/module',
+        use: [{ loader: 'builtin:lightningcss-loader', options: { targets: ['chrome >= 105'] } }],
+      },
       {
         test: /\.(j|t)sx?$/,
         exclude: /[\\/]node_modules[\\/]/,

@@ -28,7 +28,6 @@ export const en = {
   sessionHistoryTimelineLabel7days: '7 Days',
   sessionHistoryTimelineLabel30days: '30 Days',
   backgroundSectionTitle: 'Running',
-  sessionBackgroundBadge: '·',
   sessionItemMenuPinBackground: 'Pin to running',
   sessionItemMenuUnpinBackground: 'Unpin from running',
   sessionBackgroundClose: 'Close running',

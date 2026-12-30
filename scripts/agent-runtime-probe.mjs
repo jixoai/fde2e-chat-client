@@ -42,6 +42,9 @@ export * as idbMock from '${root}/scripts/__idb-mock.ts'
 export * as runtime from '${root}/src/services/miniapp/runtime.ts'
 export * as context from '${root}/src/services/webmcp/context.ts'
 export * as miniappTools from '${root}/src/services/miniapp/tools.ts'
+export * as React from 'react'
+export * as ReactDOMServer from 'react-dom/server'
+export * as sessionItemMod from '${root}/src/components/sider/SessionItem.tsx'
 `
 )
 
@@ -96,6 +99,7 @@ const hostWindow = (() => {
       return true
     },
     location: { origin: 'https://chat.test', href: 'https://chat.test/' },
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   }
   globalThis.window = created
   return created
@@ -134,6 +138,9 @@ const {
   sessionStatus,
   context,
   miniappTools,
+  React,
+  ReactDOMServer,
+  sessionItemMod,
 } = mod
 void manager
 process.on('exit', () => rmSync(outDir, { recursive: true, force: true }))
@@ -1330,6 +1337,10 @@ background.closeBackgroundSession(S1)
   const reqBad = await registry.executeTool('session_request_user_input', { sessionId: H, waiting: 'yes' })
   assert.equal(reqBad.ok, false)
   assert.equal(reqBad.error, 'E_VALIDATION')
+  const reqBadPrompt = await registry.executeTool('session_request_user_input', { sessionId: H, prompt: 123 })
+  assert.equal(reqBadPrompt.ok, false, 'non-string prompt rejected')
+  assert.equal(reqBadPrompt.error, 'E_VALIDATION')
+  assert.equal(chat.getState().waitingInputSessions[H], undefined, 'non-string prompt does not set waiting state')
   // 新回复开始自动清除 waiting-input
   const reqAgain = JSON.parse((await registry.executeTool('session_request_user_input', { sessionId: H, prompt: '等待中' })).text)
   assert.equal(reqAgain.ok, true)
@@ -1354,22 +1365,215 @@ background.closeBackgroundSession(S1)
   fetchMode = 'ok'
   await waitingRun.catch(() => {})
 
-  // 事件注入/后台 push-chat 产生回复也算 unread（后台非激活会话场景已由 runHostChat 显式 sessionId 覆盖）
+  // 事件注入/后台 push-chat 产生回复也算 unread：先清干净 unread（选中 H），再选中 K 后 push 到 H
+  chatStore.selectSession(H)
+  assert.equal(chat.getState().unreadSessions[H], undefined, 'unread reset by selecting H before pushChat path')
   chatStore.selectSession(K)
+  assert.notEqual(chat.getState().activeId, H)
   const pushed = await chatStore.pushChatFromMiniApp('pushchat 后台回复', undefined, H)
   assert.equal(pushed, true)
   await new Promise((r) => setTimeout(r, 120))
-  assert.equal(chat.getState().unreadSessions[H], true, 'pushChat background reply marks unread')
+  assert.equal(chat.getState().unreadSessions[H], true, 'pushChat background reply marks unread (independent of earlier paths)')
+  // unread 清除路径：selectSession 清除
+  chatStore.selectSession(H)
+  assert.equal(chat.getState().unreadSessions[H], undefined, 'selectSession clears unread (second independent check)')
 
-  // 删除会话清理未读/异常/等待输入状态
+  // 删除会话清理未读/异常/等待输入状态：先让 H 三项都处于置位状态，再 removeSession，断言非恒真
+  chatStore.selectSession(K)
+  chatStore.selectSession(H)
   chatStore.setSessionWaitingInput(H, true, '删除前')
+  chatStore.setSessionWaitingInput(H, true, '删除前2')
+  chatStore.useChatStore.setState((state) => ({
+    unreadSessions: { ...state.unreadSessions, [H]: true },
+    sessionErrors: { ...state.sessionErrors, [H]: true },
+  }))
+  assert.equal(chat.getState().unreadSessions[H], true, 'precondition: unread set before removeSession')
+  assert.equal(chat.getState().sessionErrors[H], true, 'precondition: sessionErrors set before removeSession')
+  assert.ok(chat.getState().waitingInputSessions[H], 'precondition: waitingInput set before removeSession')
   const removed = await chatStore.removeSession(H)
   assert.equal(removed, true)
   assert.equal(chat.getState().unreadSessions[H], undefined, 'removeSession clears unread')
   assert.equal(chat.getState().sessionErrors[H], undefined, 'removeSession clears sessionErrors')
   assert.equal(chat.getState().waitingInputSessions[H], undefined, 'removeSession clears waitingInputSessions')
 
-  // 静态断言：SessionItem 单状态点 data-status 五态 + CSS 令牌/prefers-reduced-motion；zh/en 文案无旧「后台运行」分区/徽标残留
+  // 渲染层断言（SSR + 编译后 CSS）：showStatusDot / || true / sessionLoadErrors / 令牌绑定 data-status
+  const sessionItemMod = mod.sessionItemMod
+  const React = mod.React
+  const ReactDOMServer = mod.ReactDOMServer
+  const renderSessionItem = (props, state = {}) => {
+    const prev = chat.getState()
+    chatStore.useChatStore.setState({
+      unreadSessions: {},
+      sessionErrors: {},
+      sessionLoadErrors: {},
+      waitingInputSessions: {},
+      streaming: {},
+      ...state,
+    })
+    try {
+      return ReactDOMServer.renderToStaticMarkup(
+        React.createElement(sessionItemMod.SessionItem, {
+          session: { id: 'ssr-session', title: 'SSR', createdAt: 1, updatedAt: 1 },
+          active: false,
+          onDelete: () => {},
+          ...props,
+        })
+      )
+    } finally {
+      chatStore.useChatStore.setState({
+        unreadSessions: prev.unreadSessions,
+        sessionErrors: prev.sessionErrors,
+        sessionLoadErrors: prev.sessionLoadErrors,
+        waitingInputSessions: prev.waitingInputSessions,
+        streaming: prev.streaming,
+      })
+    }
+  }
+  const statusOf = (html) => (html.match(/data-status="([^"]+)"/) ?? [])[1]
+  const hasDot = (html) => html.includes('data-testid="session-status-dot"')
+
+  // P2-1①：普通列表非 default 状态必须显示点（突变 showStatusDot = background 会红）
+  background.useBackgroundSessions.setState((state) => ({ ids: state.ids.filter((id) => id !== 'ssr-session') }))
+  assert.equal(hasDot(renderSessionItem({}, { unreadSessions: { 'ssr-session': true } })), true, 'ordinary list unread shows status dot')
+  assert.equal(statusOf(renderSessionItem({}, { unreadSessions: { 'ssr-session': true } })), 'unread')
+  assert.equal(statusOf(renderSessionItem({ streaming: true }, {})), 'streaming', 'ordinary list streaming shows dot')
+  assert.equal(statusOf(renderSessionItem({}, { sessionErrors: { 'ssr-session': true } })), 'error', 'ordinary list error shows dot')
+  assert.equal(statusOf(renderSessionItem({}, { waitingInputSessions: { 'ssr-session': { prompt: 'P' } } })), 'waiting-input', 'ordinary list waiting-input shows dot')
+  // P2-1②：普通列表 default 不铺蓝点（突变 showStatusDot = background || true 会红）
+  assert.equal(hasDot(renderSessionItem({}, {})), false, 'ordinary list default renders no status dot')
+  // 运行中分区：default 也显示蓝点（background prop）
+  assert.equal(hasDot(renderSessionItem({ background: true }, {})), true, 'background section default shows status dot')
+  assert.equal(statusOf(renderSessionItem({ background: true }, {})), 'default')
+  assert.equal(renderSessionItem({ background: true }, {}).includes('data-testid="session-bg-item"'), true, 'background item testid')
+  // P2-1④：sessionLoadErrors 也标红（突变去掉会红）
+  assert.equal(statusOf(renderSessionItem({}, { sessionLoadErrors: { 'ssr-session': true } })), 'error', 'sessionLoadErrors renders error dot')
+  // 优先级在渲染层：error 压 waiting-input/streaming/unread
+  assert.equal(
+    statusOf(renderSessionItem({ streaming: true }, {
+      sessionErrors: { 'ssr-session': true },
+      waitingInputSessions: { 'ssr-session': { prompt: 'P' } },
+      unreadSessions: { 'ssr-session': true },
+    })),
+    'error',
+    'render priority error highest'
+  )
+  // waiting-input 压 streaming/unread，prompt 进 tooltip（>120 截断）
+  const waitingHtml = renderSessionItem({ streaming: true }, {
+    waitingInputSessions: { 'ssr-session': { prompt: '长'.repeat(200) } },
+  })
+  assert.equal(statusOf(waitingHtml), 'waiting-input', 'render priority waiting > streaming')
+  assert.ok(waitingHtml.includes(`title="${'长'.repeat(120)}…"`), 'waiting prompt tooltip truncated at 120 chars')
+  // P2-1⑦：编译后 CSS 必须把令牌绑定到 data-status 选择器（交换 success/warning 会红），见下方 rspack CSS 产物断言
+
+  // P2-1 编译后 CSS 断言：用 rspack 生成真实生产 CSS（css/module + lightningcss），解析 data-status 规则
+  {
+    const cssTmp = path.join(outDir, 'css-probe')
+    mkdirSync(path.join(cssTmp, 'out'), { recursive: true })
+    const cssEntry = path.join(cssTmp, 'entry.ts')
+    // 必须消费默认导出，否则 production 下 CSS module 被 tree-shake 只剩 keyframes
+    writeFileSync(cssEntry, `import styles from '${root}/src/components/sider/SessionItem.module.css'\nconsole.log(styles)\n`)
+    const cssConfig = path.join(cssTmp, 'config.cjs')
+    writeFileSync(cssConfig, `const path = require('node:path')
+module.exports = {
+  mode: 'production',
+  target: 'web',
+  context: ${JSON.stringify(root)},
+  entry: ${JSON.stringify(cssEntry)},
+  output: { path: ${JSON.stringify(path.join(cssTmp, 'out'))}, filename: 'bundle.js', cssFilename: 'bundle.css', publicPath: 'auto' },
+  resolve: { extensions: ['.tsx','.ts','.js'], extensionAlias: { '.js': ['.ts','.tsx','.js'] } },
+  module: {
+    parser: { 'css/module': { namedExports: false } },
+    generator: { 'css/module': { localIdentName: '[local]-[hash:6]' } },
+    rules: [
+      { test: /\\.module\\.css$/, type: 'css/module', use: [{ loader: 'builtin:lightningcss-loader', options: { targets: ['chrome >= 105'] } }] },
+    ],
+  },
+}
+`)
+    execFileSync(path.join(root, 'node_modules', '.bin', 'rspack'), ['build', '-c', cssConfig], { cwd: root, stdio: 'pipe' })
+    const bundleCss = readFileSync(path.join(cssTmp, 'out', 'bundle.css'), 'utf8')
+    const cls = (bundleCss.match(/\.(statusDot-[a-z0-9]+)/) ?? [])[1]
+    assert.ok(cls, `compiled bundle has statusDot class: ${bundleCss.slice(0, 600)}`)
+    // 每条 data-status 规则必须把对应令牌绑定到正确选择器
+    const ruleFor = (status) => {
+      const re = new RegExp(`\\.${cls}\\[data-status=["']?${status}["']?\\]\\s*\\{([^}]*)\\}`)
+      const m = bundleCss.match(re)
+      return m ? m[1] : ''
+    }
+    assert.ok(ruleFor('streaming').includes('--dsw-alias-brand-primary'), 'compiled: streaming uses brand token')
+    assert.ok(ruleFor('streaming').includes('breathing'), 'compiled: streaming runs breathing animation')
+    assert.ok(ruleFor('unread').includes('--dsw-alias-state-success-primary'), 'compiled: unread uses success token (not warning)')
+    assert.ok(!ruleFor('unread').includes('--dsw-alias-state-warning-primary'), 'compiled: unread not warning token')
+    assert.ok(ruleFor('error').includes('--dsw-alias-state-error-primary'), 'compiled: error uses error token')
+    assert.ok(ruleFor('waiting-input').includes('--dsw-alias-state-warning-primary'), 'compiled: waiting-input uses warning token (not success)')
+    assert.ok(!ruleFor('waiting-input').includes('--dsw-alias-state-success-primary'), 'compiled: waiting-input not success token')
+    // 花括号配对提取块（生产 CSS 为压缩单行，不能依赖换行）
+    const blockAfter = (css, regex) => {
+      const m = regex.exec(css)
+      if (!m) return ''
+      const open = css.indexOf('{', m.index)
+      if (open < 0) return ''
+      let depth = 0
+      for (let i = open; i < css.length; i += 1) {
+        if (css[i] === '{') depth += 1
+        else if (css[i] === '}') {
+          depth -= 1
+          if (depth === 0) return css.slice(open + 1, i)
+        }
+      }
+      return ''
+    }
+    // P1-1：reduce 媒体块内必须存在与 streaming 同特异性的 animation:none 规则（&[data-status='streaming']）
+    const reduceBlock = blockAfter(bundleCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{/)
+    assert.ok(
+      reduceBlock.includes(`.${cls}[data-status="streaming"]`) ||
+        reduceBlock.includes(`.${cls}[data-status='streaming']`) ||
+        reduceBlock.includes(`.${cls}[data-status=streaming]`),
+      `compiled: reduced-motion rule targets .statusDot[data-status=streaming] (same specificity): ${reduceBlock}`
+    )
+    assert.ok(/animation:\s*none/.test(reduceBlock), 'compiled: reduced-motion sets animation none')
+    // P1-2：breathing keyframes 最低 opacity >= 0.85（对比度门禁）
+    const keyframes = blockAfter(bundleCss, /@keyframes\s+breathing-[a-z0-9]+\s*\{/)
+    assert.ok(keyframes.length > 0, 'compiled: breathing keyframes present')
+    const opacities = [...keyframes.matchAll(/opacity:\s*([0-9.]+)/g)].map((m) => Number(m[1]))
+    assert.ok(opacities.length > 0 && Math.min(...opacities) >= 0.85, `breathing min opacity >= 0.85, got ${opacities.join(',')}`)
+    rmSync(cssTmp, { recursive: true, force: true })
+  }
+
+  // P2-2：prompt 超 2000 显式 E_VALIDATION（不静默截断）；存储层 setSessionWaitingInput 有上限
+  chatStore.newChat()
+  const limitRes = await chatStore.runHostChat('prompt 上限会话')
+  assert.equal(limitRes.ok, true)
+  const LIMIT = limitRes.sessionId
+  const tooLong = await registry.executeTool('session_request_user_input', { sessionId: LIMIT, prompt: 'x'.repeat(2001) })
+  assert.equal(tooLong.ok, false, 'prompt > 2000 rejected')
+  assert.equal(tooLong.error, 'E_VALIDATION')
+  assert.equal(chat.getState().waitingInputSessions[LIMIT], undefined, 'rejected prompt does not set waiting state')
+  const okLen = await registry.executeTool('session_request_user_input', { sessionId: LIMIT, prompt: 'x'.repeat(2000) })
+  assert.equal(okLen.ok, true, 'prompt == 2000 accepted')
+  chatStore.setSessionWaitingInput(LIMIT, true, 'y'.repeat(5000))
+  assert.equal(chat.getState().waitingInputSessions[LIMIT].prompt.length, 2000, 'store clamps prompt to 2000')
+  chatStore.setSessionWaitingInput(LIMIT, false)
+
+  // P2-1③：replaceHistory 清理三张状态 map（先置位再断言，突变去掉会红）
+  chatStore.newChat()
+  const rhRes = await chatStore.runHostChat('replaceHistory 状态会话')
+  assert.equal(rhRes.ok, true)
+  const RH = rhRes.sessionId
+  chatStore.setSessionWaitingInput(RH, true, 'rh')
+  chatStore.useChatStore.setState((state) => ({
+    unreadSessions: { ...state.unreadSessions, [RH]: true },
+    sessionErrors: { ...state.sessionErrors, [RH]: true },
+  }))
+  assert.equal(chat.getState().unreadSessions[RH], true)
+  assert.equal(chat.getState().sessionErrors[RH], true)
+  assert.ok(chat.getState().waitingInputSessions[RH])
+  await chatStore.replaceHistory(async () => {})
+  assert.deepEqual(chat.getState().unreadSessions, {}, 'replaceHistory clears unreadSessions')
+  assert.deepEqual(chat.getState().sessionErrors, {}, 'replaceHistory clears sessionErrors')
+  assert.deepEqual(chat.getState().waitingInputSessions, {}, 'replaceHistory clears waitingInputSessions')
+
+  // 静态断言：SessionItem 单状态点 data-status 五态 + CSS 令牌/prefers-reduced-motion；zh/en 文案无旧「后台运行」分区残留
   const sessionItemSrc = readFileSync(path.join(root, 'src/components/sider/SessionItem.tsx'), 'utf8')
   const sessionItemCss = readFileSync(path.join(root, 'src/components/sider/SessionItem.module.css'), 'utf8')
   const zhSrc = readFileSync(path.join(root, 'src/i18n/zh.ts'), 'utf8')
@@ -1382,31 +1586,21 @@ background.closeBackgroundSession(S1)
   assert.ok(!sessionItemCss.includes('.streamDot'), 'old streamDot CSS removed')
   assert.ok(!sessionItemCss.includes('.bgBadge'), 'old bgBadge CSS removed')
   assert.ok(sessionItemSrc.includes('resolveSessionStatus'), 'SessionItem resolves status via priority helper')
-  for (const status of ['default', 'streaming', 'unread', 'error', 'waiting-input']) {
-    assert.ok(
-      status === 'default' || sessionItemCss.includes(`[data-status='${status}']`),
-      `CSS has data-status selector for ${status}`
-    )
-  }
-  assert.ok(sessionItemCss.includes('--dsw-alias-brand-primary'), 'default/streaming uses brand token')
-  assert.ok(sessionItemCss.includes('--dsw-alias-state-success-primary'), 'unread uses success token')
-  assert.ok(sessionItemCss.includes('--dsw-alias-state-error-primary'), 'error uses error token')
-  assert.ok(sessionItemCss.includes('--dsw-alias-state-warning-primary'), 'waiting-input uses warning token')
-  assert.ok(sessionItemCss.includes('prefers-reduced-motion: reduce'), 'reduced motion disables breathing')
+  assert.ok(!zhSrc.includes('sessionBackgroundBadge'), 'dead sessionBackgroundBadge key removed (zh)')
+  assert.ok(!enSrc.includes('sessionBackgroundBadge'), 'dead sessionBackgroundBadge key removed (en)')
+  assert.ok(sessionItemCss.includes('prefers-reduced-motion: reduce'), 'reduced motion media block present')
   assert.ok(sessionItemCss.includes('animation: breathing'), 'streaming breathes')
   assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(sessionItemCss.replace(/\/\*[\s\S]*?\*\//g, '')), 'no hardcoded hex in SessionItem CSS')
   // 文案改名：zh/en 同步、无旧「后台运行」/Background running 分区与徽标残留
   assert.ok(zhSrc.includes("backgroundSectionTitle: '运行中'"), 'zh section renamed to 运行中')
   assert.ok(enSrc.includes("backgroundSectionTitle: 'Running'"), 'en section renamed to Running')
-  assert.ok(zhSrc.includes("sessionBackgroundBadge: '·'"), 'zh badge is dot')
-  assert.ok(enSrc.includes("sessionBackgroundBadge: '·'"), 'en badge is dot')
   for (const oldText of ["'后台运行'", "'固定到后台运行'", "'取消后台运行'", "'关闭后台运行'", "'关闭后台运行（会话保留在普通列表）'"]) {
     assert.ok(!zhSrc.includes(oldText), `zh no old wording ${oldText}`)
   }
   for (const oldText of ["'Background running'", "'Pin to background'", "'Unpin from background'", "'Close background run'", "'Close background run (chat stays in the normal list)'"]) {
     assert.ok(!enSrc.includes(oldText), `en no old wording ${oldText}`)
   }
-  console.log('OK 20: 状态点优先级/未读/异常/等待输入/工具/文案与静态 CSS 断言')
+  console.log('OK 20: 状态点优先级/未读/异常/等待输入/工具/文案/渲染层与编译 CSS 断言')
 }
 
 globalThis.fetch = baseFetch

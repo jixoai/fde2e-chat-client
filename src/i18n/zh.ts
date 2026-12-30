@@ -24,7 +24,6 @@ export const zh = {
   sessionHistoryTimelineLabel7days: '7 天内',
   sessionHistoryTimelineLabel30days: '30 天内',
   backgroundSectionTitle: '运行中',
-  sessionBackgroundBadge: '·',
   sessionItemMenuPinBackground: '固定到运行中',
   sessionItemMenuUnpinBackground: '取消运行中',
   sessionBackgroundClose: '关闭运行中',

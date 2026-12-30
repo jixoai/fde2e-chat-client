@@ -258,13 +258,23 @@ HTML/DOM tool results are marked untrusted and clamped to 8 KB.
   and `miniapp_stop` use the UUID. The system prompt lists `实例 UUID：<uuid>` per instance and
   asks the model to pass `instanceId=<uuid>` when several instances run concurrently; notice
   projections add an `[实例] <uuid>` line and commands embed `instanceId=<uuid>`.
-- Running an app in a session automatically puts that session into **background
-  running** (in-memory only, cleared on reload; pinned/closed via the sidebar menu or
-  the `session_set_background` tool). Sessions with conversation activity also join
-  background running for the current browser visit; the user can close a background
+- Running an app in a session automatically puts that session into the sidebar's
+  **Running** section (in-memory only, cleared on reload; pinned/closed via the sidebar
+  menu or the `session_set_background` tool). Sessions with conversation activity also
+  join the Running section for the current browser visit; the user can close a running
   session without deleting it. After the user closes it, streaming/activity alone does
   not re-add it; a **new message** (user send, event injection, push-chat or host-call),
   running an app in it, or a manual pin brings it back.
+- **Session status dot** (`SessionItem`, single dot at the row lead):
+  `default` brand blue (blue in the Running section); `streaming` breathing blue while
+  the AI is streaming (disabled under `prefers-reduced-motion: reduce`);
+  `unread` green (a background/non-active session finished a reply; cleared on select);
+  `error` red (the reply settled with `status === 'error'` / AI-API failure, or a local
+  session load error); `waiting-input` orange (set via `session_request_user_input` /
+  `setSessionWaitingInput`, cleared by the next message/reply start). Priority:
+  `error > waiting-input > streaming > unread > default` (`sessionStatus.ts`). Ordinary
+  list rows only show a dot when the state is non-default; Running-section rows always
+  show one.
 - `deliverMiniAppEvent({ from: 'miniapp:<appId>', ... })` delivers `fde2e:miniapp:event`
   to every running instance of that app across sessions; without `from` it goes to all
   instances in the active session.
@@ -338,12 +348,17 @@ never restricted by the iframe whitelist):
   diagnostics:[]}` (with `error` preserved) and never fabricates diagnostics nor
   pretends a clean result. `setLintRunner(fn)` injects a runner for probes/tests. Tool results stay
   clamped to 8KB; diagnostics are truncated to the first 20 with `count` always intact.
-- Background sessions: `session_list {backgroundOnly?}`, `session_send_message {sessionId, text, fromSessionId?}`,
-  `session_stop {sessionId}`, `session_set_background {sessionId, background}`. Codes:
+- Session tools (Running section & cross-session): `session_list {backgroundOnly?}`,
+  `session_send_message {sessionId, text, fromSessionId?}`,
+  `session_stop {sessionId}`, `session_set_background {sessionId, background}`,
+  `session_request_user_input {sessionId, prompt?, waiting?}` (sets/clears the
+  `waiting-input` orange status dot; `prompt` <= 2000 chars, over-limit returns
+  `E_VALIDATION`, stored prompt clamped to 2000; `waiting=false` clears; auto-cleared
+  by the next message/reply start; in-memory only). Codes:
   `SESSION_BUSY`, `SESSION_NOT_FOUND`, `NOT_READY`, `SESSION_INJECT_FAILED`,
-  `CROSS_SESSION_FAILED`. `fromSessionId` defaults to the session running the current
-  tool loop (`ctx.sessionId`, explicit execution context, not the user's active session)
-  or `agent`.
+  `CROSS_SESSION_FAILED`, `E_VALIDATION`. `fromSessionId` defaults to the session
+  running the current tool loop (`ctx.sessionId`, explicit execution context, not the
+  user's active session) or `agent`.
 - **Iframe security boundary (P0, security-first)**: an iframe is an untrusted page and
   may call only its own DOM/semantic tools:
   - Allowed: `html_*` (DOM tools) and `app_*` (only the semantic tools of the caller
@@ -361,9 +376,10 @@ never restricted by the iframe whitelist):
   - The AI tool loop (`executeTool` without `iframe: true`) is not subject to this
     whitelist and continues to see all tools. Global registry: 24 `trade_*` + 5
     `someevents_*` + 14 `miniapp_*` (`list/get/create/update/delete/run/stop/list_running`
-    + `read_metadata/read_lines/replace/insert/append/screenshot`) + 4 `session_*` + 7
-    `html_*` = **54 tools** (47 without the `html_*` registrations; `trade-registry-probe`
-    expects 47, `agent-runtime-probe`/`miniapp-shell-probe` expect 54 with `html_*`).
+    + `read_metadata/read_lines/replace/insert/append/screenshot`) + 5 `session_*` + 7
+    `html_*` + 5 `contacts_*` + 10 `dm_*` = **70 tools** with `html_*`, **63** without the
+    `html_*` registrations (`trade-registry-probe` expects 63; `agent-runtime-probe`
+    expects 70 including `html_*`, `contacts_*` and `dm_*`).
 
 ### Cross-session inbox (`session:inbox`)
 

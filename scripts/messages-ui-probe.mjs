@@ -14,7 +14,7 @@
  * 浏览器冒烟依赖本机 Google Chrome；无 Chrome 时仅跳过浏览器段（静态/构建断言仍 PASS）。
  */
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync, spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import path from 'node:path'
@@ -924,6 +924,7 @@ try {
         localStorage.setItem('chat-demo:hive-account', JSON.stringify(${JSON.stringify(A_ACCOUNT)}));
         localStorage.setItem('chat-demo:locale', 'zh-CN');
         localStorage.setItem('chat-demo:sider-collapsed', 'false');
+        localStorage.setItem('chat-demo:theme-preference', 'light');
       } catch {}
     })()`,
   })
@@ -931,6 +932,158 @@ try {
 
   // 1) 侧栏入口 → 面板 → 空态 + 锁定横幅
   await waitFor(`document.querySelector('[data-testid="open-messages-panel"]')`, 20_000, 'sider messages entry')
+
+  // 1a) 会话状态点运行时 computed 断言（P1-1 reduced-motion 特异性 + P1-2 亮/暗对比度 ≥3:1）
+  const parseRgb = (value) => {
+    const text = String(value).trim()
+    const m = text.match(/^rgba?\(([^)]+)\)$/)
+    assert.ok(m, `unsupported color: ${text}`)
+    const parts = m[1].split(/[,\s/]+/).filter(Boolean).map(Number)
+    return parts.slice(0, 3)
+  }
+  const linear = (c) => {
+    const v = c / 255
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+  }
+  const luminance = ([r, g, b]) => 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+  const contrast = (a, b) => {
+    const la = luminance(a)
+    const lb = luminance(b)
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
+  }
+  const resolveToken = async (token) =>
+    parseRgb(
+      await evaluate(`(() => {
+        const el = document.createElement('span');
+        el.style.color = 'var(${token})';
+        document.body.appendChild(el);
+        const color = getComputedStyle(el).color;
+        el.remove();
+        return color;
+      })()`)
+    )
+  const statusTokens = [
+    ['--dsw-alias-brand-primary', 'default/streaming'],
+    ['--dsw-alias-state-success-primary', 'unread'],
+    ['--dsw-alias-state-error-primary', 'error'],
+    ['--dsw-alias-state-warning-primary', 'waiting-input'],
+  ]
+  const backgroundTokens = [
+    '--dsw-specific-sidebar-fill',
+    '--dsw-specific-sidebar-nav-item-hover',
+    '--dsw-specific-sidebar-nav-item-active-accent',
+  ]
+  const themeContrast = {}
+  for (const mode of ['light', 'dark']) {
+    await evaluate(`(() => {
+      if (${JSON.stringify(mode)} === 'dark') document.body.setAttribute('data-ds-dark-theme', 'dark');
+      else document.body.removeAttribute('data-ds-dark-theme');
+    })()`)
+    await sleep(30)
+    const colors = {}
+    for (const [token, label] of statusTokens) {
+      colors[label] = await resolveToken(token)
+    }
+    const bgs = {}
+    for (const token of backgroundTokens) {
+      bgs[token] = await resolveToken(token)
+    }
+    for (const [label, color] of Object.entries(colors)) {
+      for (const [bgToken, bg] of Object.entries(bgs)) {
+        const ratio = contrast(color, bg)
+        assert.ok(ratio >= 3, `${mode} ${label} dot vs ${bgToken} contrast ${ratio.toFixed(2)} < 3:1`)
+        themeContrast[`${mode}|${label}|${bgToken}`] = ratio
+      }
+    }
+    // 语义色相（防 success/warning 令牌交换后同对比度假绿）：unread 绿、waiting 橙、error 红、默认蓝
+    const [r, g, b] = colors['unread']
+    assert.ok(g > r && g > b, `${mode} unread dot must be green (got ${colors['unread']})`)
+    const [wr, wg, wb] = colors['waiting-input']
+    assert.ok(wr > wg && wr > wb, `${mode} waiting-input dot must be orange/amber (got ${colors['waiting-input']})`)
+    const [er, eg, eb] = colors.error
+    assert.ok(er > eg && er > eb, `${mode} error dot must be red (got ${colors.error})`)
+    const [dr, dg, db] = colors['default/streaming']
+    assert.ok(db > dr && db > dg, `${mode} default dot must be blue (got ${colors['default/streaming']})`)
+  }
+  await evaluate(`document.body.removeAttribute('data-ds-dark-theme')`)
+  // 呼吸动画：编译产物 keyframes 最低 opacity 帧与主题色混合后仍 ≥3:1（P1-2）
+  const builtCssDir = path.join(distDir, 'static', 'css')
+  const builtCssFiles = existsSync(builtCssDir) ? readdirSync(builtCssDir).filter((f) => f.endsWith('.css')) : []
+  assert.ok(builtCssFiles.length > 0, 'built CSS present in dist')
+  const builtCss = builtCssFiles.map((f) => readFileSync(path.join(builtCssDir, f), 'utf8')).join('\n')
+  const breathingMatch = builtCss.match(/@keyframes\s+breathing-[a-z0-9]+\s*\{([^}]*\{[^}]*\}[^}]*)\}/)
+  assert.ok(breathingMatch, 'built CSS has breathing keyframes')
+  const breathingOpacities = [...breathingMatch[1].matchAll(/opacity:\s*([0-9.]+)/g)].map((m) => Number(m[1]))
+  assert.ok(breathingOpacities.length > 0, 'breathing keyframes has opacity values')
+  const minOpacity = Math.min(...breathingOpacities)
+  assert.ok(minOpacity >= 0.85, `breathing min opacity ${minOpacity} >= 0.85`)
+  const blend = (fg, bg, a) => fg.map((c, i) => a * c + (1 - a) * bg[i])
+  const lightBlue = await resolveToken('--dsw-alias-brand-primary')
+  const lightBg = await resolveToken('--dsw-specific-sidebar-fill')
+  const minLightRatio = contrast(blend(lightBlue, lightBg, minOpacity), lightBg)
+  assert.ok(minLightRatio >= 3, `breathing min-opacity light contrast ${minLightRatio.toFixed(2)} < 3:1`)
+  await evaluate(`document.body.setAttribute('data-ds-dark-theme', 'dark')`)
+  await sleep(30)
+  const darkBlue = await resolveToken('--dsw-alias-brand-primary')
+  const darkBg = await resolveToken('--dsw-specific-sidebar-fill')
+  await evaluate(`document.body.removeAttribute('data-ds-dark-theme')`)
+  const minDarkRatio = contrast(blend(darkBlue, darkBg, minOpacity), darkBg)
+  assert.ok(minDarkRatio >= 3, `breathing min-opacity dark contrast ${minDarkRatio.toFixed(2)} < 3:1`)
+  // reduced-motion：真实 computed animationName（P1-1：旧特异性错误下 reduce 仍返回 breathing）
+  const statusDotClass = await evaluate(`(() => {
+    for (const sheet of document.styleSheets) {
+      let rules = [];
+      try { rules = [...sheet.cssRules]; } catch { continue; }
+      for (const rule of rules) {
+        const sel = rule.selectorText || '';
+        const m = sel.match(/\.(statusDot-[a-z0-9]+)/);
+        if (m) return m[1];
+      }
+    }
+    return null;
+  })()`)
+  assert.ok(statusDotClass, 'built stylesheet exposes statusDot class')
+  const probeDot = async () => evaluate(`(() => {
+    let el = document.querySelector('[data-testid="probe-status-dot"]');
+    if (!el) {
+      el = document.createElement('span');
+      el.dataset.testid = 'probe-status-dot';
+      el.className = ${JSON.stringify(statusDotClass)};
+      el.setAttribute('data-status', 'streaming');
+      document.body.appendChild(el);
+    }
+    const style = getComputedStyle(el);
+    return { animationName: style.animationName, animationDuration: style.animationDuration };
+  })()`)
+  await send('Emulation.setEmulatedMedia', {
+    features: [
+      { name: 'prefers-color-scheme', value: 'light' },
+      { name: 'prefers-reduced-motion', value: 'no-preference' },
+    ],
+  })
+  await sleep(60)
+  const normalDot = await probeDot()
+  assert.ok(/breathing/i.test(normalDot.animationName), `no-preference streaming dot animation: ${normalDot.animationName}`)
+  await send('Emulation.setEmulatedMedia', {
+    features: [
+      { name: 'prefers-color-scheme', value: 'light' },
+      { name: 'prefers-reduced-motion', value: 'reduce' },
+    ],
+  })
+  await sleep(60)
+  const reducedDot = await probeDot()
+  assert.equal(reducedDot.animationName, 'none', `reduced-motion streaming dot animation must be none, got ${reducedDot.animationName}`)
+  await send('Emulation.setEmulatedMedia', {
+    features: [
+      { name: 'prefers-color-scheme', value: 'light' },
+      { name: 'prefers-reduced-motion', value: 'no-preference' },
+    ],
+  })
+  await evaluate(`document.querySelector('[data-testid="probe-status-dot"]')?.remove()`)
+  console.log(
+    `OK 1a: status dot runtime computed (light/dark contrast >=3:1; breathing min opacity ${minOpacity}; reduced-motion animationName=none)`
+  )
+
   await clickTestId('open-messages-panel')
   await waitFor(`document.querySelector('[data-testid="dm-panel"]')`, 8_000, 'dm-panel')
   await waitFor(`document.querySelector('[data-testid="dm-empty"]')`, 8_000, 'dm-empty')

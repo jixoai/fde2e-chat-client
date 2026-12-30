@@ -64,6 +64,7 @@ import { registerDmTools } from '../dm/tools.js'
 import { registerSomeEventsTools } from '../events/someevents.js'
 import { registerMiniAppManagerTools } from '../miniapp/managerTools.js'
 import { registerSessionTools } from './sessionTools.js'
+import { MAX_WAITING_INPUT_PROMPT } from './sessionStatus.js'
 import {
   dropBackgroundSession,
   noteSessionActivity,
@@ -580,7 +581,8 @@ export const setSessionWaitingInput = (sessionId: string, waiting: boolean, prom
     if (!waiting) {
       return { waitingInputSessions: omitSessionKey(state.waitingInputSessions, sessionId) }
     }
-    const normalizedPrompt = prompt?.trim() ?? ''
+    // P2-2：存储层同样有上限（直接调用者不能写入超长 prompt）
+    const normalizedPrompt = (prompt?.trim() ?? '').slice(0, MAX_WAITING_INPUT_PROMPT)
     return {
       waitingInputSessions: {
         ...state.waitingInputSessions,

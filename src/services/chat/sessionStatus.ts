@@ -2,12 +2,15 @@ import type { TranslationKey } from '../../i18n/index.js'
 
 /**
  * 侧栏会话条目状态点（Owner 2026-12-30）：
- * - 每个会话只渲染一个 6px 状态点（取代原「后台徽标」文本与独立 streamDot）；
+ * - 每个会话只渲染一个 6px 状态点（取代原后台徽标文本与独立 streamDot）；
  * - 优先级固定为：error > waiting-input > streaming > unread > default；
  *   （error=会话异常；waiting-input=等待用户输入；streaming=AI 正在输出；unread=有未读；default=默认蓝）
  * - 颜色/动画由 SessionItem.module.css 的 data-status 选择器 + 主题令牌实现。
  */
 export type SessionStatus = 'default' | 'streaming' | 'unread' | 'error' | 'waiting-input'
+
+/** session_request_user_input / setSessionWaitingInput 的 prompt 上限（trim 后字符数） */
+export const MAX_WAITING_INPUT_PROMPT = 2000
 
 export const SESSION_STATUS_PRIORITY: readonly SessionStatus[] = [
   'error',
@@ -28,24 +31,24 @@ export type SessionStatusFlags = {
   unread?: boolean
 }
 
-/** 按固定优先级把多个来源归约为唯一状态（顺序即优先级，首项命中即返回） */
-export const resolveSessionStatus = ({
-  error,
-  waitingInput,
-  streaming,
-  unread,
-}: SessionStatusFlags): SessionStatus => {
-  if (error) {
-    return 'error'
-  }
-  if (waitingInput) {
-    return 'waiting-input'
-  }
-  if (streaming) {
-    return 'streaming'
-  }
-  if (unread) {
-    return 'unread'
+type PriorityFlag = 'error' | 'waitingInput' | 'streaming' | 'unread'
+const FLAG_BY_STATUS: Partial<Record<SessionStatus, PriorityFlag>> = {
+  error: 'error',
+  'waiting-input': 'waitingInput',
+  streaming: 'streaming',
+  unread: 'unread',
+}
+
+/**
+ * 按固定优先级把多个来源归约为唯一状态（首项命中即返回）。
+ * 顺序由 SESSION_STATUS_PRIORITY 派生，避免两处手写顺序漂移。
+ */
+export const resolveSessionStatus = (flags: SessionStatusFlags): SessionStatus => {
+  for (const status of SESSION_STATUS_PRIORITY) {
+    const flag = FLAG_BY_STATUS[status]
+    if (flag === undefined || flags[flag]) {
+      return status
+    }
   }
   return 'default'
 }

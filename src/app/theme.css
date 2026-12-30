@@ -30,6 +30,7 @@ body {
   --dsw-static-amber-400: rgb(247, 173, 49);
   --dsw-static-amber-500: rgb(245, 158, 11);
   --dsw-static-amber-600: rgb(221, 134, 41);
+  --dsw-static-amber-700: rgb(180, 83, 9);
   --dsw-static-amber-900: rgb(39, 36, 31);
   --dsw-static-blue-100: rgb(228, 237, 253);
   --dsw-static-blue-200: rgb(211, 226, 255);
@@ -44,6 +45,7 @@ body {
   --dsw-static-green-100: rgb(230, 250, 237);
   --dsw-static-green-400: rgb(78, 209, 126);
   --dsw-static-green-500: rgb(34, 197, 94);
+  --dsw-static-green-700: rgb(21, 128, 61);
   --dsw-static-green-900: rgb(35, 60, 44);
   --dsw-static-neutral-850: rgb(33, 33, 35);
   --dsw-static-neutral-bluish-00: rgb(255, 255, 255);
@@ -75,6 +77,7 @@ body[data-ds-dark-theme] {
   --dsw-static-amber-400: rgb(247, 173, 49);
   --dsw-static-amber-500: rgb(245, 158, 11);
   --dsw-static-amber-600: rgb(221, 134, 41);
+  --dsw-static-amber-700: rgb(180, 83, 9);
   --dsw-static-amber-900: rgb(39, 36, 31);
   --dsw-static-blue-100: rgb(228, 237, 253);
   --dsw-static-blue-200: rgb(211, 226, 255);
@@ -89,6 +92,7 @@ body[data-ds-dark-theme] {
   --dsw-static-green-100: rgb(230, 250, 237);
   --dsw-static-green-400: rgb(78, 209, 126);
   --dsw-static-green-500: rgb(34, 197, 94);
+  --dsw-static-green-700: rgb(21, 128, 61);
   --dsw-static-green-900: rgb(35, 60, 44);
   --dsw-static-neutral-850: rgb(33, 33, 35);
   --dsw-static-neutral-bluish-00: rgb(255, 255, 255);
@@ -154,8 +158,9 @@ body {
   --dsw-alias-markdown-tag: var(--dsw-static-neutral-bluish-75);
   --dsw-alias-state-error-primary: var(--dsw-static-red-600);
   --dsw-alias-state-error-secondary: var(--dsw-static-red-400);
-  --dsw-alias-state-success-primary: var(--dsw-static-green-500);
-  --dsw-alias-state-warning-primary: var(--dsw-static-amber-500);
+  /* 状态点绿/橙：亮色用 700 档（侧栏底/hover/active 均 ≥4.26:1，满足 ≥3:1 门禁） */
+  --dsw-alias-state-success-primary: var(--dsw-static-green-700);
+  --dsw-alias-state-warning-primary: var(--dsw-static-amber-700);
   --dsw-alias-toast-bg: var(--dsw-static-neutral-bluish-800);
   --dsw-specific-bubble: var(--dsw-static-blue-50);
   --dsw-specific-input-major: var(--dsw-static-neutral-bluish-00);
