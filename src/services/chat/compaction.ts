@@ -3,16 +3,17 @@
  * - 表面消息 1..N（seq 追加序）永不删除；达到阈值时异步摘要为 C_{k+1}，
  *   请求上下文变为 [C_{k+1}, seq > covers.toSeq]；
  * - 独立流式请求，不占 streaming、不阻塞用户继续发送；
- * - 作业快照持久化在 sessionSummaries.compactionJob，失败重试/崩溃后幂等重跑。
+ * - 作业快照（含 snapshotLeafMessageId 与连续覆盖范围）持久化在 sessionSummaries.compactionJob，
+ *   失败重试/崩溃后按同一快照幂等重跑；提交带守卫（ordinal/lastSeq/连续性/leaf 不变）。
  */
 import { streamMessage } from '../api/client.js'
 import type { MessageParam } from '../api/types.js'
 import { getGatewayConfig } from '../config.js'
 import { getVisibleMessages } from './branches.js'
-import { estimateTextTokens } from './context.js'
+import { normalizeSummaryText, estimateMessageTokens, isUserTurnStart } from './compactionText.js'
+import { summaryState, summaryStateAsync } from './compactionState.js'
 import * as db from './db.js'
-import { normalizeSummaryText } from './compactionText.js'
-import { loadVisiblePathRange } from './path.js'
+import { getMessageById, iterateVisiblePathBackwards, iterateVisiblePathForward } from './path.js'
 import type {
   CompactionJob,
   CompactionRecord,
@@ -41,6 +42,7 @@ export const DEFAULT_COMPACTION_CONFIG: CompactionConfig = {
   maxSummaryChars: 8000,
 }
 
+/** localStorage 契约：`chat-demo:compaction` 存 JSON（enabled/triggerRatio/maxTurns/minTurns/maxSummaryChars）。 */
 const CONFIG_KEY = 'chat-demo:compaction'
 
 export const loadCompactionConfig = (): CompactionConfig => {
@@ -78,52 +80,9 @@ export const loadCompactionConfig = (): CompactionConfig => {
   }
 }
 
-export const saveCompactionConfig = (patch: Partial<CompactionConfig>): CompactionConfig => {
-  const next = { ...loadCompactionConfig(), ...patch }
-  try {
-    localStorage.setItem(CONFIG_KEY, JSON.stringify(next))
-  } catch {
-    // 存储不可用时只在内存中生效
-  }
-  return next
-}
+export { estimateMessageTokens, isUserTurnStart }
 
 const seqOf = (message: Message): number => (message as SequencedMessage).seq ?? 0
-
-const messageText = (message: Message): string => {
-  if (message.role === 'user') {
-    if (message.content) {
-      return message.content
-    }
-    const notice = message.notice
-    if (!notice) {
-      return ''
-    }
-    const name = notice.name || notice.title || ''
-    const desc = notice.description || notice.text || ''
-    return `[事件 ${notice.appName || notice.app || 'app'}] ${name}｜${desc}${notice.command ? `\n[指令] ${notice.command}` : ''}`
-  }
-  return message.blocks
-    .flatMap((block) => {
-      if (block.type === 'text') {
-        return [block.text]
-      }
-      if (block.type === 'tool_use') {
-        return [`[工具 ${block.name}] ${block.result ?? ''}`]
-      }
-      return []
-    })
-    .join('\n')
-}
-
-/** 估算一条表面消息的 token（2 字符/token 保守估算，与上下文预算同口径）。 */
-export const estimateMessageTokens = (message: Message): number => {
-  const filesTokens = message.role === 'user' ? message.files.length * 1600 : 0
-  return estimateTextTokens(messageText(message)) + filesTokens
-}
-
-export const isUserTurnStart = (message: Message): boolean =>
-  message.role === 'user' && !message.notice?.hidden
 
 export type CompactionStats = {
   turns: number
@@ -133,32 +92,15 @@ export type CompactionStats = {
   messages: number
 }
 
-/** active 摘要是否仍与当前可见路径一致（覆盖区间内可见消息数匹配且首尾消息都在路径上）。 */
-export const isActiveCompactionValid = (session: Session): boolean => {
-  const active = session.activeCompaction
-  if (!active) {
-    return false
-  }
-  const visible = getVisibleMessages(session)
-  const inRange = visible.filter((message) => {
-    const seq = seqOf(message)
-    return seq >= active.fromSeq && seq <= active.toSeq
-  })
-  if (inRange.length === 0) {
-    return false
-  }
-  return (
-    visible.some((message) => message.id === active.fromMessageId) &&
-    visible.some((message) => message.id === active.toMessageId)
-  )
-}
+/** active 摘要是否仍与当前可见路径一致（P0-1：窗口起点之外不等于失效，见 summaryState）。 */
+export const isActiveCompactionValid = (session: Session): boolean => summaryState(session) === 'valid'
 
-/** 计算当前未压缩尾部（有效 active 摘要之后）的轮次/token 统计。 */
+/** 计算当前未压缩尾部（有效 active 摘要之后）的轮次/token 统计（P2-4：> active.toSeq，含 toSeq+1）。 */
 export const uncompactedStats = (session: Session): CompactionStats => {
   const visible = getVisibleMessages(session)
-  const active = isActiveCompactionValid(session) ? session.activeCompaction : undefined
-  const fromSeq = active ? active.toSeq + 1 : 0
-  const tail = visible.filter((message) => seqOf(message) > fromSeq)
+  const active = summaryState(session) === 'valid' ? session.activeCompaction : undefined
+  const fromExclusive = active ? active.toSeq : 0
+  const tail = visible.filter((message) => seqOf(message) > fromExclusive)
   let turns = 0
   let tokens = 0
   for (const message of tail) {
@@ -186,14 +128,26 @@ export type CompactionPlan =
   | { ready: true; job: CompactionJob }
   | { ready: false; reason: string }
 
+export type PlanCompactionOptions = {
+  config?: CompactionConfig
+  maxContextTokens?: number | null
+  now?: number
+}
+
 /**
- * 判断是否应触发压缩并生成不可变快照作业。只读 session 内存窗口（含可见路径尾部）。
- * 返回 ready=false 时 reason 说明原因（阈值未到/已有作业/覆盖尾部不在路径等）。
+ * 判断是否应触发压缩并生成不可变快照作业（P0-3：覆盖区间必须连续，不允许窗口尾部缺口）：
+ * - summaryState valid：fromSeq = active.toSeq+1，baseOrdinal = active.ordinal；
+ * - summaryState invalid（分支/编辑破坏）：重建，fromSeq = 1（当前可见路径起点），rebuild=true，
+ *   不注入旧前序摘要，ordinal = active.ordinal+1；
+ * - summaryState none：fromSeq = 1，baseOrdinal = 0；
+ * - toSeq/ snapshotLeaf = 当前可见路径末端（session 最新叶子；调用方应保证已落盘）。
+ * 阈值统计从快照叶子沿可见路径回溯到 fromSeq（按块/fallback，有界），命中即提前停止。
  */
-export const planCompaction = (
+export const planCompaction = async (
+  sessionId: string,
   session: Session,
-  options: { config?: CompactionConfig; maxContextTokens?: number | null; now?: number } = {}
-): CompactionPlan => {
+  options: PlanCompactionOptions = {}
+): Promise<CompactionPlan> => {
   const config = options.config ?? loadCompactionConfig()
   if (!config.enabled) {
     return { ready: false, reason: 'disabled' }
@@ -205,67 +159,87 @@ export const planCompaction = (
   if (visible.length === 0) {
     return { ready: false, reason: 'empty' }
   }
-  const active = session.activeCompaction
-  // active 有效性分三种：有效（覆盖末尾在当前可见路径）→ 压尾部；失效（被覆盖末尾仍可见但
-  // 首尾不连续，如分支切换/编辑）→ 不回退旧摘要、从头重建；覆盖末尾已不在窗口（分页窗口
-  // 未加载到旧摘要区域）→ 无法判定，暂不压缩（等待加载到摘要尾部后的回复再评估）。
-  let tail = visible.filter((message) => seqOf(message) > (active?.toSeq ?? 0))
-  let tailsFromVisibleStart = !active
-  if (active) {
-    const coversVisible = (id: string) => visible.some((message) => message.id === id)
-    if (coversVisible(active.toMessageId)) {
-      if (isActiveCompactionValid(session)) {
-        tail = visible.filter((message) => seqOf(message) > active.toSeq)
-      } else {
-        // 重建模式：从可见路径起点开始新摘要；baseOrdinal 仍递增以保持 C_k 序号唯一。
-        tail = visible
-        tailsFromVisibleStart = true
-      }
-    } else {
-      // 覆盖末尾不在当前窗口（分页窗口只含最近消息且 > covers.toSeq，仍可压尾部；
-      // 若窗口整体位于 covers 内则无未压缩尾部 → 不压）。
-      tail = visible.filter((message) => seqOf(message) > active.toSeq)
-      if (tail.length === 0) {
-        return { ready: false, reason: 'active-out-of-window' }
-      }
-      tailsFromVisibleStart = false
-    }
-  }
-  if (tail.length === 0) {
+  const lastVisible = visible[visible.length - 1] as Message
+  const toSeq = seqOf(lastVisible)
+  const snapshotLeaf = lastVisible.id
+  if (toSeq <= 0) {
     return { ready: false, reason: 'empty' }
   }
+  // 窗口看不到覆盖末端时异步校验可见路径上 toMessageId 仍是对应边界；分支切换 → 重建。
+  const state = await summaryStateAsync(sessionId, session)
+  const active = state === 'valid' || state === 'invalid' ? session.activeCompaction : undefined
+  let baseOrdinal = 0
+  let fromSeq = 1
+  let rebuild = false
+  if (state === 'valid' && active) {
+    baseOrdinal = active.ordinal
+    fromSeq = active.toSeq + 1
+  } else if (state === 'invalid' && active) {
+    baseOrdinal = active.ordinal
+    fromSeq = 1
+    rebuild = true
+  }
+  if (fromSeq > toSeq) {
+    return { ready: false, reason: 'up-to-date' }
+  }
+  // 阈值统计：从快照叶子回溯到 fromSeq；命中阈值且满足 minTurns 即停止（避免扫描整段历史）。
+  const threshold = compactionThreshold(config, options.maxContextTokens)
   let turns = 0
   let tokens = 0
-  for (const message of tail) {
+  let hit = false
+  for await (const message of iterateVisiblePathBackwards(
+    sessionId,
+    snapshotLeaf,
+    fromSeq,
+    session.messages
+  )) {
+    if (message.seq > toSeq) {
+      continue
+    }
     if (isUserTurnStart(message)) {
       turns += 1
     }
     tokens += estimateMessageTokens(message)
+    if (turns >= config.minTurns && (tokens >= threshold || turns >= config.maxTurns)) {
+      hit = true
+      break
+    }
   }
-  if (turns < config.minTurns) {
-    return { ready: false, reason: 'too-few-turns' }
-  }
-  const threshold = compactionThreshold(config, options.maxContextTokens)
-  const hitThreshold = tokens >= threshold || turns >= config.maxTurns
-  if (!hitThreshold) {
+  if (!hit) {
     return { ready: false, reason: 'below-threshold' }
   }
-  const first = tail[0] as Message
-  const last = tail[tail.length - 1] as Message
+  // 首条 id：从快照叶子沿可见路径回溯到 fromSeq 且 seq 匹配（分支稀疏/窗口截断时不能盲取 root）。
+  let firstId = ''
+  for await (const message of iterateVisiblePathBackwards(
+    sessionId,
+    snapshotLeaf,
+    fromSeq,
+    session.messages
+  )) {
+    if (message.seq === fromSeq) {
+      firstId = message.id
+      break
+    }
+  }
+  if (!firstId) {
+    return { ready: false, reason: 'path-discontinuous' }
+  }
   const job: CompactionJob = {
-    id: `job-${(options.now ?? Date.now())}-${(active?.ordinal ?? 0) + 1}`,
-    baseOrdinal: active?.ordinal ?? 0,
-    fromSeq: seqOf(first),
-    toSeq: seqOf(last),
-    fromMessageId: first.id,
-    toMessageId: last.id,
+    id: `job-${(options.now ?? Date.now())}-${baseOrdinal + 1}`,
+    ordinal: baseOrdinal + 1,
+    baseOrdinal,
+    ...(rebuild ? { rebuild: true } : {}),
+    fromSeq,
+    toSeq,
+    fromMessageId: firstId,
+    toMessageId: lastVisible.id,
+    snapshotLeafMessageId: snapshotLeaf,
     turnFrom: 1,
     turnTo: turns,
     createdAt: options.now ?? Date.now(),
     attempt: 0,
     status: 'pending',
   }
-  void tailsFromVisibleStart
   return { ready: true, job }
 }
 
@@ -282,7 +256,20 @@ const COMPACTION_SOURCE_MAX_CHARS = 30000
 
 const formatTranscriptLine = (message: Message & { seq: number }): string => {
   const role = message.role === 'user' ? '用户' : '助手'
-  let text = messageText(message)
+  const plain = message.role === 'user'
+    ? message.content || (message.notice ? `${message.notice.name || message.notice.title || ''}｜${message.notice.description || message.notice.text || ''}` : '')
+    : message.blocks
+        .flatMap((block) => {
+          if (block.type === 'text') {
+            return [block.text]
+          }
+          if (block.type === 'tool_use') {
+            return [`[工具 ${block.name}] ${block.result ?? ''}`]
+          }
+          return []
+        })
+        .join('\n')
+  let text = plain
   if (text.length > COMPACTION_SOURCE_MAX_CHARS) {
     text = `${text.slice(0, COMPACTION_SOURCE_MAX_CHARS)}\n…（本条过长已截断）`
   }
@@ -332,7 +319,7 @@ const callSummaryModel = async (input: { summary?: string; transcript: string },
 
 export type RunCompactionResult =
   | { ok: true; record: CompactionRecord }
-  | { ok: false; error: string; aborted?: boolean }
+  | { ok: false; error: string; aborted?: boolean; stale?: boolean }
 
 export type RunCompactionOptions = {
   signal?: AbortSignal
@@ -344,8 +331,11 @@ export type RunCompactionOptions = {
 }
 
 /**
- * 执行压缩作业：按块读取快照范围（fromSeq..toSeq）的可见路径消息并摘要；
- * 输入超过单批上限时按批次滚动折叠（内存有界）。成功后单事务写 CompactionRecord 与摘要引用。
+ * 执行压缩作业（P1-2：快照自包含不可变）：
+ * - 用 job.snapshotLeafMessageId 与 job.fromMessageId/toMessageId 校验快照仍连续；
+ * - 从 fromMessageId 沿 selectedChildId 正向逐条流式读取（内存有界），seq 必须连续无空洞；
+ * - 前序摘要仅在非 rebuild 且 previous.toSeq === job.fromSeq-1 且首条 parentId 对齐时注入；
+ * - 提交带守卫（expectedLeaf=snapshotLeaf），陈旧/重复/低序/覆盖不连续返回 stale，不覆盖 active。
  */
 export const runCompactionJob = async (
   sessionId: string,
@@ -362,32 +352,43 @@ export const runCompactionJob = async (
     if (!summary) {
       return { ok: false, error: 'SESSION_NOT_FOUND' }
     }
-    const baseOrdinal = job.baseOrdinal
-    const nextOrdinal = baseOrdinal + 1
-    // 幂等：目标序号的记录已存在且覆盖末尾一致 → 复用并按需补齐摘要引用。
-    const existing = await db.getCompactionRecord(sessionId, nextOrdinal)
-    if (existing && existing.covers.toSeq === job.toSeq && existing.covers.toMessageId === job.toMessageId) {
-      await db.commitCompactionResult(sessionId, existing)
-      return { ok: true, record: existing }
+    const ordinal = job.ordinal ?? job.baseOrdinal + 1
+    // 幂等：目标记录已存在且快照完全一致 → 复用（若提交守卫判定 stale 则按 stale 返回）。
+    const existing = await db.getCompactionRecord(sessionId, ordinal)
+    if (
+      existing &&
+      existing.ordinal === ordinal &&
+      existing.baseOrdinal === job.baseOrdinal &&
+      existing.covers.fromSeq === job.fromSeq &&
+      existing.covers.toSeq === job.toSeq &&
+      existing.covers.toMessageId === job.toMessageId
+    ) {
+      const status = await db.commitCompactionResult(sessionId, existing, {
+        expectedLeafMessageId: job.snapshotLeafMessageId,
+      })
+      if (status === 'committed' || status === 'idempotent') {
+        return { ok: true, record: existing }
+      }
+      return { ok: false, error: status === 'missing' ? 'SESSION_GONE' : 'SNAPSHOT_STALE', stale: true }
+    }
+    // 快照首条与连续性校验从 fromMessageId 正向读取（流式，不整体加载）。
+    const first = await getMessageById(sessionId, job.fromMessageId, undefined)
+    if (!first || first.seq !== job.fromSeq) {
+      return { ok: false, error: 'SNAPSHOT_STALE', stale: true }
     }
     let previousSummary = ''
-    if (baseOrdinal > 0 && job.fromSeq > 1) {
-      const previous = await db.getCompactionRecord(sessionId, baseOrdinal)
-      // 前序摘要已缺失（如切换分支重建时不复用旧摘要）：允许无前序新建。
+    if (!job.rebuild && job.baseOrdinal > 0 && job.fromSeq > 1) {
+      const previous = await db.getCompactionRecord(sessionId, job.baseOrdinal)
       if (previous) {
+        if (previous.covers.toSeq !== job.fromSeq - 1) {
+          return { ok: false, error: 'SNAPSHOT_STALE', stale: true }
+        }
+        if (first.parentId && first.parentId !== previous.covers.toMessageId) {
+          // 分支路径已偏离前序摘要覆盖末尾 → 视为快照不可用，交回 store 重新规划（重建）。
+          return { ok: false, error: 'SNAPSHOT_STALE', stale: true }
+        }
         previousSummary = previous.content
       }
-    }
-    // 读取快照范围（可见路径消息，按块读取，单批 ≤ batchLimit 字符）。
-    const leafMessageId = summary.leafMessageId
-    const messages = await loadVisiblePathRange(sessionId, leafMessageId, job.fromSeq, job.toSeq)
-    if (messages.length === 0) {
-      return { ok: false, error: 'EMPTY_COMPACTION_RANGE' }
-    }
-    const first = messages[0]
-    const last = messages[messages.length - 1]
-    if (!first || !last) {
-      return { ok: false, error: 'EMPTY_COMPACTION_RANGE' }
     }
     let rollingSummary = previousSummary
     let batch: string[] = []
@@ -405,7 +406,34 @@ export const runCompactionJob = async (
       batch = []
       batchChars = 0
     }
-    for (const message of messages) {
+    let prev: db.StoredMessage | undefined
+    let lastSeq = 0
+    let lastId = ''
+    let turns = 0
+    let streamed = 0
+    let sawFrom = false
+    for await (const message of iterateVisiblePathForward(sessionId, job.fromMessageId, {
+      maxSeq: job.toSeq,
+    })) {
+      if (!prev) {
+        if (message.seq !== job.fromSeq) {
+          return { ok: false, error: 'SNAPSHOT_STALE', stale: true }
+        }
+        sawFrom = true
+      } else {
+        // 可见路径必须沿 parentId 相邻且 seq 严格递增（分支选择可在 seq 上跳跃，但路径覆盖
+        // [fromSeq..toSeq] 内所有可见消息，无空洞；P0-3/P1-2）。
+        if (message.parentId !== prev.id || message.seq <= prev.seq) {
+          return { ok: false, error: 'SNAPSHOT_STALE', stale: true }
+        }
+      }
+      if (isUserTurnStart(message)) {
+        turns += 1
+      }
+      prev = message
+      streamed += 1
+      lastSeq = message.seq
+      lastId = message.id
       const line = formatTranscriptLine(message)
       if (batchChars > 0 && batchChars + line.length > batchLimit) {
         await flush()
@@ -413,42 +441,44 @@ export const runCompactionJob = async (
       batch.push(line)
       batchChars += line.length
     }
+    if (!sawFrom || !prev || lastSeq !== job.toSeq || lastId !== job.toMessageId) {
+      return { ok: false, error: 'SNAPSHOT_STALE', stale: true }
+    }
     await flush()
     if (!rollingSummary) {
       return { ok: false, error: 'EMPTY_SUMMARY' }
     }
-    // 轮次统计（user 轮次数）
-    let turns = 0
-    for (const message of messages) {
-      if (isUserTurnStart(message)) {
-        turns += 1
-      }
-    }
     const now = options.now ?? Date.now()
     const record: CompactionRecord = {
-      id: `C${nextOrdinal}`,
+      id: `C${ordinal}`,
       sessionId,
-      ordinal: nextOrdinal,
+      ordinal,
       content: rollingSummary,
       covers: {
         fromSeq: job.fromSeq,
         toSeq: job.toSeq,
-        fromMessageId: first.id,
-        toMessageId: last.id,
+        fromMessageId: job.fromMessageId,
+        toMessageId: job.toMessageId,
         turnFrom: 1,
         turnTo: turns,
-        messageCount: messages.length,
+        messageCount: streamed,
       },
-      baseOrdinal,
+      baseOrdinal: job.baseOrdinal,
+      ...(job.rebuild ? { rebuild: true } : {}),
       model: getGatewayConfig()?.model ?? null,
       createdAt: now,
       source: 'auto',
     }
-    const committed = await db.commitCompactionResult(sessionId, record)
-    if (!committed) {
+    const status = await db.commitCompactionResult(sessionId, record, {
+      expectedLeafMessageId: job.snapshotLeafMessageId,
+    })
+    if (status === 'committed' || status === 'idempotent') {
+      return { ok: true, record }
+    }
+    if (status === 'missing') {
       return { ok: false, error: 'SESSION_GONE' }
     }
-    return { ok: true, record }
+    return { ok: false, error: 'SNAPSHOT_STALE', stale: true }
   } catch (error) {
     if (controller.signal.aborted || options.signal?.aborted) {
       return { ok: false, error: 'ABORTED', aborted: true }
@@ -470,25 +500,3 @@ export const markJobFailed = async (sessionId: string, job: CompactionJob, error
   await db.setCompactionJob(sessionId, next)
   return next
 }
-
-/** 会话列表/工具面展示的压缩元数据（不含摘要正文）。 */
-export const compactionMetaOf = (session: Session): {
-  activeOrdinal: number
-  activeCoversToSeq: number
-  activeCoversToMessageId: string
-  compactedCount: number
-  jobPending: boolean
-} | null => {
-  const active = session.activeCompaction
-  if (!active && !session.compactionJob) {
-    return null
-  }
-  return {
-    activeOrdinal: active?.ordinal ?? 0,
-    activeCoversToSeq: active?.toSeq ?? 0,
-    activeCoversToMessageId: active?.toMessageId ?? '',
-    compactedCount: session.compactionCount ?? active?.ordinal ?? 0,
-    jobPending: Boolean(session.compactionJob),
-  }
-}
-

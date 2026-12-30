@@ -46,6 +46,8 @@ export * as sessionTools from '${root}/src/services/chat/sessionTools.ts'
 export * as config from '${root}/src/services/config.ts'
 export * as chunking from '${root}/src/services/chat/chunking.ts'
 export * as settings from '${root}/src/services/settings.ts'
+export * as compactionState from '${root}/src/services/chat/compactionState.ts'
+export * as pathMod from '${root}/src/services/chat/path.ts'
 `
 )
 
@@ -147,7 +149,7 @@ if (typeof globalThis.window === 'undefined') {
 }
 
 const mod = requireProbe(path.join(outDir, 'probe.cjs'))
-const { chatStore, db, idbMock, hive, context, reply, sessionQuery, compaction, registry, sessionTools, config, chunking, settings } = mod
+const { chatStore, db, idbMock, hive, context, reply, sessionQuery, compaction, registry, sessionTools, config, chunking, settings, compactionState, pathMod } = mod
 rmSync(outDir, { recursive: true, force: true })
 
 // ---------------------------------------------------------------------------
@@ -361,15 +363,16 @@ const footnote = (session) => session.messages.map((m) => m.content ?? m.blocks?
   chat.setState({ sessionCache: { [sessionId]: seed } })
   // 3 turns >= maxTurns 3 → planCompaction ready
   const cfg = chatStore.setCompactionConfigForTest({})
-  const plan = compaction.planCompaction(seed, { config: cfg, maxContextTokens: 128000 })
+  await db.saveSession(seed)
+  const plan = await compaction.planCompaction(sessionId, seed, { config: cfg, maxContextTokens: 128000 })
   assert.equal(plan.ready, true, JSON.stringify(plan))
   assert.equal(plan.job.fromSeq, 1)
   assert.equal(plan.job.toSeq, 6)
   assert.equal(plan.job.baseOrdinal, 0)
   assert.equal(plan.job.turnTo, 3)
   // Verification: plan does NOT trigger when below threshold
-  const small = { ...seed, messages: seed.messages.slice(0, 2), totalMessages: 2, lastSeq: 2, leafMessageId: 'a1' }
-  assert.equal(compaction.planCompaction(small, { config: cfg }).ready, false, 'below threshold')
+  const small = { ...seed, id: 'S-small', messages: seed.messages.slice(0, 2), totalMessages: 2, lastSeq: 2, leafMessageId: 'a1' }
+  assert.equal((await compaction.planCompaction('S-small', small, { config: cfg })).ready, false, 'below threshold')
   // Run job (real compaction.ts on in-memory db mock + fetch mock)
   chat.setState({ sessionCache: { [sessionId]: { ...seed, compactionJob: plan.job } } })
   // Persist seed into db mock first so compaction.ts can read summary/chunks via db mock.
@@ -464,7 +467,9 @@ const footnote = (session) => session.messages.map((m) => m.content ?? m.blocks?
     { seq: 11, id: 'u7', role: 'user', content: '第七问', files: [], createdAt: now + 6000, parentId: 'a5', selectedChildId: 'a6' },
     { seq: 12, id: 'a6', role: 'assistant', createdAt: now + 6000, model: 'm', prefix: true, status: 'done', blocks: [{ type: 'text', text: '第七答' }], parentId: 'u7', selectedChildId: null },
   ]
-  const all12 = [...seed.messages, ...tailHistory, ...extra].slice(0, 12)
+  const all12Raw = [...seed.messages, ...tailHistory, ...extra].slice(0, 12)
+  // 线性可见路径：selectedChildId 指下一条（与 appendBranch 语义一致）
+  const all12 = all12Raw.map((m, i) => ({ ...m, selectedChildId: all12Raw[i + 1]?.id ?? null }))
   const session12 = {
     ...seed,
     messages: all12,
@@ -476,7 +481,8 @@ const footnote = (session) => session.messages.map((m) => m.content ?? m.blocks?
   await db.saveSession(session12)
   chat.setState({ sessionCache: { [sessionId]: session12 } })
   // persist activeCompaction into db summary via saveSession (activeCompaction set on session)
-  const plan2 = compaction.planCompaction(session12, { config: cfg })
+  await db.saveSession(session12)
+  const plan2 = await compaction.planCompaction(sessionId, session12, { config: cfg })
   assert.equal(plan2.ready, true, JSON.stringify(plan2))
   assert.equal(plan2.job.baseOrdinal, 1)
   assert.equal(plan2.job.fromSeq, 7)
@@ -510,7 +516,7 @@ const footnote = (session) => session.messages.map((m) => m.content ?? m.blocks?
     lastSeq: 6,
   }
   await db.saveSession(failSession)
-  const planFail = compaction.planCompaction(failSession, { config: cfg })
+  const planFail = await compaction.planCompaction('S-fail', failSession, { config: cfg })
   assert.equal(planFail.ready, true)
   globalThis.fetch = async (url, init) => {
     if (String(url).includes('/v1/messages')) {
@@ -822,20 +828,20 @@ const footnote = (session) => session.messages.map((m) => m.content ?? m.blocks?
 
   // 4.2 buildThinkingFields + resolveThinkingBudget
   const enabled = context.buildThinkingFields(true, 'high', 4096)
-  assert.deepEqual(enabled.thinking, { type: 'enabled', budget_tokens: 4096 })
-  assert.deepEqual(enabled.output_config, { effort: 'high' })
+  assert.deepEqual(enabled.fields.thinking, { type: 'enabled', budget_tokens: 4096 })
+  assert.deepEqual(enabled.fields.output_config, { effort: 'high' })
   assert.equal(enabled.maxTokens, 8192, 'max(8192, 4096+4096)=8192')
   const bigBudget = context.buildThinkingFields(true, null, 16384)
   assert.equal(bigBudget.maxTokens, 20480, '16384+4096=20480 > budget')
-  assert.equal(bigBudget.thinking.budget_tokens, 16384)
-  assert.equal(bigBudget.output_config, undefined)
-  const disabled = context.buildThinkingFields(false, 'high', 4096)
-  assert.deepEqual(disabled.thinking, { type: 'disabled' })
-  assert.equal(disabled.output_config, undefined)
-  assert.equal(disabled.maxTokens, 8192)
+  assert.equal(bigBudget.fields.thinking.budget_tokens, 16384)
+  assert.equal(bigBudget.fields.output_config, undefined)
+  const disabled = context.buildThinkingFields(false, 'high', 16384)
+  assert.deepEqual(disabled.fields.thinking, { type: 'disabled' })
+  assert.equal(disabled.fields.output_config, undefined)
+  assert.equal(disabled.maxTokens, 8192, 'thinking off keeps baseline max_tokens even with budget 16384')
   // explicit maxTokens smaller than budget -> budget omitted, thinking enabled
   const small = context.buildThinkingFields(true, null, 8192, 2048)
-  assert.deepEqual(small.thinking, { type: 'enabled' })
+  assert.deepEqual(small.fields.thinking, { type: 'enabled' })
   assert.equal(small.maxTokens, 2048)
   // temperature helper
   assert.deepEqual(context.buildTemperatureField(0), { temperature: 0 })
@@ -934,6 +940,445 @@ const footnote = (session) => session.messages.map((m) => m.content ?? m.blocks?
   const meta = chatStore.getWindowMeta('S-window')
   assert.equal(meta.totalMessages, msgs.length)
   console.log('OK 5: bounded window paging (<=384) + time jump')
+}
+
+
+// ===========================================================================
+// 6. Regression checks for review P0/P1/P2 fixes (fail-able per item)
+// ===========================================================================
+{
+  // --- P0-1: reopen windowed session with valid summary -> summary sent, covered tail excluded
+  {
+    const now = 1_700_000_000_000
+    const mk = (seq, role, text) =>
+      role === 'user'
+        ? { seq, id: `p1-${seq}`, role: 'user', content: text, files: [], createdAt: now + seq * 1000, parentId: seq === 1 ? null : `p1-${seq - 1}`, selectedChildId: seq === 80 ? null : `p1-${seq + 1}` }
+        : { seq, id: `p1-${seq}`, role: 'assistant', createdAt: now + seq * 1000, model: 'm', prefix: true, status: 'done', blocks: [{ type: 'text', text }], parentId: `p1-${seq - 1}`, selectedChildId: seq === 80 ? null : `p1-${seq + 1}` }
+    const msgs = Array.from({ length: 80 }, (_, i) => {
+      const seq = i + 1
+      const text = seq <= 32 ? `COVERED-${seq}` : `TAIL-${seq}`
+      return mk(seq, i % 2 === 0 ? 'user' : 'assistant', text)
+    })
+    const s = {
+      id: 'S-reopen',
+      title: 'reopen',
+      createdAt: now,
+      updatedAt: now,
+      messages: msgs,
+      rootMessageId: 'p1-1',
+      leafMessageId: 'p1-80',
+      windowStartSeq: 1,
+      totalMessages: 80,
+      lastSeq: 80,
+    }
+    const c1 = {
+      key: 'S-reopen\u00001', sessionId: 'S-reopen', id: 'C1', ordinal: 1, content: 'REOPEN-SUMMARY', baseOrdinal: 0, model: 'm', createdAt: now, source: 'auto',
+      covers: { fromSeq: 1, toSeq: 32, fromMessageId: 'p1-1', toMessageId: 'p1-32', turnFrom: 1, turnTo: 16, messageCount: 32 },
+    }
+    await db.saveSession(s)
+    assert.equal(await db.commitCompactionResult('S-reopen', c1), 'committed', 'seed C1 committed')
+    // reopen: window = last 2 chunks (seq 33..80) — fromMessageId p1-1 is NOT in window
+    const win = await db.loadSessionWindow('S-reopen')
+    assert.equal(win.session.windowStartSeq, 33, 'reopen loads last 2 chunks only (33..80)')
+    assert.equal(compaction.isActiveCompactionValid(win.session), true, 'P0-1: summary valid although fromMessageId outside window')
+    chat.setState({ ready: true, sessions: [{ id: 'S-reopen', title: 'reopen', createdAt: now, updatedAt: now }], sessionCache: { 'S-reopen': win.session }, activeId: 'S-reopen', streaming: {} })
+    requests.length = 0
+    replyText = 'REOPEN-ANSWER'
+    config.useRuntimeConfig.setState({
+      ready: true,
+      config: { source: 'local', baseUrl: 'https://gateway.test', apiKey: 'probe-key', model: 'probe-model', models: ['probe-model'], modelOptions: [{ id: 'probe-model', maxContextTokens: 128000 }], systemPrompt: '', showModelSelector: true },
+      loadError: null, modelInfos: [],
+    })
+    chatStore.setCompactionConfigForTest({ enabled: false })
+    const ok = await chatStore.runHostChat('REOPEN-QUESTION')
+    assert.equal(ok.ok, true, JSON.stringify(ok))
+    const body = requests.at(-1).body
+
+    const joined = JSON.stringify(body.messages)
+    assert.ok(joined.includes('REOPEN-SUMMARY'), 'P0-1: reopened summary is sent')
+    assert.ok(joined.includes('TAIL-33'), 'P0-1: uncompressed tail kept')
+    assert.ok(!joined.includes('COVERED-1"') && !joined.includes('COVERED-32"'), 'P0-1: covered turns excluded')
+    // P0-2: windowed reopen + new message must load older history before window (P0-2 regression uses longer session)
+    const msgs2 = Array.from({ length: 640 }, (_, i) => {
+      const seq = i + 1
+      const isUser = i % 2 === 0
+      return {
+        seq, id: `p2-${seq}`, role: isUser ? 'user' : 'assistant', createdAt: now + seq * 100,
+        parentId: seq === 1 ? null : `p2-${seq - 1}`, selectedChildId: seq === 640 ? null : `p2-${seq + 1}`,
+        ...(isUser ? { content: `OLDQUESTION-${seq}`, files: [] } : { model: 'm', prefix: true, status: 'done', blocks: [{ type: 'text', text: `OLDANSWER-${seq}` }] }),
+      }
+    })
+    const s2 = { id: 'S-reopen2', title: 'reopen2', createdAt: now, updatedAt: now, messages: msgs2, rootMessageId: 'p2-1', leafMessageId: 'p2-640', totalMessages: 640, lastSeq: 640 }
+    await db.saveSession(s2)
+    const win2 = await db.loadSessionWindow('S-reopen2')
+    assert.equal(win2.session.windowStartSeq, 577, 'reopen2 window starts at 577 (last 64)')
+    chat.setState({ ready: true, sessions: [{ id: 'S-reopen2', title: 'reopen2', createdAt: now, updatedAt: now }], sessionCache: { 'S-reopen2': win2.session }, activeId: 'S-reopen2', streaming: {} })
+    requests.length = 0
+    replyText = 'NEWANSWER'
+    const ok2 = await chatStore.runHostChat('NEW-QUESTION')
+    assert.equal(ok2.ok, true, JSON.stringify(ok2))
+    const req2 = requests.at(-1).body
+    const j2 = JSON.stringify(req2.messages)
+    assert.ok(j2.includes('OLDQUESTION-2') || j2.includes('OLDANSWER-2') || j2.includes('OLDQUESTION-300'), 'P0-2: older history outside window included after reopen+send')
+    assert.ok(j2.includes('NEW-QUESTION'), 'P0-2: current question included')
+  }
+
+  // --- P0-3: partial window compaction must not create coverage gap; stale commit rejected
+  {
+    const now = 1_700_000_100_000
+    const mk = (seq) => ({
+      seq, id: `g-${seq}`, role: seq % 2 === 1 ? 'user' : 'assistant', createdAt: now + seq * 100,
+      parentId: seq === 1 ? null : `g-${seq - 1}`, selectedChildId: seq === 640 ? null : `g-${seq + 1}`,
+      ...(seq % 2 === 1 ? { content: `GQ-${seq}`, files: [] } : { model: 'm', prefix: true, status: 'done', blocks: [{ type: 'text', text: `GA-${seq}` }] }),
+    })
+    const all = Array.from({ length: 640 }, (_, i) => mk(i + 1))
+    const s = { id: 'S-gap', title: 'gap', createdAt: now, updatedAt: now, messages: all, rootMessageId: 'g-1', leafMessageId: 'g-640', totalMessages: 640, lastSeq: 640 }
+    await db.saveSession(s)
+    // seed active C1 covering 1..32
+    const c1 = { key: 'S-gap\u00001', sessionId: 'S-gap', id: 'C1', ordinal: 1, content: 'C1-GAP-SUMMARY', baseOrdinal: 0, model: 'm', createdAt: now, source: 'auto', covers: { fromSeq: 1, toSeq: 32, fromMessageId: 'g-1', toMessageId: 'g-32', turnFrom: 1, turnTo: 16, messageCount: 32 } }
+    await db.commitCompactionResult('S-gap', c1)
+    const win = await db.loadSessionWindow('S-gap')
+    assert.equal(win.session.windowStartSeq, 577)
+    chatStore.setCompactionConfigForTest({ enabled: true, triggerRatio: 0.0001, maxTurns: 24, minTurns: 2, maxSummaryChars: 4000 })
+    const plan = await compaction.planCompaction('S-gap', win.session, { config: chatStore.setCompactionConfigForTest({}), maxContextTokens: 32000 })
+    // must not cover only window tail with gap: valid active toSeq=32 → fromSeq must be 33 (full continuous), not 577
+    if (plan.ready) {
+      assert.equal(plan.job.fromSeq, 33, 'P0-3: compaction starts at active.toSeq+1 (continuous, no gap)')
+      assert.equal(plan.job.baseOrdinal, 1)
+    } else {
+      assert.fail(`expected plan ready for gap check, got ${JSON.stringify(plan)}`)
+    }
+    const c2stale = { key: 'S-gap\u00002', sessionId: 'S-gap', id: 'C2', ordinal: 2, content: 'STALE-GAP', baseOrdinal: 1, model: null, createdAt: now, source: 'auto', covers: { fromSeq: 577, toSeq: 640, fromMessageId: 'g-577', toMessageId: 'g-640', turnFrom: 1, turnTo: 32, messageCount: 64 } }
+    const st = await db.commitCompactionResult('S-gap', c2stale)
+    assert.equal(st, 'stale', 'P0-3/P1-1: gap-covering commit rejected')
+    const action = await db.commitCompactionResult('S-gap', { ...c2stale, covers: { ...c2stale.covers, fromSeq: 33, fromMessageId: 'g-33', messageCount: 608 } })
+    assert.equal(action, 'committed', 'continuous commit accepted')
+    const staleLow = await db.commitCompactionResult('S-gap', { ...c1, covers: { ...c1.covers, toSeq: 40 } })
+    assert.equal(staleLow, 'stale', 'P1-1: low/stale ordinal commit rejected')
+    const after = await db.getStoredSummary('S-gap')
+    assert.equal(after.activeCompaction.ordinal, 2, 'stale does not regress active')
+  }
+
+  // --- P0-4: jumpToTime updates leaf, keeps root; sending after jump does not reset root
+  {
+    const baseTs = 1_600_000_000_000
+    const msgs = Array.from({ length: 640 }, (_, i) => {
+      const seq = i + 1
+      const isUser = i % 2 === 0
+      return {
+        seq, id: `j-${seq}`, role: isUser ? 'user' : 'assistant', createdAt: baseTs + i * 1000,
+        parentId: seq === 1 ? null : `j-${seq - 1}`, selectedChildId: seq === 640 ? null : `j-${seq + 1}`,
+        ...(isUser ? { content: `JUMPQ-${seq}`, files: [] } : { model: 'm', prefix: true, status: 'done', blocks: [{ type: 'text', text: `JUMPA-${seq}` }] }),
+      }
+    })
+    const s = { id: 'S-jump', title: 'jump', createdAt: baseTs, updatedAt: baseTs, messages: msgs, rootMessageId: 'j-1', leafMessageId: 'j-640', totalMessages: 640, lastSeq: 640 }
+    await db.saveSession(s)
+    const win = await db.loadSessionWindow('S-jump')
+    chat.setState({ ready: true, sessions: [{ id: 'S-jump', title: 'jump', createdAt: baseTs, updatedAt: baseTs }], sessionCache: { 'S-jump': win.session }, activeId: 'S-jump', streaming: {} })
+    const ok = await chatStore.jumpToTime('S-jump', baseTs + 200 * 1000)
+    assert.equal(ok, true)
+    const jumped = chat.getState().sessionCache['S-jump']
+    assert.ok(jumped.messages.some((m) => m.seq >= 190 && m.seq <= 230))
+    const visible = chatStore.getVisibleMessages ? chatStore.getVisibleMessages(jumped) : null
+    // getVisibleMessages is imported from branches in chunking? use chunking/branch check via store? use branches indirectly:
+    // rely on session.messages + leaf: leaf must be within jumped.messages
+    assert.ok(jumped.messages.some((m) => m.id === jumped.leafMessageId), 'P0-4: leaf in jumped window')
+    assert.equal(jumped.rootMessageId, 'j-1', 'P0-4: root preserved')
+    // send after jump: root must not reset
+    requests.length = 0
+    replyText = 'JUMP-NEW-ANSWER'
+    config.useRuntimeConfig.setState({
+      ready: true,
+      config: { source: 'local', baseUrl: 'https://gateway.test', apiKey: 'probe-key', model: 'probe-model', models: ['probe-model'], modelOptions: [{ id: 'probe-model', maxContextTokens: 128000 }], systemPrompt: '', showModelSelector: true },
+      loadError: null, modelInfos: [],
+    })
+    chatStore.setCompactionConfigForTest({ enabled: false })
+    await chatStore.runHostChat('JUMP-NEW-QUESTION')
+    const afterJump = chat.getState().sessionCache['S-jump']
+    assert.equal(afterJump.rootMessageId, 'j-1', 'P0-4: root not reset by send after jump')
+    const stored = await db.getStoredSummary('S-jump')
+    assert.equal(stored.rootMessageId, 'j-1', 'P0-4: persisted root preserved')
+  }
+
+  // --- P0-5/P2-8: live conversation memory bounded <=384 and dirty-chunk save only
+  {
+    const baseTs = 1_600_000_100_000
+    const start = Date.now()
+    chatStore.newChat()
+    const sid = await chatStore.ensureActiveSession('mem')
+    config.useRuntimeConfig.setState({
+      ready: true,
+      config: { source: 'local', baseUrl: 'https://gateway.test', apiKey: 'probe-key', model: 'probe-model', models: ['probe-model'], modelOptions: [{ id: 'probe-model', maxContextTokens: 128000 }], systemPrompt: '', showModelSelector: true },
+      loadError: null, modelInfos: [],
+    })
+    chatStore.setCompactionConfigForTest({ enabled: false })
+    replyText = 'MEM-A'
+    for (let i = 0; i < 200; i += 1) {
+      const r = await chatStore.runHostChat(`MEM-Q-${i}`)
+      assert.equal(r.ok, true, JSON.stringify(r))
+    }
+    const cached = chat.getState().sessionCache[sid]
+    assert.ok(cached.messages.length <= 384, `P0-5: live session memory bounded <=384, got ${cached.messages.length}`)
+    assert.ok(cached.totalMessages >= 400, 'P0-5: totalMessages preserved')
+    const summary = await db.getStoredSummary(sid)
+    assert.ok(summary.totalMessages >= 400)
+    // P2-8 / P0-5: a normal reply persists only a small number of chunk puts (not all 25 chunks)
+    const stats = globalThis.__IDB_MOCK_STATS__
+    assert.ok(stats && stats.puts.sessionChunks !== undefined, 'stats present')
+    const beforePuts = globalThis.__IDB_MOCK_STATS__.puts.sessionChunks
+    replyText = 'MEM-B'
+    const beforeReq = requests.length
+    const r = await chatStore.runHostChat('MEM-Q-FINAL')
+    assert.equal(r.ok, true)
+    const afterPuts = globalThis.__IDB_MOCK_STATS__.puts.sessionChunks
+    assert.ok(afterPuts - beforePuts <= 3, `P2-8: reply writes only dirty chunks, wrote ${afterPuts - beforePuts}`)
+    void beforeReq
+  }
+
+  // --- P1-2: branch switch invalidates summary; rebuild does not inject old summary
+  {
+    const now = 1_700_000_200_000
+    const s = {
+      id: 'S-branch', title: 'branch', createdAt: now, updatedAt: now,
+      messages: [
+        { seq: 1, id: 'b-1', role: 'user', content: 'B1', files: [], createdAt: now, parentId: null, selectedChildId: 'b-2' },
+        { seq: 2, id: 'b-2', role: 'assistant', createdAt: now, model: 'm', prefix: true, status: 'done', blocks: [{ type: 'text', text: 'B2' }], parentId: 'b-1', selectedChildId: 'b-3' },
+        { seq: 3, id: 'b-3', role: 'user', content: 'B3', files: [], createdAt: now + 1000, parentId: 'b-2', selectedChildId: 'b-4' },
+        { seq: 4, id: 'b-4', role: 'assistant', createdAt: now + 1000, model: 'm', prefix: true, status: 'done', blocks: [{ type: 'text', text: 'B4' }], parentId: 'b-3', selectedChildId: null },
+        { seq: 5, id: 'b-5', role: 'user', content: 'BRANCH-Q', files: [], createdAt: now + 2000, parentId: 'b-2', selectedChildId: 'b-6' },
+        { seq: 6, id: 'b-6', role: 'assistant', createdAt: now + 2000, model: 'm', prefix: true, status: 'done', blocks: [{ type: 'text', text: 'BRANCH-A' }], parentId: 'b-5', selectedChildId: null },
+      ],
+      rootMessageId: 'b-1', leafMessageId: 'b-4', totalMessages: 6, lastSeq: 6,
+      activeCompaction: { ordinal: 1, id: 'C1', fromSeq: 1, toSeq: 4, fromMessageId: 'b-1', toMessageId: 'b-4', createdAt: now },
+      compactionCount: 1,
+    }
+    const oldC1 = { key: 'S-branch\u00001', sessionId: 'S-branch', id: 'C1', ordinal: 1, content: 'OLD-BRANCH-SUMMARY', baseOrdinal: 0, model: 'm', createdAt: now, source: 'auto', covers: { fromSeq: 1, toSeq: 4, fromMessageId: 'b-1', toMessageId: 'b-4', turnFrom: 1, turnTo: 2, messageCount: 4 } }
+    // b-3's selectedChild is b-4; switching branch to b-6 makes old toMessageId b-4 not on visible path
+    const switched = { ...s, messages: s.messages.map((m) => m.id === 'b-2' ? { ...m, selectedChildId: 'b-5' } : m), leafMessageId: 'b-6' }
+    assert.equal(compaction.isActiveCompactionValid(switched), false, 'P1-2: branch switch invalidates summary')
+    await db.saveSession(s)
+    await db.commitCompactionResult('S-branch', oldC1)
+    await db.saveSession({ ...switched })
+    chatStore.setCompactionConfigForTest({ enabled: true, triggerRatio: 0.0001, maxTurns: 2, minTurns: 1, maxSummaryChars: 4000 })
+    await db.saveSession({ ...switched, compactionJob: undefined })
+    const plan = await compaction.planCompaction('S-branch', switched, { config: chatStore.setCompactionConfigForTest({}) })
+    assert.equal(plan.ready, true, JSON.stringify(plan))
+    assert.equal(plan.job.rebuild, true, 'P1-2: invalid summary -> rebuild job')
+    assert.equal(plan.job.fromSeq, 1, 'P1-2: rebuild from visible start')
+    assert.equal(plan.job.baseOrdinal, 1)
+    let resolveHoldB
+    holdCompaction = new Promise((resolve) => { resolveHoldB = resolve })
+    compactSummaryText = 'REBUILT-SUMMARY'
+    const runP = compaction.runCompactionJob('S-branch', plan.job)
+    await new Promise((r) => setTimeout(r, 10))
+    holdCompaction = null
+    resolveHoldB?.()
+    const rec = await runP
+    assert.equal(rec.ok, true, JSON.stringify(rec))
+    assert.equal(rec.record.rebuild, true)
+    assert.equal(rec.record.covers.fromSeq, 1)
+    assert.equal(rec.record.covers.toSeq, 6)
+    const lastCompReq = requests.filter((r) => Array.isArray(r.body?.messages) && String(r.body.messages[0]?.content).includes('请输出合并后的最新摘要')).at(-1)
+    assert.ok(!String(lastCompReq.body.messages[0].content).includes('OLD-BRANCH-SUMMARY'), 'P1-2: rebuild does not inject old summary')
+  }
+
+  // --- P1-1: commit guards reject duplicate/stale/lower ordinal
+  {
+    const now = 1_700_000_300_000
+    const s = { id: 'S-guard', title: 'guard', createdAt: now, updatedAt: now, messages: Array.from({ length: 8 }, (_, i) => ({ seq: i + 1, id: `gd-${i + 1}`, role: i % 2 === 0 ? 'user' : 'assistant', createdAt: now + i, parentId: i === 0 ? null : `gd-${i}`, selectedChildId: i === 7 ? null : `gd-${i + 2}`, ...(i % 2 === 0 ? { content: `G${i + 1}`, files: [] } : { model: 'm', prefix: true, status: 'done', blocks: [{ type: 'text', text: `A${i + 1}` }] }) })), rootMessageId: 'gd-1', leafMessageId: 'gd-8', totalMessages: 8, lastSeq: 8 }
+    await db.saveSession(s)
+    const rec = (ord, from, to, base) => ({ key: `S-guard\u0000${ord}`, sessionId: 'S-guard', id: `C${ord}`, ordinal: ord, content: `SUM-${ord}`, baseOrdinal: base, model: 'm', createdAt: now, source: 'auto', covers: { fromSeq: from, toSeq: to, fromMessageId: `gd-${from}`, toMessageId: `gd-${to}`, turnFrom: 1, turnTo: 1, messageCount: to - from + 1 } })
+    assert.equal(await db.commitCompactionResult('S-guard', rec(1, 1, 4, 0)), 'committed')
+    assert.equal(await db.commitCompactionResult('S-guard', rec(1, 1, 4, 0)), 'idempotent', 'duplicate idempotent')
+    assert.equal(await db.commitCompactionResult('S-guard', rec(1, 1, 6, 0)), 'stale', 'same ordinal different cover rejected')
+    assert.equal(await db.commitCompactionResult('S-guard', rec(2, 5, 8, 1)), 'committed')
+    assert.equal(await db.commitCompactionResult('S-guard', rec(1, 1, 6, 0)), 'stale', 'lower ordinal rejected')
+    const sum = await db.getStoredSummary('S-guard')
+    assert.equal(sum.activeCompaction.ordinal, 2)
+  }
+
+  // --- P1-3: delete aborts in-flight compaction and cleans compaction records
+  {
+    const now = 1_700_000_400_000
+    const s = { id: 'S-del', title: 'del', createdAt: now, updatedAt: now, messages: Array.from({ length: 6 }, (_, i) => ({ seq: i + 1, id: `d-${i + 1}`, role: i % 2 === 0 ? 'user' : 'assistant', createdAt: now + i, parentId: i === 0 ? null : `d-${i}`, selectedChildId: i === 5 ? null : `d-${i + 2}`, ...(i % 2 === 0 ? { content: `D${i + 1}`, files: [] } : { model: 'm', prefix: true, status: 'done', blocks: [{ type: 'text', text: `DA${i + 1}` }] }) })), rootMessageId: 'd-1', leafMessageId: 'd-6', totalMessages: 6, lastSeq: 6 }
+    await db.saveSession(s)
+    const c1 = { key: 'S-del\u00001', sessionId: 'S-del', id: 'C1', ordinal: 1, content: 'DEL-C1', baseOrdinal: 0, model: 'm', createdAt: now, source: 'auto', covers: { fromSeq: 1, toSeq: 2, fromMessageId: 'd-1', toMessageId: 'd-2', turnFrom: 1, turnTo: 1, messageCount: 2 } }
+    await db.commitCompactionResult('S-del', c1)
+    chat.setState({ ready: true, sessions: [{ id: 'S-del', title: 'del', createdAt: now, updatedAt: now }], sessionCache: { 'S-del': s }, activeId: 'S-del', streaming: {} })
+    await chatStore.removeSession('S-del')
+    const sum = await db.getStoredSummary('S-del')
+    assert.equal(sum, undefined, 'P1-3: summary deleted')
+    assert.equal(await db.getCompactionRecord('S-del', 1), undefined, 'P1-3: compaction record cleaned')
+  }
+
+  // --- P1-4: JSON escaping 8KB budget in session_message_get (5000 quotes)
+  {
+    const now = 1_700_000_500_000
+    const q = '"'.repeat(5000)
+    const s = { id: 'S-esc', title: 'esc', createdAt: now, updatedAt: now, messages: [{ seq: 1, id: 'e-1', role: 'user', content: q, files: [], createdAt: now, parentId: null, selectedChildId: null }], rootMessageId: 'e-1', leafMessageId: 'e-1', totalMessages: 1, lastSeq: 1 }
+    await db.saveSession(s)
+    chat.setState({ ready: true, sessions: [{ id: 'S-esc', title: 'esc', createdAt: now, updatedAt: now }], sessionCache: { 'S-esc': s }, activeId: 'S-esc', streaming: {} })
+    const out = await registry.executeTool('session_message_get', { sessionId: 'S-esc', seq: 1 })
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.ok(Buffer.byteLength(out.text, 'utf8') <= 8192, `P1-4: escaped JSON <= 8192, got ${Buffer.byteLength(out.text, 'utf8')}`)
+    assert.equal(out.truncated, undefined, 'P1-4: registry does not truncate')
+    const parsed = JSON.parse(out.text)
+    assert.equal(parsed.truncated, true, 'P1-4: structured truncated flag preserved')
+    assert.equal(parsed.seq, 1)
+  }
+
+  // --- P1-5: request body does not leak maxTokens field
+  {
+    requests.length = 0
+    replyText = 'LEAK-ANSWER'
+    await chatStore.runHostChat('LEAK-Q')
+    const body = requests.at(-1).body
+    assert.equal(Object.hasOwn(body, 'maxTokens'), false, 'P1-5: no maxTokens leak')
+    assert.equal(Object.hasOwn(body, 'fields'), false)
+    assert.ok(body.thinking && typeof body.thinking === 'object')
+    assert.equal(typeof body.max_tokens, 'number')
+    assert.equal(Object.hasOwn(body, 'max_tokens'), true)
+  }
+
+  // --- P1-6: loadEarlier cap progress then false + hidden state
+  {
+    const baseTs = 1_600_000_200_000
+    const msgs = Array.from({ length: 32 * 20 }, (_, i) => {
+      const seq = i + 1
+      return { seq, id: `w2-${seq}`, role: i % 2 === 0 ? 'user' : 'assistant', createdAt: baseTs + i, parentId: seq === 1 ? null : `w2-${seq - 1}`, selectedChildId: seq === 640 ? null : `w2-${seq + 1}`, ...(i % 2 === 0 ? { content: `U${seq}`, files: [] } : { model: 'm', prefix: true, status: 'done', blocks: [{ type: 'text', text: `A${seq}` }] }) }
+    })
+    const s = { id: 'S-earlier', title: 'earlier', createdAt: baseTs, updatedAt: baseTs, messages: msgs, rootMessageId: 'w2-1', leafMessageId: 'w2-640', totalMessages: 640, lastSeq: 640 }
+    await db.saveSession(s)
+    const win = await db.loadSessionWindow('S-earlier') // window 577..640 (64)
+    chat.setState({ ready: true, sessions: [{ id: 'S-earlier', title: 'earlier', createdAt: baseTs, updatedAt: baseTs }], sessionCache: { 'S-earlier': win.session }, activeId: 'S-earlier', streaming: {} })
+    const starts = []
+    for (let i = 0; i < 20; i += 1) {
+      const ok = await chatStore.loadEarlierMessages('S-earlier', 2)
+      const cur = chat.getState().sessionCache['S-earlier']
+      starts.push({ ok, start: cur.windowStartSeq, len: cur.messages.length })
+      if (!ok) break
+      assert.ok(cur.messages.length <= 384)
+    }
+    // strictly decreasing windowStartSeq until cap; then false
+    for (let i = 1; i < starts.length; i += 1) {
+      if (!starts[i].ok) continue
+      assert.ok(starts[i].start < starts[i - 1].start, `P1-6: start strictly decreases at ${i}: ${JSON.stringify(starts)}`)
+    }
+    const last = starts.at(-1)
+    assert.equal(last.ok, false, 'P1-6: returns false at cap')
+    assert.ok(chat.getState().sessionCache['S-earlier'].messages.length >= 320, 'P1-6: window filled near 384')
+    const meta = chatStore.getWindowMeta('S-earlier')
+    assert.equal(meta.hasMoreBefore, false, 'P1-6: hasMoreBefore false at cap')
+  }
+
+  // --- P1-7: legacy branch leaf derivation follows selectedChildId chain (u1->a1b->u2->a2 => a2)
+  {
+    const legacy = {
+      id: 'S-legacy-branch', title: 'legacy-branch', createdAt: 1, updatedAt: 1,
+      messages: [
+        { id: 'u1', role: 'user', content: 'U1', files: [], createdAt: 1, parentId: null, selectedChildId: 'a1' },
+        { id: 'a1', role: 'assistant', createdAt: 1, model: 'm', prefix: true, status: 'done', blocks: [{ type: 'text', text: 'A1' }], parentId: 'u1', selectedChildId: 'u2' },
+        { id: 'a1b', role: 'assistant', createdAt: 2, model: 'm', prefix: true, status: 'done', blocks: [{ type: 'text', text: 'A1b' }], parentId: 'u1', selectedChildId: null },
+        { id: 'u2', role: 'user', content: 'U2', files: [], createdAt: 3, parentId: 'a1', selectedChildId: 'a2' },
+        { id: 'a2', role: 'assistant', createdAt: 3, model: 'm', prefix: true, status: 'done', blocks: [{ type: 'text', text: 'A2' }], parentId: 'u2', selectedChildId: null },
+      ],
+      rootMessageId: 'u1',
+    }
+    const normalized = chunking.normalizeSessionRecord(legacy)
+    assert.equal(normalized.leafMessageId, 'a2', 'P1-7: leaf derived via selectedChildId chain, not first leaf a1b')
+  }
+
+  // --- P1-8: migrateLegacySessions uses getAllKeys, not getAll('sessions')
+  {
+    const stats = globalThis.__IDB_MOCK_STATS__
+    if (stats) {
+      const beforeAll = stats.getAll.sessions ?? 0
+      const beforeKeys = stats.getAllKeys.sessions ?? 0
+      const legacyDb = await mod.idbMock.openDB('chat-demo', 12, { upgrade(db) { db.createObjectStore('sessions', { keyPath: 'id' }) } })
+      await legacyDb.put('sessions', { id: 'S-legacy-2', title: 'lg2', createdAt: 1, updatedAt: 1, messages: [{ id: 'l1', role: 'user', content: 'L', files: [], createdAt: 1 }] })
+      await db.migrateLegacySessions()
+      assert.equal(stats.getAll.sessions ?? 0, beforeAll, 'P1-8: migrateLegacySessions does not getAll(sessions)')
+      assert.ok((stats.getAllKeys.sessions ?? 0) > beforeKeys, 'P1-8: uses getAllKeys(sessions)')
+    }
+  }
+
+  // --- P2-2/P2-3: total stable across seq cursor pages; prevCursor round-trip for asc/desc/time
+  {
+    const baseTs = 1_700_000_600_000
+    const msgs = Array.from({ length: 300 }, (_, i) => {
+      const seq = i + 1
+      const isUser = i % 2 === 0
+      return { seq, id: `q2-${seq}`, role: isUser ? 'user' : 'assistant', createdAt: baseTs + i * 1000, parentId: seq === 1 ? null : `q2-${seq - 1}`, selectedChildId: seq === 300 ? null : `q2-${seq + 1}`, ...(isUser ? { content: `QQ-${seq}`, files: [] } : { model: 'm', prefix: true, status: 'done', blocks: [{ type: 'text', text: `QA-${seq}` }] }) }
+    })
+    const s = { id: 'S-q2', title: 'q2', createdAt: baseTs, updatedAt: baseTs, messages: msgs, rootMessageId: 'q2-1', leafMessageId: 'q2-300', totalMessages: 300, lastSeq: 300 }
+    await db.saveSession(s)
+    chat.setState({ ready: true, sessions: [{ id: 'S-q2', title: 'q2', createdAt: baseTs, updatedAt: baseTs }], sessionCache: { 'S-q2': s }, activeId: 'S-q2', streaming: {} })
+    const p1 = JSON.parse((await registry.executeTool('session_messages', { sessionId: 'S-q2', limit: 50 })).text)
+    const p2 = JSON.parse((await registry.executeTool('session_messages', { sessionId: 'S-q2', limit: 50, cursor: p1.nextCursor })).text)
+    assert.equal(p1.total, 300, 'P2-2: total full scope page 1')
+    assert.equal(p2.total, 300, 'P2-2: total stable on seq cursor page 2')
+    // asc prev round-trip: p2.prev -> should return page1 (seq 1..50)
+    assert.ok(p2.prevCursor, 'P2-3: asc page2 has prev')
+    const back = JSON.parse((await registry.executeTool('session_messages', { sessionId: 'S-q2', limit: 50, cursor: p2.prevCursor })).text)
+    assert.deepEqual(back.messages.map((m) => m.seq), p1.messages.map((m) => m.seq), 'P2-3: asc prev returns previous page without dup/gap')
+    // desc prev round-trip
+    const d1 = JSON.parse((await registry.executeTool('session_messages', { sessionId: 'S-q2', limit: 50, order: 'desc' })).text)
+    const d2 = JSON.parse((await registry.executeTool('session_messages', { sessionId: 'S-q2', limit: 50, order: 'desc', cursor: d1.nextCursor })).text)
+    assert.ok(d2.prevCursor, 'P2-3: desc page2 has prev')
+    const dback = JSON.parse((await registry.executeTool('session_messages', { sessionId: 'S-q2', limit: 50, order: 'desc', cursor: d2.prevCursor })).text)
+    assert.deepEqual(dback.messages.map((m) => m.seq), d1.messages.map((m) => m.seq), 'P2-3: desc prev returns previous page')
+    // time prev round-trip: since/until range 101..150
+    const since = baseTs + 100 * 1000
+    const until = baseTs + 149 * 1000
+    const t1 = JSON.parse((await registry.executeTool('session_messages', { sessionId: 'S-q2', limit: 10, since, until })).text)
+    assert.equal(t1.total, 50, 'time total 50')
+    const t2 = JSON.parse((await registry.executeTool('session_messages', { sessionId: 'S-q2', limit: 10, cursor: t1.nextCursor })).text)
+    assert.ok(t2.prevCursor, 'P2-3: time page2 has prev')
+    const tback = JSON.parse((await registry.executeTool('session_messages', { sessionId: 'S-q2', limit: 10, cursor: t2.prevCursor })).text)
+    assert.deepEqual(tback.messages.map((m) => m.seq), t1.messages.map((m) => m.seq), 'P2-3: time prev round-trip')
+    assert.equal(tback.total, 50, 'P2-3: time prev retains since/until (total 50)')
+  }
+
+  // --- P2-4: uncompactedStats includes toSeq+1 (no off-by-one)
+  {
+    const now = 1_700_000_700_000
+    const s = {
+      id: 'S-stats', title: 'stats', createdAt: now, updatedAt: now,
+      messages: [
+        { seq: 1, id: 'st-1', role: 'user', content: 'S1', files: [], createdAt: now, parentId: null, selectedChildId: 'st-2' },
+        { seq: 2, id: 'st-2', role: 'assistant', createdAt: now, model: 'm', prefix: true, status: 'done', blocks: [{ type: 'text', text: 'S2' }], parentId: 'st-1', selectedChildId: 'st-3' },
+        { seq: 3, id: 'st-3', role: 'user', content: 'S3', files: [], createdAt: now, parentId: 'st-2', selectedChildId: 'st-4' },
+        { seq: 4, id: 'st-4', role: 'assistant', createdAt: now, model: 'm', prefix: true, status: 'done', blocks: [{ type: 'text', text: 'S4' }], parentId: 'st-3', selectedChildId: null },
+      ],
+      rootMessageId: 'st-1', leafMessageId: 'st-4', totalMessages: 4, lastSeq: 4, compactionCount: 1,
+      activeCompaction: { ordinal: 1, id: 'C1', fromSeq: 1, toSeq: 2, fromMessageId: 'st-1', toMessageId: 'st-2', createdAt: now },
+    }
+    const stats = compaction.uncompactedStats(s)
+    assert.equal(stats.firstSeq, 3, 'P2-4: first uncompacted seq is toSeq+1')
+    assert.equal(stats.messages, 2, 'P2-4: two tail messages')
+    assert.equal(stats.turns, 1, 'P2-4: one tail user turn')
+  }
+
+  // --- P2-5: thinking disabled maxTokens baseline even with huge budget
+  {
+    const off = context.buildThinkingFields(false, 'high', 1000000)
+    assert.equal(off.maxTokens, 8192, 'P2-5: thinking off keeps baseline max_tokens 8192')
+    const offExplicit = context.buildThinkingFields(false, null, 1000000, 1024)
+    assert.equal(offExplicit.maxTokens, 1024)
+  }
+
+  // --- P2-7: session_list compactedCount uses compactionCount not active.ordinal
+  {
+    const now = 1_700_000_800_000
+    const s = { id: 'S-list', title: 'list', createdAt: now, updatedAt: now, messages: [{ seq: 1, id: 'l-1', role: 'user', content: 'L', files: [], createdAt: now, parentId: null, selectedChildId: null }], rootMessageId: 'l-1', leafMessageId: 'l-1', totalMessages: 1, lastSeq: 1, compactionCount: 3, activeCompaction: { ordinal: 3, id: 'C3', fromSeq: 1, toSeq: 1, fromMessageId: 'l-1', toMessageId: 'l-1', createdAt: now } }
+    await db.saveSession(s)
+    chat.setState({ ready: true, sessions: [{ id: 'S-list', title: 'list', createdAt: now, updatedAt: now }], sessionCache: { 'S-list': s }, activeId: 'S-list', streaming: {} })
+    const list = JSON.parse((await registry.executeTool('session_list', {})).text)
+    const item = list.items.find((i) => i.sessionId === 'S-list')
+    assert.equal(item.compaction.compactedCount, 3, 'P2-7: compactedCount uses compactionCount')
+  }
+
+  console.log('OK 6: regression P0/P1/P2 checks (reopen summary, paged context, gap guard, jump leaf/root, bounded memory/dirty save, branch rebuild, guards, delete abort, escaped 8KB, maxTokens leak, loadEarlier cap, legacy leaf, getAllKeys, total/prevCursor, stats, thinking off, compactedCount)')
 }
 
 function chatHelpersReset() {}

@@ -267,16 +267,21 @@ export const loadSessionSummaries = async (): Promise<SessionSummary[]> =>
  */
 export const migrateLegacySessions = async (): Promise<number> => {
   const db = await getDB()
-  const legacy = await db.getAll('sessions')
+  // P1-8：逐 key 惰性迁移（不 getAll 全量读入内存）——先取 keys（小），再逐条 get + 单事务迁移。
+  const keys = await db.getAllKeys('sessions')
   let migrated = 0
-  for (const doc of legacy) {
-    if (!doc || typeof doc.id !== 'string') {
+  for (const key of keys) {
+    if (typeof key !== 'string') {
       continue
     }
     // 已有摘要说明该会话已被迁移/新写入（极端情况下旧文档残留），直接删除旧文档。
-    const existing = await db.get('sessionSummaries', doc.id)
+    const existing = await db.get('sessionSummaries', key)
     if (existing) {
-      await db.delete('sessions', doc.id)
+      await db.delete('sessions', key)
+      continue
+    }
+    const doc = await db.get('sessions', key)
+    if (!doc || typeof doc.id !== 'string') {
       continue
     }
     await migrateLegacyDoc(doc)
@@ -527,6 +532,22 @@ export const saveSession = async (session: Session, files: StoredFile[] = []): P
               existingChunks.set(chunkIndex, base)
             }
           }
+          const baseBySeq = new Map<number, StoredMessage>()
+          for (const message of base?.messages ?? []) {
+            baseBySeq.set(message.seq, message)
+          }
+          let chunkChanged = !base
+          for (const message of incoming) {
+            const previous = baseBySeq.get(message.seq)
+            if (!previous || JSON.stringify(previous) !== JSON.stringify(message)) {
+              chunkChanged = true
+              break
+            }
+          }
+          if (!chunkChanged) {
+            // 未变化的块不重写（也无需重建索引）。
+            continue
+          }
           const merged = new Map<number, StoredMessage>()
           for (const message of base?.messages ?? []) {
             merged.set(message.seq, message)
@@ -552,6 +573,15 @@ export const saveSession = async (session: Session, files: StoredFile[] = []): P
               seq: message.seq,
               chunkIndex,
               offset,
+            }
+            const previous = await indexStore.get(entry.key)
+            if (
+              previous &&
+              previous.seq === entry.seq &&
+              previous.chunkIndex === entry.chunkIndex &&
+              previous.offset === entry.offset
+            ) {
+              continue
             }
             await indexStore.put(entry)
           }
@@ -777,32 +807,104 @@ export const setCompactionJob = async (
   ])
 }
 
+export type CompactionCommitStatus = 'committed' | 'idempotent' | 'stale' | 'missing'
+
+export type CompactionCommitOptions = {
+  clearJob?: boolean
+  /** 快照叶子（compaction 运行期间的 leaf）；与 summary 当前 leaf 不一致则视为 stale 拒绝提交 */
+  expectedLeafMessageId?: string | null
+}
+
 /**
- * 原子提交压缩结果：写入 CompactionRecord（C_ordinal）并把 summary.activeCompaction
- * 指向它、清除 compactionJob（单事务）。返回是否提交（会话/摘要消失则 false）。
+ * 原子提交压缩结果（单事务，带守卫，P1-1）：
+ * - 会话/摘要不存在 → missing；
+ * - summary.leafMessageId 与快照叶子不一致（压缩期间切换分支/编辑）→ stale；
+ * - 已是同一 active 记录（同 ordinal/toSeq/toMessageId）→ idempotent（补齐 clearJob 后返回）；
+ * - ordinal 必须 === 当前 activeOrdinal + 1（拒绝陈旧/低序/重复提交）；
+ * - summary.lastSeq >= record.covers.toSeq；
+ * - 连续覆盖：非 rebuild 时 covers.fromSeq 必须 === (active ? active.toSeq+1 : 1) 且 toSeq > active.toSeq；
+ *   rebuild 时 fromSeq 必须从可见路径起点（<= 原 active.fromSeq 或 1）且 toSeq > active.toSeq；
+ * - 不满足则 stale（不写任何数据）。
  */
 export const commitCompactionResult = async (
   sessionId: string,
   record: CompactionRecord,
-  options: { clearJob?: boolean } = {}
-): Promise<boolean> => {
+  options: CompactionCommitOptions = {}
+): Promise<CompactionCommitStatus> => {
   const db = await getDB()
   const tx = db.transaction(['sessionCompactions', 'sessionSummaries'], 'readwrite')
-  let committed = false
+  let status: CompactionCommitStatus = 'stale'
   await Promise.all([
     (async () => {
       try {
         const summaries = tx.objectStore('sessionSummaries')
         const summary = await summaries.get(sessionId)
         if (!summary) {
+          status = 'missing'
           return
+        }
+        if (
+          options.expectedLeafMessageId !== undefined &&
+          summary.leafMessageId !== options.expectedLeafMessageId
+        ) {
+          status = 'stale'
+          return
+        }
+        const active = summary.activeCompaction
+        // 幂等：已是同一记录。
+        if (
+          active &&
+          active.ordinal === record.ordinal &&
+          active.toSeq === record.covers.toSeq &&
+          active.toMessageId === record.covers.toMessageId
+        ) {
+          if (options.clearJob !== false && summary.compactionJob) {
+            delete summary.compactionJob
+            await summaries.put(summary)
+          }
+          status = 'idempotent'
+          return
+        }
+        const activeOrdinal = active?.ordinal ?? 0
+        if (record.ordinal !== record.baseOrdinal + 1 || record.baseOrdinal !== activeOrdinal) {
+          status = 'stale'
+          return
+        }
+        if (record.ordinal !== activeOrdinal + 1) {
+          status = 'stale'
+          return
+        }
+        if (summary.lastSeq < record.covers.toSeq) {
+          status = 'stale'
+          return
+        }
+        if (record.rebuild) {
+          const minFrom = active ? Math.min(active.fromSeq, 1) : 1
+          if (record.covers.fromSeq > minFrom) {
+            status = 'stale'
+            return
+          }
+          if (active && record.covers.toSeq <= active.toSeq) {
+            status = 'stale'
+            return
+          }
+        } else {
+          const expectedFrom = active ? active.toSeq + 1 : 1
+          if (record.covers.fromSeq !== expectedFrom) {
+            status = 'stale'
+            return
+          }
+          if (active && record.covers.toSeq <= active.toSeq) {
+            status = 'stale'
+            return
+          }
         }
         const stored: StoredCompactionRecord = {
           ...record,
           key: compactionKey(sessionId, record.ordinal),
         }
         await tx.objectStore('sessionCompactions').put(stored)
-        const active: ActiveCompactionRef = {
+        const nextActive: ActiveCompactionRef = {
           ordinal: record.ordinal,
           id: record.id,
           fromSeq: record.covers.fromSeq,
@@ -811,13 +913,13 @@ export const commitCompactionResult = async (
           toMessageId: record.covers.toMessageId,
           createdAt: record.createdAt,
         }
-        summary.activeCompaction = active
+        summary.activeCompaction = nextActive
         summary.compactionCount = Math.max(summary.compactionCount, record.ordinal)
         if (options.clearJob !== false) {
           delete summary.compactionJob
         }
         await summaries.put(summary)
-        committed = true
+        status = 'committed'
       } catch (error) {
         abortTransaction(tx)
         throw error
@@ -825,7 +927,7 @@ export const commitCompactionResult = async (
     })(),
     tx.done,
   ])
-  return committed
+  return status
 }
 
 // ---------------------------------------------------------------------------

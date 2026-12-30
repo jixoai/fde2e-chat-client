@@ -7,6 +7,7 @@ import {
   type MessageVersions,
 } from '../../services/chat/branches.js'
 import { jumpToTime, loadEarlierMessages, selectMessageVersion } from '../../services/chat/store.js'
+import { MAX_WINDOW_MESSAGES } from '../../services/chat/chunking.js'
 import type { Session } from '../../services/chat/types.js'
 import { closeSearchPanel } from '../search/searchPanelState.js'
 import { AssistantMessage } from './AssistantMessage.js'
@@ -45,7 +46,9 @@ export const MessageList = ({
     (message) => !(message.role === 'user' && message.notice?.hidden === true)
   )
   const windowStartSeq = session.windowStartSeq ?? 1
-  const hasMoreBefore = windowStartSeq > 1
+  const hasOlderHistory = windowStartSeq > 1
+  // P1-6：到达内存窗口上限（384 条）后不再提供加载更早按钮（更早内容走时间跳转）。
+  const hasMoreBefore = hasOlderHistory && session.messages.length < MAX_WINDOW_MESSAGES
   const compactionCount = session.compactionCount ?? session.activeCompaction?.ordinal ?? 0
   const [previousVersions, setPreviousVersions] = useState(() =>
     buildMessageVersions(session, new Map())
@@ -205,7 +208,7 @@ export const MessageList = ({
       <div ref={isMobile ? undefined : scrollRef} className={styles.container}>
         <div ref={isMobile ? scrollRef : undefined} className={styles.scroll}>
           <div ref={contentRef} className={styles.column}>
-            {(hasMoreBefore || compactionCount > 0) && (
+            {(hasOlderHistory || compactionCount > 0) && (
               <div className={styles.toolbar}>
                 {hasMoreBefore && (
                   <button

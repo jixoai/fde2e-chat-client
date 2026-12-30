@@ -421,10 +421,37 @@ export const setCompactionJob = async (sessionId: string, job: CompactionJob | n
 export const commitCompactionResult = async (
   sessionId: string,
   record: CompactionRecord,
-  options: { clearJob?: boolean } = {}
-): Promise<boolean> => {
+  options: { clearJob?: boolean; expectedLeafMessageId?: string } = {}
+): Promise<'committed' | 'idempotent' | 'stale' | 'missing'> => {
   const summary = summaries.get(sessionId)
-  if (!summary) return false
+  if (!summary) return 'missing'
+  if (
+    options.expectedLeafMessageId !== undefined &&
+    summary.leafMessageId !== options.expectedLeafMessageId
+  ) {
+    return 'stale'
+  }
+  const active = summary.activeCompaction
+  if (
+    active &&
+    active.ordinal === record.ordinal &&
+    active.toSeq === record.covers.toSeq &&
+    active.toMessageId === record.covers.toMessageId
+  ) {
+    if (options.clearJob !== false && summary.compactionJob) delete summary.compactionJob
+    return 'idempotent'
+  }
+  const activeOrdinal = active?.ordinal ?? 0
+  if (record.ordinal !== activeOrdinal + 1) return 'stale'
+  if (summary.lastSeq < record.covers.toSeq) return 'stale'
+  if (record.rebuild) {
+    if (record.covers.fromSeq > 1) return 'stale'
+    if (active && record.covers.toSeq <= active.toSeq) return 'stale'
+  } else {
+    const expectedFrom = active ? active.toSeq + 1 : 1
+    if (record.covers.fromSeq !== expectedFrom) return 'stale'
+    if (active && record.covers.toSeq <= active.toSeq) return 'stale'
+  }
   compactions.set(compKey(sessionId, record.ordinal), { ...record, key: compKey(sessionId, record.ordinal) })
   summary.activeCompaction = {
     ordinal: record.ordinal,
@@ -437,7 +464,7 @@ export const commitCompactionResult = async (
   }
   summary.compactionCount = Math.max(summary.compactionCount, record.ordinal)
   if (options.clearJob !== false) delete summary.compactionJob
-  return true
+  return 'committed'
 }
 
 export const reportStorageError = (_action: string) => (error: unknown) => {

@@ -12,7 +12,12 @@ import type {
 import { HIVE_ENABLED, getGatewayConfig, getModelOption, useRuntimeConfig } from '../config.js'
 import { useSettings } from '../settings.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
-import { INITIAL_WINDOW_CHUNKS, MAX_WINDOW_CHUNKS } from './chunking.js'
+import {
+  INITIAL_WINDOW_CHUNKS,
+  MAX_WINDOW_CHUNKS,
+  MAX_WINDOW_MESSAGES,
+  visiblePathFallback,
+} from './chunking.js'
 import * as db from './db.js'
 import {
   clearAllDrafts,
@@ -40,7 +45,8 @@ import {
   runCompactionJob,
   type CompactionConfig,
 } from './compaction.js'
-import { isSummaryUsable, loadOlderContextHistory } from './contextBuilder.js'
+import { loadOlderContextHistory } from './contextBuilder.js'
+import { summaryStateAsync } from './compactionState.js'
 import {
   actionForToolName,
   bridgeMessage,
@@ -181,6 +187,13 @@ let initTask: Promise<void> | undefined
 const sessionLoads = new Map<string, { promise: Promise<void> }>()
 /** 进行中的后台压缩任务（每会话最多一个；不占 streaming、不阻塞用户发送）。 */
 const compactionTasks = new Map<string, { controller: AbortController; promise: Promise<void> }>()
+const waitCompactionIdle = (sessionId?: string): Promise<void> => {
+  const tasks = sessionId === undefined ? [...compactionTasks.values()] : [compactionTasks.get(sessionId)].filter((task): task is { controller: AbortController; promise: Promise<void> } => !!task)
+  if (tasks.length === 0) {
+    return Promise.resolve()
+  }
+  return Promise.allSettled(tasks.map((task) => task.promise)).then(() => undefined)
+}
 /** 自动压缩开关/阈值（localStorage 可调；探针可经 setCompactionConfigForTest 调整内存配置）。 */
 let compactionConfigOverride: CompactionConfig | null = null
 const currentCompactionConfig = (): CompactionConfig =>
@@ -196,6 +209,7 @@ const abortCompaction = (sessionId: string) => {
     task.controller.abort()
   }
 }
+const compactionPlans = new Set<string>()
 const abortAllCompactions = () => {
   for (const id of [...compactionTasks.keys()]) {
     abortCompaction(id)
@@ -220,22 +234,45 @@ const runBackgroundCompaction = (sessionId: string, job: NonNullable<Session['co
     if (result.ok) {
       updateSession(sessionId, (session) => {
         const record = result.record
+        const active = {
+          ordinal: record.ordinal,
+          id: record.id,
+          fromSeq: record.covers.fromSeq,
+          toSeq: record.covers.toSeq,
+          fromMessageId: record.covers.fromMessageId,
+          toMessageId: record.covers.toMessageId,
+          createdAt: record.createdAt,
+        }
+        const currentActive = session.activeCompaction
+        // 只接受推进（ordinal 更大）的活动摘要；陈旧结果不覆盖。
+        if (currentActive && currentActive.ordinal >= active.ordinal) {
+          return session.compactionJob && session.compactionJob.id === job.id
+            ? { ...session, compactionJob: null }
+            : session
+        }
         return {
           ...session,
-          activeCompaction: {
-            ordinal: record.ordinal,
-            id: record.id,
-            fromSeq: record.covers.fromSeq,
-            toSeq: record.covers.toSeq,
-            fromMessageId: record.covers.fromMessageId,
-            toMessageId: record.covers.toMessageId,
-            createdAt: record.createdAt,
-          },
+          activeCompaction: active,
           compactionJob: null,
           compactionCount: Math.max(session.compactionCount ?? 0, record.ordinal),
         }
       })
     } else if (!result.aborted) {
+      if (result.stale) {
+        // 快照失效（分支切换/编辑/提交被守卫拒绝）：丢弃陈旧作业（不标 failed 重试同一快照），
+        // 清空后由下一次回复完成或加载会话重新规划（失败分支重建会从头开始）。
+        if (epoch === historyEpoch) {
+          updateSession(sessionId, (session) =>
+            session.compactionJob && session.compactionJob.id === job.id
+              ? { ...session, compactionJob: null }
+              : session
+          )
+          if (!deletingSessions.has(sessionId)) {
+            await db.setCompactionJob(sessionId, null).catch(db.reportStorageError('clear stale compaction job'))
+          }
+        }
+        return
+      }
       const failed = await markJobFailed(sessionId, job, result.error)
       if (epoch === historyEpoch) {
         updateSession(sessionId, (session) =>
@@ -286,21 +323,43 @@ const maybeStartCompaction = (sessionId: string): void => {
     }
     return
   }
-  const plan = planCompaction(session, {
-    config,
-    maxContextTokens: maxContextTokensFor(),
-  })
-  if (!plan.ready) {
+  // 规划是异步的（需按快照叶子回溯磁盘块统计阈值），先占位防重入。
+  if (compactionPlans.has(sessionId)) {
     return
   }
-  const job = plan.job
-  updateSession(sessionId, (current) => ({ ...current, compactionJob: job }))
-  void db
-    .setCompactionJob(sessionId, job)
-    .catch(db.reportStorageError('save compaction job'))
-    .finally(() => {
+  compactionPlans.add(sessionId)
+  void (async () => {
+    try {
+      const plan = await planCompaction(sessionId, session, {
+        config,
+        maxContextTokens: maxContextTokensFor(),
+      })
+      if (!plan.ready) {
+        return
+      }
+      if (
+        get().importingHistory ||
+        deletingSessions.has(sessionId) ||
+        getStreamController(sessionId) ||
+        !getSession(sessionId)
+      ) {
+        return
+      }
+      const job = plan.job
+      updateSession(sessionId, (current) => ({ ...current, compactionJob: job }))
+      try {
+        await db.setCompactionJob(sessionId, job)
+      } catch (error) {
+        db.reportStorageError('save compaction job')(error)
+        return
+      }
       runBackgroundCompaction(sessionId, job)
-    })
+    } catch (error) {
+      db.reportStorageError('plan compaction')(error)
+    } finally {
+      compactionPlans.delete(sessionId)
+    }
+  })()
 }
 
 /** 会话加载后恢复未完成作业：pending/running/failed 均按同一快照幂等重跑。 */
@@ -640,6 +699,7 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
     initTask = undefined
     sessionLoads.clear()
     await waitForIdle()
+    await waitCompactionIdle()
     await db.clearStaging()
     let summaries: SessionSummary[]
     try {
@@ -703,6 +763,11 @@ export const loadEarlierMessages = async (sessionId: string, maxChunks = 2): Pro
   if (windowStartSeq <= 1) {
     return false
   }
+  // P1-6：内存窗口已达上限（MAX_WINDOW_MESSAGES=384）时不再加载（返回 false，由 UI 隐藏按钮）；
+  // 更早历史通过 jumpToTime 定位（不伪成功、不无限停滞点击）。
+  if (session.messages.length >= MAX_WINDOW_MESSAGES) {
+    return false
+  }
   const older = await db.loadMessagesBefore(sessionId, windowStartSeq, maxChunks)
   if (older.messages.length === 0) {
     return false
@@ -710,25 +775,32 @@ export const loadEarlierMessages = async (sessionId: string, maxChunks = 2): Pro
   if (deletingSessions.has(sessionId) || !getSession(sessionId)) {
     return false
   }
-  updateSession(sessionId, (current) => {
-    const existing = new Set(current.messages.map((message) => message.id))
-    const merged = [
-      ...older.messages.filter((message) => !existing.has(message.id)),
-      ...current.messages,
-    ].sort(
-      (a, b) =>
-        ((a as SequencedMessage).seq ?? 0) - ((b as SequencedMessage).seq ?? 0)
-    )
-    // 内存窗口上限：最多保留最近 MAX_WINDOW_CHUNKS 块（384 条）；丢弃最旧块后 windowStartSeq 前移
-    // （丢弃部分仍在磁盘，可再次按页加载）。
-    const maxMessages = MAX_WINDOW_CHUNKS * 32
-    const bounded = merged.length > maxMessages ? merged.slice(merged.length - maxMessages) : merged
-    return {
-      ...current,
-      messages: bounded,
-      windowStartSeq: ((bounded[0] as SequencedMessage | undefined)?.seq ?? 1),
-    }
-  })
+  const latest = getSession(sessionId)
+  if (!latest) {
+    return false
+  }
+  const existing = new Set(latest.messages.map((message) => message.id))
+  const additions = older.messages.filter((message) => !existing.has(message.id))
+  if (additions.length === 0) {
+    return false
+  }
+  const merged = [...additions, ...latest.messages].sort(
+    (a, b) => ((a as SequencedMessage).seq ?? 0) - ((b as SequencedMessage).seq ?? 0)
+  )
+  // 合并后按上限保留最新 384 条（早端前移）；早端没有前移则失败返回。
+  const bounded =
+    merged.length > MAX_WINDOW_MESSAGES
+      ? merged.slice(merged.length - MAX_WINDOW_MESSAGES)
+      : merged
+  const nextStart = (bounded[0] as SequencedMessage | undefined)?.seq ?? windowStartSeq
+  if (nextStart >= windowStartSeq) {
+    return false
+  }
+  updateSession(sessionId, (current) => ({
+    ...current,
+    messages: bounded,
+    windowStartSeq: nextStart,
+  }))
   trimSessionCache()
   return true
 }
@@ -751,11 +823,18 @@ export const jumpToTime = async (sessionId: string, timestamp: number): Promise<
   if (deletingSessions.has(sessionId) || !getSession(sessionId)) {
     return false
   }
-  updateSession(sessionId, (current) => ({
-    ...current,
-    messages: located.messages,
-    windowStartSeq: located.windowStartSeq,
-  }))
+  // P0-4：替换窗口时同步把 leafMessageId 更新为窗口内可见路径末端（保留 rootMessageId），
+  // 否则 getVisibleMessages 找不到旧 leaf → 列表空白；后续发送也会按 null parent 重置 root。
+  updateSession(sessionId, (current) => {
+    const visible = visiblePathFallback(located.messages)
+    const leafMessageId = visible.at(-1)?.id ?? current.leafMessageId ?? null
+    return {
+      ...current,
+      messages: located.messages,
+      windowStartSeq: located.windowStartSeq,
+      leafMessageId,
+    }
+  })
   return true
 }
 
@@ -773,7 +852,7 @@ export const getWindowMeta = (sessionId: string): {
   const windowStartSeq = session.windowStartSeq ?? 1
   return {
     windowStartSeq,
-    hasMoreBefore: windowStartSeq > 1,
+    hasMoreBefore: windowStartSeq > 1 && session.messages.length < MAX_WINDOW_MESSAGES,
     totalMessages: session.totalMessages ?? session.messages.length,
     compactionCount: session.compactionCount ?? session.activeCompaction?.ordinal ?? 0,
   }
@@ -900,7 +979,9 @@ const removeSessionData = async (id: string): Promise<boolean> => {
   deletingSessions.add(id)
   try {
     getStreamController(id)?.abort()
+    abortCompaction(id)
     await waitForIdle(id)
+    await waitCompactionIdle(id)
     if (epoch !== historyEpoch) {
       return false
     }
@@ -1807,41 +1888,40 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       modelOption?.thinkingBudgetTokens,
       request.maxTokens
     )
+    // 只展开协议字段（thinking/output_config）；max_tokens 单独发送，避免泄漏内部字段 maxTokens。
+    const thinkingRequestFields = thinkingFields.fields
     const temperatureField = buildTemperatureField(modelOption?.temperature)
     const maxContextTokens = modelOption?.maxContextTokens ?? null
     // 固定开销（系统提示词 + 工具定义 JSON）计入上下文预算
     const overheadChars = system.length + (tools.length > 0 ? JSON.stringify(tools).length : 0)
     const overheadText = 'x'.repeat(overheadChars)
     // 上下文 = [隐藏压缩摘要 C_k（若有）, seq > covers.toSeq 的未压缩可见路径轮次, 当前问题]；
-    // 内存窗口不含更早消息（分页）时，按预算从分块存储回溯加载更早的未压缩轮次；
+    // request.history 是「追加前」的窗口可见路径（已追加的新消息尚未落盘），以其末端消息为
+    // 回溯锚点（P0-2：不能用 post-append 的新 leaf），按预算从分块存储回溯加载更早未压缩轮次；
     // 摘要作为 pinned 前缀永不裁剪，且不整会话加载。
     let summaryText: string | undefined
     let coverToSeq = 0
-    // 上下文历史以完整可见路径为准（调用时 history 是窗口内可见路径；若消息超出窗口/来自存储
-    // 回溯加载，则按完整可见路径过滤摘要覆盖区 + 保留当前问题与续写前缀）。
-    let history = request.history
     const liveSession = getSession(sessionId)
-    if (liveSession) {
-      if (isSummaryUsable(liveSession)) {
-        const active = liveSession.activeCompaction
-        if (active) {
-          const record = await db.getCompactionRecord(sessionId, active.ordinal)
-          if (record && record.content.trim()) {
-            summaryText = record.content
-            coverToSeq = active.toSeq
-          }
+    // 同步与异步（分页窗口外边界检查）统一判定：分支切换导致覆盖末尾不在路径上 → 回退未压缩。
+    if (liveSession && (await summaryStateAsync(sessionId, liveSession)) === 'valid') {
+      const active = liveSession.activeCompaction
+      if (active) {
+        const record = await db.getCompactionRecord(sessionId, active.ordinal)
+        if (record && record.content.trim()) {
+          summaryText = record.content
+          coverToSeq = active.toSeq
         }
       }
     }
-    // 分页窗口只含最近消息：窗口外更早的未压缩历史（seq ∈ (coverToSeq, windowStartSeq)）按
-    // 上下文预算从分块存储回溯加载（有界，不整会话加载）。摘要覆盖区内的历史不再加载。
-    if (liveSession && (liveSession.windowStartSeq ?? 1) > 1) {
-      const older = await loadOlderContextHistory(
-        sessionId,
-        liveSession,
-        coverToSeq,
-        maxContextTokens
-      )
+    let history = request.history
+    const anchorMessageId =
+      (history[history.length - 1] as SequencedMessage | undefined)?.id ?? null
+    if (liveSession && (liveSession.windowStartSeq ?? 1) > 1 && anchorMessageId) {
+      const older = await loadOlderContextHistory(sessionId, liveSession, coverToSeq, {
+        anchorMessageId,
+        fallbackMessages: history,
+        maxContextTokens,
+      })
       const windowSeq = new Set(history.map((message) => (message as SequencedMessage).seq))
       const extra = older.filter(
         (message) => !windowSeq.has((message as SequencedMessage).seq)
@@ -1874,7 +1954,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         model,
         system,
         messages: roundMessages,
-        ...thinkingFields,
+        ...thinkingRequestFields,
         ...temperatureField,
         max_tokens: thinkingFields.maxTokens,
         ...(tools.length > 0 ? { tools } : {}),

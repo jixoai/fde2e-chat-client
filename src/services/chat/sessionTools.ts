@@ -71,6 +71,7 @@ const sessionItem = async (
 ) => {
   let totalMessages = session.totalMessages
   let lastSeq = session.lastSeq
+  let compactionCount = session.compactionCount
   let compacted = session.compactionCount !== undefined || session.activeCompaction !== undefined
   let active = session.activeCompaction
   let jobPending = Boolean(session.compactionJob)
@@ -80,6 +81,7 @@ const sessionItem = async (
       totalMessages ??= summary.totalMessages
       lastSeq ??= summary.lastSeq
       compacted = true
+      compactionCount ??= summary.compactionCount
       active = active ?? summary.activeCompaction
       jobPending = jobPending || Boolean(summary.compactionJob)
     }
@@ -97,7 +99,7 @@ const sessionItem = async (
       ? {
           activeOrdinal: active?.ordinal ?? 0,
           activeCoversToSeq: active?.toSeq ?? 0,
-          compactedCount: active?.ordinal ?? 0,
+          compactedCount: compactionCount ?? active?.ordinal ?? 0,
           jobPending,
         }
       : null,

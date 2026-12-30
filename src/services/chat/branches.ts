@@ -1,5 +1,11 @@
 import type { Message, SequencedMessage, Session } from './types.js'
-import { normalizeSessionRecord, visiblePathFromLeaf } from './chunking.js'
+import {
+  boundMessagesBySeq,
+  MAX_WINDOW_MESSAGES,
+  normalizeSessionRecord,
+  visiblePathFallback,
+  visiblePathFromLeaf,
+} from './chunking.js'
 
 /** 将线性消息列表规范化为单分支，保留消息 ID、内容、时间与追加序号 seq。 */
 export const normalizeSession = (session: Session): Session => normalizeSessionRecord(session)
@@ -13,7 +19,12 @@ export const getVisibleMessages = (session: Session): Message[] => {
     return session.messages
   }
   if (session.leafMessageId) {
-    return visiblePathFromLeaf(session.messages, session.leafMessageId)
+    const path = visiblePathFromLeaf(session.messages, session.leafMessageId)
+    if (path.length > 0) {
+      return path
+    }
+    // P0-4 防御：leaf 不在当前窗口（如分页/跳转后窗口替换）时退化，而不是返回空数组。
+    return visiblePathFallback(session.messages)
   }
   const byId = new Map(session.messages.map((message) => [message.id, message]))
   const path: Message[] = []
@@ -27,7 +38,7 @@ export const getVisibleMessages = (session: Session): Message[] => {
     byId.delete(id)
     id = message.selectedChildId ?? null
   }
-  return path
+  return path.length > 0 ? path : visiblePathFallback(session.messages)
 }
 
 /** 从 startId 沿 selectedChildId 走到窗口内可见链的末端；链走出窗口时 complete=false。 */
@@ -119,22 +130,26 @@ export const appendBranch = (
     seq: baseSeq + index + 1,
   })) as (Message & { seq: number })[]
   const lastNew = sequenced[sequenced.length - 1] as Message & { seq: number }
+  const merged = [
+    ...session.messages.map((message) =>
+      message.id === parentId ? { ...message, selectedChildId: first.id } : message
+    ),
+    ...sequenced.map((message, index) => ({
+      ...message,
+      parentId: sequenced[index - 1]?.id ?? parentId,
+      selectedChildId: sequenced[index + 1]?.id,
+    })),
+  ]
+  // P0-5：追加后统一裁剪内存窗口到有界大小（保留最新消息，windowStartSeq 前移）。
+  const bounded = boundMessagesBySeq(merged, MAX_WINDOW_MESSAGES, 'latest')
   return {
     ...session,
     rootMessageId: parentId === null ? first.id : session.rootMessageId,
     leafMessageId: lastNew.id,
     lastSeq: lastNew.seq,
     totalMessages: (session.totalMessages ?? session.messages.length) + sequenced.length,
-    messages: [
-      ...session.messages.map((message) =>
-        message.id === parentId ? { ...message, selectedChildId: first.id } : message
-      ),
-      ...sequenced.map((message, index) => ({
-        ...message,
-        parentId: sequenced[index - 1]?.id ?? parentId,
-        selectedChildId: sequenced[index + 1]?.id,
-      })),
-    ],
+    windowStartSeq: bounded.windowStartSeq,
+    messages: bounded.messages,
   }
 }
 

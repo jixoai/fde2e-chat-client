@@ -16,16 +16,20 @@ export const QUERY_DEFAULT_LIMIT = 50
 export const QUERY_MAX_BYTES = 8 * 1024
 const QUERY_SAFETY_MARGIN = 64
 
-export type QueryCursor =
-  | { kind: 'seq'; seq: number }
-  | { kind: 'id'; messageId: string }
-  | {
-      kind: 'time'
-      since: number | null
-      until: number | null
-      lastCreatedAt: number
-      lastSeq: number
-    }
+type CursorScope = { scopeMin?: number; scopeMax?: number }
+export type QueryCursor = CursorScope &
+  (
+    | { kind: 'seq'; seq: number; reverse?: boolean }
+    | { kind: 'id'; messageId: string; reverse?: boolean }
+    | {
+        kind: 'time'
+        since: number | null
+        until: number | null
+        lastCreatedAt: number
+        lastSeq: number
+        reverse?: boolean
+      }
+  )
 
 export const encodeSeqCursor = (seq: number): string => `seq:${seq}`
 export const encodeIdCursor = (messageId: string): string => `id:${messageId}`
@@ -36,17 +40,43 @@ export const encodeTimeCursor = (
   lastSeq: number
 ): string => `time:${since ?? ''}:${until ?? ''}:${lastCreatedAt}:${lastSeq}`
 
+/** 反向游标前缀：prevCursor = `r:` + 边界消息的常规游标；携带方向与时间过滤条件，自包含。 */
+const REVERSE_PREFIX = 'r:'
+
+export const encodeReverseCursor = (baseCursor: string): string => `${REVERSE_PREFIX}${baseCursor}`
+
 export const decodeCursor = (raw: string): QueryCursor | null => {
-  if (raw.startsWith('seq:')) {
-    const seq = Number(raw.slice(4))
-    return Number.isInteger(seq) && seq >= 0 ? { kind: 'seq', seq } : null
+  const reverse = raw.startsWith(REVERSE_PREFIX)
+  const rawBody = reverse ? raw.slice(REVERSE_PREFIX.length) : raw
+  // 游标范围后缀 `~scopeMin:scopeMax`（锚点查询时携带原始范围，续读 total/prev 不漂移）。
+  let body = rawBody
+  let scope: CursorScope = {}
+  const scopeMark = rawBody.lastIndexOf('~')
+  if (scopeMark >= 0) {
+    const parts = rawBody.slice(scopeMark + 1).split(':')
+    if (parts.length !== 2) {
+      return null
+    }
+    const scopeMin = Number(parts[0])
+    const scopeMax = Number(parts[1])
+    if (!Number.isInteger(scopeMin) || !Number.isInteger(scopeMax) || scopeMin < 1 || scopeMax < 1) {
+      return null
+    }
+    scope = { scopeMin, scopeMax }
+    body = rawBody.slice(0, scopeMark)
   }
-  if (raw.startsWith('id:')) {
-    const messageId = raw.slice(3).trim()
-    return messageId ? { kind: 'id', messageId } : null
+  const mark = <T extends QueryCursor>(cursor: T): T =>
+    reverse ? { ...cursor, ...scope, reverse: true } : { ...cursor, ...scope }
+  if (body.startsWith('seq:')) {
+    const seq = Number(body.slice(4))
+    return Number.isInteger(seq) && seq >= 0 ? mark({ kind: 'seq', seq }) : null
   }
-  if (raw.startsWith('time:')) {
-    const parts = raw.split(':')
+  if (body.startsWith('id:')) {
+    const messageId = body.slice(3).trim()
+    return messageId ? mark({ kind: 'id', messageId }) : null
+  }
+  if (body.startsWith('time:')) {
+    const parts = body.split(':')
     if (parts.length !== 5) {
       return null
     }
@@ -71,7 +101,7 @@ export const decodeCursor = (raw: string): QueryCursor | null => {
     ) {
       return null
     }
-    return { kind: 'time', since, until, lastCreatedAt, lastSeq }
+    return mark({ kind: 'time', since, until, lastCreatedAt, lastSeq })
   }
   return null
 }
@@ -166,11 +196,19 @@ export const messagePlainText = (message: db.StoredMessage): string => {
 
 type QueryState = {
   order: 'asc' | 'desc'
+  /** 总范围（锚点范围，不含 cursor 续读偏移）：total 统计用，不随续读缩减（P2-2） */
+  scopeMinSeq: number
+  scopeMaxSeq: number
+  /** 迭代范围（含 cursor 续读偏移） */
   minSeq: number
   maxSeq: number
   since: number | null
   until: number | null
+  /** 时间游标续读：asc 用 after 复合键，desc/reverse 用 before 复合键 */
   timeAfter: { createdAt: number; seq: number } | null
+  timeBefore: { createdAt: number; seq: number } | null
+  /** 反向游标（prevCursor 带 r: 前缀）：翻向上一页（同输出顺序的相邻页）。 */
+  reverse: boolean
   limit: number
 }
 
@@ -213,70 +251,97 @@ const resolveAnchor = async (
   }
   const state: QueryState = {
     order,
+    scopeMinSeq: 1,
+    scopeMaxSeq: Number.MAX_SAFE_INTEGER,
     minSeq: 1,
     maxSeq: Number.MAX_SAFE_INTEGER,
     since: input.since ?? null,
     until: input.until ?? null,
     timeAfter: null,
+    timeBefore: null,
+    reverse: false,
     limit,
   }
-  let exclusiveStartSeq: number | null = null
-  let beforeAnchor = false
+  // 非 cursor 锚点：既影响总范围（scope），也影响迭代范围。
+  const applyAnchor = (seq: number, before: boolean) => {
+    if (before) {
+      state.maxSeq = seq - 1
+      state.scopeMaxSeq = seq - 1
+    } else {
+      state.minSeq = seq + 1
+      state.scopeMinSeq = seq + 1
+    }
+  }
   if (input.cursor) {
     const cursor = decodeCursor(input.cursor)
     if (!cursor) {
       throw new SessionQueryError('E_VALIDATION', '游标格式非法')
     }
+    if (cursor.scopeMin !== undefined) {
+      state.scopeMinSeq = cursor.scopeMin
+    }
+    if (cursor.scopeMax !== undefined) {
+      state.scopeMaxSeq = cursor.scopeMax
+    }
     if (cursor.kind === 'seq') {
-      exclusiveStartSeq = cursor.seq
-    } else if (cursor.kind === 'id') {
+      state.reverse = cursor.reverse === true
+      // 方向：asc 常规游标向下（>seq）；desc 常规游标向上（<seq）；reverse 翻转方向。
+      const backwards = (order === 'desc') !== (cursor.reverse === true)
+      if (backwards) {
+        state.maxSeq = cursor.seq - 1
+      } else {
+        state.minSeq = cursor.seq + 1
+      }
+      return state
+    }
+    if (cursor.kind === 'id') {
+      state.reverse = cursor.reverse === true
       const entry = await deps.getMessageIndex(input.sessionId, cursor.messageId)
       if (!entry) {
         throw new SessionQueryError('E_VALIDATION', 'ID 游标对应的消息不存在')
       }
-      exclusiveStartSeq = entry.seq
-    } else {
-      state.since = cursor.since
-      state.until = cursor.until
-      state.timeAfter = { createdAt: cursor.lastCreatedAt, seq: cursor.lastSeq }
+      const backwards = (order === 'desc') !== (cursor.reverse === true)
+      if (backwards) {
+        state.maxSeq = entry.seq - 1
+      } else {
+        state.minSeq = entry.seq + 1
+      }
       return state
     }
-    // 游标自身带有方向语义：asc 游标向下（更大 seq）；desc 游标向上（更小 seq）。
-    beforeAnchor = order === 'desc'
-  } else if (input.afterSeq !== undefined) {
-    exclusiveStartSeq = input.afterSeq
+    state.reverse = cursor.reverse === true
+    state.since = cursor.since
+    state.until = cursor.until
+    // 时间游标带 since/until：续读保持同一时间范围；total 仍为范围总数（不含 timeAfter/timeBefore）。
+    const key = { createdAt: cursor.lastCreatedAt, seq: cursor.lastSeq }
+    const backwards = (order === 'desc') !== (cursor.reverse === true)
+    if (backwards) {
+      state.timeBefore = key
+    } else {
+      state.timeAfter = key
+    }
+    return state
+  }
+  if (input.afterSeq !== undefined) {
+    applyAnchor(input.afterSeq, false)
   } else if (input.beforeSeq !== undefined) {
-    exclusiveStartSeq = input.beforeSeq
-    beforeAnchor = true
+    applyAnchor(input.beforeSeq, true)
   } else if (input.afterId) {
     const entry = await deps.getMessageIndex(input.sessionId, input.afterId)
     if (!entry) {
       throw new SessionQueryError('E_VALIDATION', 'afterId 对应的消息不存在')
     }
-    exclusiveStartSeq = entry.seq
+    applyAnchor(entry.seq, false)
   } else if (input.beforeId) {
     const entry = await deps.getMessageIndex(input.sessionId, input.beforeId)
     if (!entry) {
       throw new SessionQueryError('E_VALIDATION', 'beforeId 对应的消息不存在')
     }
-    exclusiveStartSeq = entry.seq
-    beforeAnchor = true
-  }
-  if (exclusiveStartSeq !== null) {
-    if (beforeAnchor) {
-      state.maxSeq = exclusiveStartSeq - 1
-    } else {
-      state.minSeq = exclusiveStartSeq + 1
-    }
+    applyAnchor(entry.seq, true)
   }
   return state
 }
 
-const matchesTime = (
-  message: db.StoredMessage,
-  state: QueryState,
-  direction: 'asc' | 'desc'
-): boolean => {
+const matchesTime = (message: db.StoredMessage, state: QueryState): boolean => {
   if (state.since !== null && message.createdAt < state.since) {
     return false
   }
@@ -285,20 +350,20 @@ const matchesTime = (
   }
   if (state.timeAfter) {
     const { createdAt, seq } = state.timeAfter
-    if (direction === 'asc') {
-      if (message.createdAt < createdAt) {
-        return false
-      }
-      if (message.createdAt === createdAt && message.seq <= seq) {
-        return false
-      }
-    } else {
-      if (message.createdAt > createdAt) {
-        return false
-      }
-      if (message.createdAt === createdAt && message.seq >= seq) {
-        return false
-      }
+    if (message.createdAt < createdAt) {
+      return false
+    }
+    if (message.createdAt === createdAt && message.seq <= seq) {
+      return false
+    }
+  }
+  if (state.timeBefore) {
+    const { createdAt, seq } = state.timeBefore
+    if (message.createdAt > createdAt) {
+      return false
+    }
+    if (message.createdAt === createdAt && message.seq >= seq) {
+      return false
     }
   }
   return true
@@ -323,48 +388,73 @@ const toQueryMessage = (message: db.StoredMessage, previewChars: number): QueryM
   }
 }
 
+/** 锚点查询范围后缀：非默认范围时随游标携带（total/prev 续读稳定）。 */
+const scopeSuffix = (state: QueryState): string =>
+  state.scopeMinSeq > 1 || state.scopeMaxSeq < Number.MAX_SAFE_INTEGER
+    ? `~${state.scopeMinSeq}:${state.scopeMaxSeq}`
+    : ''
+
+/** 消息 → 常规游标（next 方向）：ID 优先，时间范围下用 time 复合游标。 */
 const cursorForMessage = (state: QueryState, message: QueryMessage): string => {
-  if (state.since !== null || state.until !== null || state.timeAfter) {
-    return encodeTimeCursor(state.since, state.until, message.createdAt, message.seq)
+  if (state.since !== null || state.until !== null || state.timeAfter || state.timeBefore) {
+    return `${encodeTimeCursor(state.since, state.until, message.createdAt, message.seq)}${scopeSuffix(state)}`
   }
   if (message.id) {
-    return encodeIdCursor(message.id)
+    return `${encodeIdCursor(message.id)}${scopeSuffix(state)}`
   }
-  return encodeSeqCursor(message.seq)
+  return `${encodeSeqCursor(message.seq)}${scopeSuffix(state)}`
 }
 
-/** 按字节预算构造最终响应：先压缩 preview，再减少条数（游标始终完整）。 */
-const fitResult = (
+/** 消息 → 反向游标（prev 方向）：`r:` 前缀 + 同类型游标，含时间过滤条件，自包含。 */
+const reverseCursorForMessage = (state: QueryState, message: QueryMessage): string =>
+  encodeReverseCursor(cursorForMessage(state, message))
+
+/** 构造返回对象（不含字节裁剪），游标由边界消息与方向推导。 */
+const buildResult = (
   base: {
     sessionId: string
     order: 'asc' | 'desc'
-    total: number
   },
   page: db.StoredMessage[],
+  count: number,
+  previewChars: number,
   state: QueryState,
-  hasMoreRaw: boolean,
-  hasPrevRaw: boolean
+  flags: { hasMore: boolean; hasPrev: boolean; total: number }
+): QueryResult => {
+  const messages = page.slice(0, count).map((message) => toQueryMessage(message, previewChars))
+  const first = messages[0]
+  const last = messages[messages.length - 1]
+  const nextCursor = flags.hasMore && last ? cursorForMessage(state, last) : null
+  const prevCursor = flags.hasPrev && first ? reverseCursorForMessage(state, first) : null
+  return {
+    sessionId: base.sessionId,
+    order: base.order,
+    total: flags.total,
+    returned: messages.length,
+    hasMore: flags.hasMore,
+    nextCursor,
+    prevCursor,
+    messages,
+  }
+}
+
+/** 按「JSON.stringify 后的 UTF-8 字节」预算构造最终响应（P1-4：计入转义膨胀；游标始终完整）。 */
+const fitResult = (
+  base: { sessionId: string; order: 'asc' | 'desc' },
+  page: db.StoredMessage[],
+  state: QueryState,
+  flags: { hasMoreRaw: boolean; hasPrevRaw: boolean; total: number }
 ): QueryResult => {
   const budget = QUERY_MAX_BYTES - QUERY_SAFETY_MARGIN
   let count = page.length
   let previewChars = 240
   const build = (): { result: QueryResult; bytes: number } => {
-    const messages = page.slice(0, count).map((message) => toQueryMessage(message, previewChars))
-    const hasMore = hasMoreRaw || count < page.length
-    const last = messages[messages.length - 1]
-    const first = messages[0]
-    const nextCursor = hasMore && last ? cursorForMessage(state, last) : null
-    const prevCursor = hasPrevRaw && first ? encodeSeqCursor(first.seq) : null
-    const result: QueryResult = {
-      sessionId: base.sessionId,
-      order: base.order,
-      total: base.total,
-      returned: messages.length,
+    const hasMore = flags.hasMoreRaw || count < page.length
+    const result = buildResult(base, page, count, previewChars, state, {
       hasMore,
-      nextCursor,
-      prevCursor,
-      messages,
-    }
+      hasPrev: flags.hasPrevRaw,
+      total: flags.total,
+    })
     return { result, bytes: utf8Bytes(JSON.stringify(result)) }
   }
   let built = build()
@@ -382,9 +472,9 @@ const fitResult = (
     const skeleton: QueryResult = {
       sessionId: base.sessionId,
       order: base.order,
-      total: base.total,
+      total: flags.total,
       returned: 1,
-      hasMore: hasMoreRaw,
+      hasMore: flags.hasMoreRaw,
       nextCursor: null,
       prevCursor: null,
       messages: [
@@ -399,18 +489,24 @@ const fitResult = (
       ],
     }
     const msg = skeleton.messages[0] as QueryMessage
-    const room = Math.max(0, budget - utf8Bytes(JSON.stringify(skeleton)) - 8)
+    if (flags.hasMoreRaw) {
+      skeleton.nextCursor = cursorForMessage(state, msg)
+    }
+    if (flags.hasPrevRaw) {
+      skeleton.prevCursor = reverseCursorForMessage(state, msg)
+    }
+    // 以最终 JSON 序列化字节为准，循环裁剪 preview（计入引号/反斜杠转义膨胀）。
+    const roomForPreview = () => budget - utf8Bytes(JSON.stringify(skeleton)) - 0
     let preview = ''
     for (const char of full) {
-      if (utf8Bytes(preview + char) > room) {
+      msg.preview = preview + char
+      if (utf8Bytes(JSON.stringify(skeleton)) > budget) {
+        msg.preview = preview
         break
       }
       preview += char
     }
-    msg.preview = preview
-    if (hasMoreRaw) {
-      skeleton.nextCursor = cursorForMessage(state, msg)
-    }
+    void roomForPreview
     built = { result: skeleton, bytes: utf8Bytes(JSON.stringify(skeleton)) }
   }
   return built.result
@@ -418,7 +514,8 @@ const fitResult = (
 
 /**
  * 查询指定会话的表面消息（当前可见路径）。每次最多 200 条；返回自包含游标。
- * 不加载整会话：按需从 leaf 回溯（asc 需要从小到大；通过倒序读取再反转实现）。
+ * 不加载整会话：按需从 leaf 回溯，只保留至多 limit+1 条（有界内存），total 只计数。
+ * total 定义：锚点/时间范围（不含 cursor 续读偏移）内的可见路径消息总数（P2-2 不随续读缩减）。
  */
 export const querySessionMessages = async (
   input: QueryInput,
@@ -445,32 +542,76 @@ export const querySessionMessages = async (
   const state = await resolveAnchor(input, order, deps)
   const toSeq = Math.min(summary.lastSeq, state.maxSeq)
   const fromSeq = Math.max(1, state.minSeq)
-  if (toSeq < fromSeq) {
+  const scopeToSeq = Math.min(summary.lastSeq, state.scopeMaxSeq)
+  const scopeFromSeq = Math.max(1, state.scopeMinSeq)
+  if (toSeq < fromSeq || scopeToSeq < scopeFromSeq) {
     return empty
   }
-  // 收集满足时间过滤与 [fromSeq,toSeq] 的可见路径消息（seq 降序回溯，按块读取）。
-  // 内存有界：只保留当前方向所需的至多 limit+1 条（asc 保留最小 limit+1 条，desc 保留最大
-  // limit+1 条）；total 只计数不保留消息对象。total 是时间范围（since/until）内且满足锚点范围
-  // 的总数，不随游标续读缩减（续读偏移由 timeAfter 控制）。
   const window: db.StoredMessage[] = []
   let total = 0
   let matched = 0
-  const timeAfterState: QueryState = { ...state, timeAfter: null }
+  let scopeForward = false
+  let scopeLower = false
+  // total 统计状态：去掉 timeAfter/timeBefore（续读偏移），保留 since/until 与 scope 范围。
+  const totalState: QueryState = { ...state, timeAfter: null, timeBefore: null }
+  const timeKeyOf = (message: db.StoredMessage): { createdAt: number; seq: number } => ({
+    createdAt: message.createdAt,
+    seq: message.seq,
+  })
+  const inTimeRange = (message: db.StoredMessage): boolean =>
+    (state.since === null || message.createdAt >= state.since) &&
+    (state.until === null || message.createdAt <= state.until)
   for await (const message of iterateVisiblePathBackwards(
     input.sessionId,
     summary.leafMessageId,
-    fromSeq
+    scopeFromSeq
   )) {
-    if (message.seq > toSeq) {
+    if (message.seq > scopeToSeq) {
       continue
     }
-    if (matchesTime(message, timeAfterState, order === 'desc' ? 'desc' : 'asc')) {
+    const scopeMatch = matchesTime(message, totalState)
+    if (scopeMatch) {
       total += 1
+      // 反向游标页面的 next/prev 存在性：scope 内、与时间过滤兼容、位于当前迭代范围之外。
+      if (inTimeRange(message)) {
+        if (state.reverse && order === 'asc') {
+          if (message.seq > toSeq) {
+            scopeForward = true
+          } else if (state.timeBefore) {
+            const key = state.timeBefore
+            const mKey = timeKeyOf(message)
+            if (mKey.createdAt > key.createdAt || (mKey.createdAt === key.createdAt && mKey.seq > key.seq)) {
+              scopeForward = true
+            }
+          }
+        }
+        if (state.reverse && order === 'desc') {
+          if (message.seq < fromSeq) {
+            scopeLower = true
+          } else if (state.timeAfter) {
+            const key = state.timeAfter
+            const mKey = timeKeyOf(message)
+            if (mKey.createdAt < key.createdAt || (mKey.createdAt === key.createdAt && mKey.seq < key.seq)) {
+              scopeLower = true
+            }
+          }
+        }
+      }
     }
-    if (!matchesTime(message, state, order === 'desc' ? 'desc' : 'asc')) {
+    if (message.seq > toSeq || message.seq < fromSeq) {
+      continue
+    }
+    if (!matchesTime(message, state)) {
       continue
     }
     matched += 1
+    if (state.reverse) {
+      // 反向游标：始终沿回溯顺序取「最靠近当前页边界」的 limit+1 条（seq 最大一侧）。
+      if (window.length < state.limit + 1) {
+        window.push(message)
+      }
+      continue
+    }
     if (order === 'desc') {
       if (window.length <= state.limit) {
         window.push(message)
@@ -485,23 +626,33 @@ export const querySessionMessages = async (
   let page: db.StoredMessage[]
   let hasMoreRaw: boolean
   let hasPrevRaw: boolean
-  if (order === 'desc') {
+  if (state.reverse) {
+    if (order === 'asc') {
+      hasPrevRaw = matched > state.limit
+      hasMoreRaw = scopeForward
+      page = [...window.slice(0, state.limit)].reverse()
+    } else {
+      hasPrevRaw = matched > state.limit
+      hasMoreRaw = scopeLower
+      page = window.slice(-state.limit)
+    }
+  } else if (order === 'desc') {
     hasMoreRaw = matched > state.limit
     page = window.slice(0, state.limit)
-    hasPrevRaw = matched > state.limit
+    // desc：prev = 向 seq 更大方向翻页（上一页）；时间游标或迭代上界被 cursor/锚点收窄时可用。
+    hasPrevRaw = state.timeAfter !== null || state.timeBefore !== null || toSeq < scopeToSeq
   } else {
     const asc = [...window].reverse()
     hasMoreRaw = asc.length > state.limit
     page = hasMoreRaw ? asc.slice(0, state.limit) : asc
-    // asc 方向：有时间游标时，前面还有更早匹配则可 prev；否则锚点范围起点 > 1 表示存在更早消息。
-    hasPrevRaw = state.timeAfter !== null || fromSeq > 1
+    // asc：prev = 向 seq 更小方向翻页（上一页）；时间游标或迭代下界被 cursor/锚点抬高时可用。
+    hasPrevRaw = state.timeAfter !== null || state.timeBefore !== null || fromSeq > scopeFromSeq
   }
   return fitResult(
-    { sessionId: input.sessionId, order, total },
+    { sessionId: input.sessionId, order },
     page,
     state,
-    hasMoreRaw,
-    hasPrevRaw
+    { hasMoreRaw, hasPrevRaw, total }
   )
 }
 
@@ -560,22 +711,7 @@ export const getSessionMessage = async (
     throw new SessionQueryError('MESSAGE_NOT_FOUND', '消息不存在')
   }
   const full = messagePlainText(message)
-  const budget = Math.max(512, (input.maxBytes ?? QUERY_MAX_BYTES) - 400)
-  let text = full
-  let truncated = false
-  if (utf8Bytes(text) > budget) {
-    const suffix = '…（内容过长已截断）'
-    const room = Math.max(0, budget - utf8Bytes(suffix))
-    let acc = ''
-    for (const char of full) {
-      if (utf8Bytes(acc + char) > room) {
-        break
-      }
-      acc += char
-    }
-    text = `${acc}${suffix}`
-    truncated = true
-  }
+  // 完整结构化结果（附件/工具调用等字段始终保留；仅裁剪 text）。
   const result: MessageGetResult = {
     sessionId: input.sessionId,
     seq: message.seq,
@@ -583,8 +719,8 @@ export const getSessionMessage = async (
     role: message.role,
     createdAt: message.createdAt,
     chars: full.length,
-    text,
-    truncated,
+    text: full,
+    truncated: false,
   }
   if (message.role === 'user' && message.files.length > 0) {
     result.attachments = message.files.map((file) => ({
@@ -604,6 +740,28 @@ export const getSessionMessage = async (
         chars: (block.result ?? '').length,
       }))
     }
+  }
+  // P1-4：以最终 JSON.stringify 的 UTF-8 字节为准（计入引号/反斜杠/换行转义膨胀），
+  // 保证注册表不触发 8KB 截断、结构化字段（sessionId/seq/id/text/truncated/attachments/toolCalls）完整保留。
+  const budget = QUERY_MAX_BYTES
+  const suffix = '…（内容过长已截断）'
+  if (utf8Bytes(JSON.stringify(result)) > budget) {
+    result.truncated = true
+    // 二分查找最大可行 text（含截断后缀）；序列化字节作判据。
+    let lo = 0
+    let hi = full.length
+    let best = ''
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2)
+      result.text = mid >= full.length ? full : `${full.slice(0, mid)}${suffix}`
+      if (utf8Bytes(JSON.stringify(result)) <= budget) {
+        best = result.text
+        lo = mid + 1
+      } else {
+        hi = mid - 1
+      }
+    }
+    result.text = best
   }
   return result
 }

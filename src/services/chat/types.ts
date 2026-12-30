@@ -175,8 +175,10 @@ export type CompactionRecord = {
   ordinal: number
   content: string
   covers: CompactionCovers
-  /** 生成该摘要时使用的上一摘要序号（0 表示无前序摘要） */
+  /** 生成该摘要时使用的上一摘要序号（0 表示无前序摘要 / 分支重建未注入前序） */
   baseOrdinal: number
+  /** 分支失效后从可见路径起点重建（covers.fromSeq=1，不带前序摘要） */
+  rebuild?: boolean
   model: string | null
   createdAt: number
   source: 'auto' | 'manual'
@@ -185,11 +187,18 @@ export type CompactionRecord = {
 /** 持久化的异步压缩作业（快照不可变；刷新/崩溃后按同一快照幂等重跑）。 */
 export type CompactionJob = {
   id: string
+  /** 本作业将生成的摘要序号（= 当前 active 序号 + 1，或首个为 1）；提交后 record.ordinal 必须等于它 */
+  ordinal: number
+  /** 生成该摘要时输入的前序摘要序号（0 表示无前序摘要 / 分支重建） */
   baseOrdinal: number
+  /** 作业基于的前序摘要序号（分支重建时为当前 active 序号用于排序；见 rebuild） */
+  rebuild?: boolean
   fromSeq: number
   toSeq: number
   fromMessageId: string
   toMessageId: string
+  /** 快照时的可见路径叶子消息 id（运行期从该叶子回溯加载，禁止改用运行时 leaf） */
+  snapshotLeafMessageId: string
   turnFrom: number
   turnTo: number
   createdAt: number

@@ -44,15 +44,23 @@ export const resolveThinkingBudget = (
   return { maxTokens, usableBudget }
 }
 
-export type ThinkingFields = {
+/** 只含协议字段的思考请求体片段（绝不包含内部 maxTokens 字段）。 */
+export type ThinkingRequestFields = {
   thinking: { type: 'enabled' | 'disabled'; budget_tokens?: number }
   output_config?: { effort: ThinkingEffort }
+}
+
+export type ThinkingFields = {
+  /** 可直接展开进 CreateMessageRequest 的协议字段（thinking + 可选 output_config） */
+  fields: ThinkingRequestFields
+  /** 计算后的请求 max_tokens（调用方显式设置 max_tokens，不得展开 fields 之外的字段） */
   maxTokens: number
 }
 
 /**
  * 思考请求字段：
- * - 开关关闭：仅 thinking disabled（不带 output_config / budget_tokens）；
+ * - 开关关闭：仅 thinking disabled（不带 output_config / budget_tokens），max_tokens 保持基线
+ *   （显式 maxTokens 或默认 8192；不因思考预算抬高输出上限）；
  * - 开关开启：thinking enabled；合法 thinkingEffort 带 output_config.effort（Anthropic 标准字段，
  *   Magpie 在 deepseek host 识别）；合法且可满足的 thinkingBudgetTokens 带 thinking.budget_tokens；
  *   两者独立共存，无配置时保持原行为。
@@ -63,19 +71,22 @@ export const buildThinkingFields = (
   budgetTokens?: number | null,
   requestMaxTokens?: number
 ): ThinkingFields => {
-  const { maxTokens, usableBudget } = resolveThinkingBudget(budgetTokens, requestMaxTokens)
   if (!thinking) {
-    return { thinking: { type: 'disabled' }, maxTokens }
+    return {
+      fields: { thinking: { type: 'disabled' } },
+      maxTokens: typeof requestMaxTokens === 'number' && requestMaxTokens > 0 ? requestMaxTokens : BASE_MAX_TOKENS,
+    }
   }
+  const { maxTokens, usableBudget } = resolveThinkingBudget(budgetTokens, requestMaxTokens)
   const thinkingField: { type: 'enabled'; budget_tokens?: number } = { type: 'enabled' }
   if (usableBudget !== null) {
     thinkingField.budget_tokens = usableBudget
   }
-  const fields: ThinkingFields = { thinking: thinkingField, maxTokens }
+  const fields: ThinkingRequestFields = { thinking: thinkingField }
   if (isThinkingEffort(effort)) {
     fields.output_config = { effort }
   }
-  return fields
+  return { fields, maxTokens }
 }
 
 /** 构造请求 temperature 字段：仅配置了 0..1 数值时携带（0 为合法显式值）。 */
