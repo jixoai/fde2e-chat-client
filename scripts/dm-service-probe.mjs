@@ -8,7 +8,8 @@
  *    message-keys）；KEY_NOT_REGISTERED；contacts_list/remove；my_card 不含私钥；重名/自己拒绝；
  * 3) 在线发送文本：A send → relay delivered → mock 投给 B handleDmRelayEvent → B 解密/验签/写消息+thread(unread=1)
  *    +回 ack → 投回 A → A state=sent；B markThreadRead → dm.read → A state=read；双方内容一致、
- *    日志链 verifyLogChain 通过（A 链 = anchor+read（对端 ack 的 sent 也是 own 签）——见实现）；
+ *    日志链 verifyLogChain 通过（A 链 anchor(A)+sent(B)+read(B) 与 B 链逐条 hash 一致；
+ *    read 记录跨端 hash 相同）；
  * 4) 离线：relay delivered:false OFFLINE → A failed/OFFLINE + 本地保留；retry 在线后成功 → sent/no ack；
  * 5) 编辑/删除/撤回：A edit → B 文本更新；delete/recall → B 内容清空 + 状态 deleted/recalled；日志链追加并验证；
  *    篡改 log（payloadHash/seq 乱序/签名/signer）→ 拒绝应用（保留原状态）；
@@ -469,7 +470,7 @@ let textMessageId = null
   assert.equal(aMsgs1[0].state, 'sent')
   assert.equal(aMsgs1[0].failedReason, undefined)
   assert.ok(aMsgs1[0].envelope, 'out message keeps envelope for retry')
-  // A 的日志链：anchor(0) + sent(1)（ack 以 A 自己的 signer 入库——见实现说明）
+  // A 的日志链：anchor(0, signer A) + sent(1, signer B：来自对端 ack 的签名记录)
   const aStatus = await dmService.getMessageStatus(textMessageId)
   assert.equal(aStatus.chainValid, true, 'A chain valid after ack')
   assert.deepEqual(aStatus.logs.map((l) => `${l.seq}:${l.type}`), ['0:anchor', '1:sent'])
@@ -515,12 +516,10 @@ let textMessageId = null
   const aStatus2 = await dmService.getMessageStatus(textMessageId)
   assert.equal(aStatus2.chainValid, true, 'A chain valid after read')
   assert.deepEqual(aStatus2.logs.map((l) => `${l.seq}:${l.type}`), ['0:anchor', '1:sent', '2:read'])
-  // 双方日志链 hash 一致（同一消息的同一逻辑记录，由同一 signer 签名、确定性签名 → 逐字节一致）
-  // 注意：A 侧 sent 是 own 的 key 签，B 侧 sent 也是 own(B) 的 key 签——hash 不同是正常的；比较 read 记录：
-  // A 的 read 来自 B 的签名；B 的 read 由 B 自己签 → 应当一致。
+  // 同一消息两侧日志链由同一组签名记录构成（anchor A + sent B + read B），逐条 hash 应完全一致：
   const bRecords = await bStatus2.logs
   const aRecords = await aStatus2.logs
-  assert.equal(aRecords[2].hash, bRecords[2].hash, 'read log hash identical across peers')
+  assert.equal(aStatus2.logs.every((l, i) => l.hash === bRecords[i].hash), true, 'full chain hash identical across peers')
   console.log('OK 2: online send → ack → sent → read + chain verify')
 }
 
