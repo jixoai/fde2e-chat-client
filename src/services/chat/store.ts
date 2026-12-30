@@ -987,7 +987,8 @@ const miniAppSystemContext = (sessionId?: string): string => {
  * 返回清理函数（主要供测试）。
  */
 const registeredHtmlTools = new Set<() => void>()
-const registeredAppTools = new Map<string, () => void>()
+/** P2-6：记录已注册 app 语义工具的签名；actions description/inputSchema 变化时重新注册（不静默沿用旧定义） */
+const registeredAppTools = new Map<string, { cleanup: () => void; signature: string }>()
 
 const registerHtmlTools = () => {
   if (registeredHtmlTools.size > 0) {
@@ -1061,15 +1062,22 @@ const syncAppTools = () => {
       }
     }
   }
-  for (const [name, cleanup] of [...registeredAppTools]) {
+  for (const [name, entry] of [...registeredAppTools]) {
     if (!desired.has(name)) {
-      cleanup()
+      entry.cleanup()
       registeredAppTools.delete(name)
     }
   }
   for (const [name, def] of desired) {
-    if (registeredAppTools.has(name)) {
+    const signature = `${def.appId}\u0000${def.description}\u0000${JSON.stringify(def.inputSchema)}`
+    const existing = registeredAppTools.get(name)
+    if (existing && existing.signature === signature) {
       continue
+    }
+    if (existing) {
+      // P2-6：同名工具描述/入参 schema 变化 → 注销并按新定义重新注册
+      existing.cleanup()
+      registeredAppTools.delete(name)
     }
     const cleanup = registerTool({
       name,
@@ -1135,7 +1143,7 @@ const syncAppTools = () => {
         })
       },
     })
-    registeredAppTools.set(name, cleanup)
+    registeredAppTools.set(name, { cleanup, signature })
   }
 }
 

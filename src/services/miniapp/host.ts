@@ -1689,13 +1689,15 @@ const handleNotice = (instanceId: string, value: unknown, frameAtStart: Window |
     return
   }
   if (pendingNotices.has(message.requestId)) {
+    // P2-4：重复 requestId 不再静默忽略（调用方会等 60s 超时）→ 回 CHAT_FAILED 结果
     debugLog({
       category: 'error',
       direction: 'in',
       name: 'notice',
       ok: false,
-      summary: `重复的 notice requestId (${message.requestId})，已忽略`,
+      summary: `重复的 notice requestId (${message.requestId})，已回 CHAT_FAILED`,
     })
+    postNoticeResultToFrame(frameAtStart, instanceId, message.requestId, false, { error: 'CHAT_FAILED' })
     return
   }
   const controller = new AbortController()

@@ -755,8 +755,24 @@ background.closeBackgroundSession(S1)
   const [outA, outB] = await Promise.all([pA, pB])
   assert.equal(outA.ok, true, JSON.stringify(outA))
   assert.equal(outB.ok, true, JSON.stringify(outB))
+  // P2-6：同名 app_* 工具 actions 描述变化 → syncAppTools 重新注册（description 更新）
+  const beforeDesc = reg.getTool(toolA[0])?.description ?? ''
+  assert.ok(beforeDesc.includes('do act'), `initial description present: ${beforeDesc}`)
+  host.useMiniApp.setState((state) => ({
+    instances: {
+      ...state.instances,
+      [S1]: state.instances[S1].map((item) => ({
+        ...item,
+        actions: [{ name: 'act', title: '新标题', description: 'NEW ACTION DESCRIPTION', shortDescription: 'new short' }],
+      })),
+    },
+  }))
+  await new Promise((r) => setTimeout(r, 20))
+  const afterDesc = reg.getTool(toolA[0])?.description ?? ''
+  assert.ok(afterDesc.includes('NEW ACTION DESCRIPTION'), `P2-6 description updated on actions change: ${afterDesc}`)
+  assert.ok(afterDesc.includes('新标题'), 'P2-6 title updated')
   host.stopAllMiniAppsInSession(S1)
-  console.log('OK 9: 非镜像实例 app_* 语义工具按实例路由可执行')
+  console.log('OK 9: 非镜像实例 app_* 语义工具按实例路由可执行 + P2-6 描述/schema 变化重新注册')
 }
 
 // ---------------------------------------------------------------------------

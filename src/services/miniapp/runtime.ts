@@ -468,7 +468,7 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
     }
     ref.seq += 1;
     ref.inFlight += 1;
-    var requestId = "n" + ref.seq + "-" + Date.now().toString(36);
+    var requestId = "n" + ref.seq + "-" + Date.now().toString(36) + "-" + Math.floor(Math.random() * 1679616).toString(36);
     return new Promise(function (resolve, reject) {
       var timer = setTimeout(function () {
         var pending = ref.value[requestId];

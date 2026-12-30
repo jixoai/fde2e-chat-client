@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { memo, useCallback, useState, type ReactElement } from 'react'
+import { memo, useCallback, useId, useState, type ReactElement } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
   focusMiniAppInstance,
@@ -83,6 +83,9 @@ const MiniAppNoticeCardBody = memo(function MiniAppNoticeCardBody({
     }
     setExpanded((value) => !value)
   }, [hasMore])
+  // P2-8：每卡唯一 id（aria-controls 仅指向真实存在的 description 节点）
+  const uid = useId()
+  const descriptionId = `miniapp-notice-description-${uid.replace(/[^A-Za-z0-9_-]/g, '')}`
   const ariaLabel = name && name !== appName
     ? t('miniAppNoticeAriaLabelWithName', { app: appName, name })
     : t('miniAppNoticeAriaLabel', { app: appName })
@@ -139,7 +142,7 @@ const MiniAppNoticeCardBody = memo(function MiniAppNoticeCardBody({
           className={styles.shortRow}
           data-testid="miniapp-notice-toggle"
           aria-expanded={expanded}
-          aria-controls="miniapp-notice-description"
+          aria-controls={hasMore && expanded ? descriptionId : undefined}
           aria-label={accordionLabel}
           onClick={toggleAccordion}
         >
@@ -163,7 +166,7 @@ const MiniAppNoticeCardBody = memo(function MiniAppNoticeCardBody({
         </span>
       )}
       {hasMore && expanded ? (
-        <span className={styles.description} data-testid="miniapp-notice-description">
+        <span id={descriptionId} className={styles.description} data-testid="miniapp-notice-description">
           {description}
         </span>
       ) : null}

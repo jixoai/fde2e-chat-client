@@ -41,6 +41,7 @@ export * as host from '${root}/src/services/miniapp/host.ts'
 export * as registry from '${root}/src/services/webmcp/registry.ts'
 export * as runtime from '${root}/src/services/miniapp/runtime.ts'
 export * as bridge from '${root}/src/services/miniapp/bridge.ts'
+export * as reply from '${root}/src/services/chat/reply.ts'
 export * as miniappTools from '${root}/src/services/miniapp/tools.ts'
 export * as config from '${root}/src/services/config.ts'
 export * as hive from '${root}/src/services/hive.ts'
@@ -121,7 +122,7 @@ globalThis.__API_ORIGIN__ = 'https://fde2e.test'
 globalThis.__CHAT_CONFIG_URL__ = ''
 
 const mod = requireProbe(path.join(outDir, 'probe.cjs'))
-const { chatStore, host, registry, runtime, bridge, miniappTools, config, hive, dbMock } = mod
+const { chatStore, host, registry, runtime, bridge, miniappTools, config, hive, dbMock, reply } = mod
 process.on('exit', () => rmSync(outDir, { recursive: true, force: true }))
 
 const gatewayConfig = () => ({
@@ -266,6 +267,8 @@ const deliverToIframe = (data) => {
   const msg = postedToHost[0]
   assert.equal(msg.type, 'fde2e:miniapp:notice')
   assert.match(msg.requestId, /^n\d+-/)
+  // P2-4：requestId 含随机段（reload/同毫秒不碰撞）
+  assert.match(msg.requestId, /^n\d+-[0-9a-z]+-[0-9a-z]+$/, 'requestId has random suffix segment')
   assert.equal(msg.notice.name, '黑方走棋')
   assert.ok(msg.notice.description.includes('炮二平五'), 'notice.description kept')
   assert.equal(msg.notice.shortDescription, '黑方 炮二平五 · 第 1 手')
@@ -1301,6 +1304,10 @@ assert.deepEqual(miniappTools.toolRuntimeArgs('html_type', { instanceId: 'u1', v
   assert.ok(cardSource.includes('data-testid="miniapp-notice-text"'), 'legacy testid kept alongside short')
   assert.ok(cardSource.includes('event.stopPropagation()'), 'accordion click stopPropagation (does not trigger whole-card focus)')
   assert.ok(cardSource.includes('hasMore && expanded'), 'description rendered only when expanded (hidden by default)')
+  // P2-8：aria-controls 不得指向静态不存在的 id；description 节点使用按卡唯一 id（useId）
+  assert.ok(!cardSource.includes('aria-controls="miniapp-notice-description"'), 'no static aria-controls id')
+  assert.ok(cardSource.includes('useId()'), 'card uses unique id for description')
+  assert.ok(!/[^a-z-]id="miniapp-notice-description"/.test(cardSource), 'no static description id (uses descriptionId)')
   // 整卡聚焦：UUID 优先（instanceId），否则 appId
   assert.ok(cardSource.includes('notice.instanceId'), 'card focus resolves by instanceId UUID first')
   assert.ok(cardSource.includes('focusMiniAppInstance'), 'card focuses instance')
@@ -1320,6 +1327,152 @@ assert.deepEqual(miniappTools.toolRuntimeArgs('html_type', { instanceId: 'u1', v
     assert.ok(zh.includes(key) && en.includes(key), `i18n key ${key} in zh/en`)
   }
   console.log('OK 9: 卡片组件（头去重/短文案+手风琴/整卡 UUID 聚焦/不渲染 command）/UserMessage 分支/i18n 同步')
+}
+
+// ---------------------------------------------------------------------------
+// 10. P2-4：重复 requestId 回 CHAT_FAILED（不静默挂起）；P2-5：notice 事件卡进入模型上下文
+// ---------------------------------------------------------------------------
+{
+  // P2-4：同一 requestId 在途时重复提交 → 立即回 CHAT_FAILED（第二个调用方不挂到 60s 超时）
+  chatStore.newChat()
+  const rDup = await chatStore.runHostChat('重复 requestId 会话')
+  assert.equal(rDup.ok, true)
+  const Sdup = rDup.sessionId
+  chatStore.selectSession(Sdup)
+  const runDup = await host.runMiniAppInSession('xiangqi-3d', Sdup, { record })
+  assert.equal(runDup.ok, true, JSON.stringify(runDup))
+  const frameDup = { posted: [], postMessage(msg) { frameDup.posted.push(msg) } }
+  host.attachMiniAppFrame(runDup.instanceId, { contentWindow: frameDup })
+  host.markMiniAppLoaded(runDup.instanceId)
+  frameDup.posted.length = 0
+  nextResponse = 'hold'
+  holdController = null
+  // 第一个 notice 进入在途（模型流 hold 未完成）
+  hostWindow.dispatchEvent({
+    type: 'message',
+    source: frameDup,
+    data: { type: 'fde2e:miniapp:notice', requestId: 'n-dup-1', notice: { name: '重复测试', description: '重复 requestId 测试描述', kind: 'info' } },
+  })
+  for (let i = 0; i < 80 && !holdController; i += 1) {
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  assert.ok(holdController, 'first notice turn in-flight (pending)')
+  // 在途时重复投递同一 requestId → 立即回 CHAT_FAILED（不是静默挂起）
+  hostWindow.dispatchEvent({
+    type: 'message',
+    source: frameDup,
+    data: { type: 'fde2e:miniapp:notice', requestId: 'n-dup-1', notice: { name: '重复测试2', description: '第二次同 requestId', kind: 'info' } },
+  })
+  for (let i = 0; i < 50 && !frameDup.posted.some((m) => m.type === 'fde2e:miniapp:notice-result' && m.requestId === 'n-dup-1' && m.ok === false && m.error === 'CHAT_FAILED'); i += 1) {
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  const dupSecond = frameDup.posted.find((m) => m.type === 'fde2e:miniapp:notice-result' && m.requestId === 'n-dup-1' && m.ok === false && m.error === 'CHAT_FAILED')
+  assert.ok(dupSecond, 'duplicate in-flight requestId replied with CHAT_FAILED')
+  // 结束首个模型流 → 首个请求正常 ok
+  holdController.enqueue(new TextEncoder().encode(
+    `event: message\ndata: ${JSON.stringify({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } })}\n\n` +
+    `event: message\ndata: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'dup-done' } })}\n\n` +
+    `event: message\ndata: ${JSON.stringify({ type: 'content_block_stop', index: 0 })}\n\n` +
+    `event: message\ndata: ${JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null } })}\n\n` +
+    `event: message\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`
+  ))
+  holdController.close()
+  holdController = null
+  for (let i = 0; i < 80 && !frameDup.posted.some((m) => m.type === 'fde2e:miniapp:notice-result' && m.requestId === 'n-dup-1' && m.ok === true); i += 1) {
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  assert.ok(frameDup.posted.some((m) => m.type === 'fde2e:miniapp:notice-result' && m.requestId === 'n-dup-1' && m.ok === true), 'first request still succeeds after duplicate rejected')
+  host.stopMiniAppInstance(runDup.instanceId)
+  await new Promise((r) => setTimeout(r, 30))
+  nextResponse = () => sseResponse(sseFrames('ok-reply'))
+
+  // P2-5：notice 型 user 消息（run:false 事件卡）与 hidden 触发在配对 round 时保留进上下文
+  const noticeEvent = {
+    id: 'u-event',
+    role: 'user',
+    content: '[FROM app:五子棋 · 3D] 黑方落子｜黑方落子第 3 手（第 3 行第 3 列）',
+    files: [],
+    createdAt: 1,
+    name: 'app:五子棋 · 3D',
+    notice: { app: 'gomoku-3d', appName: '五子棋 · 3D', name: '黑方落子', description: '黑方落子第 3 手', text: '黑方落子', kind: 'move' },
+  }
+  const noticeTrigger = {
+    id: 'u-trigger',
+    role: 'user',
+    content: '[FROM app:五子棋 · 3D] 轮到白方落子｜轮到白方落子 · 第 4 手\n[指令] 调用 app_place',
+    files: [],
+    createdAt: 2,
+    name: 'app:五子棋 · 3D',
+    notice: { app: 'gomoku-3d', appName: '五子棋 · 3D', name: '轮到白方落子', description: '轮到白方落子', text: '轮到白方落子', hidden: true, kind: 'move', command: '调用 app_place' },
+  }
+  const assistantReply = {
+    id: 'a-1',
+    role: 'assistant',
+    blocks: [{ type: 'text', text: 'AI 落子在 (7,7)' }],
+    status: 'done',
+    stopReason: 'end_turn',
+    createdAt: 3,
+    model: 'probe-model',
+    usage: {},
+  }
+  const noticeEvent2 = {
+    id: 'u-event-2',
+    role: 'user',
+    content: '[FROM app:五子棋 · 3D] 白方落子｜白方落子第 4 手（第 7 行第 7 列）',
+    files: [],
+    createdAt: 4,
+    name: 'app:五子棋 · 3D',
+    notice: { app: 'gomoku-3d', appName: '五子棋 · 3D', name: '白方落子', description: '白方落子第 4 手', text: '白方落子', kind: 'move' },
+  }
+  const assistantReply2 = {
+    id: 'a-2',
+    role: 'assistant',
+    blocks: [{ type: 'text', text: 'AI 落子在 (8,8)' }],
+    status: 'done',
+    stopReason: 'end_turn',
+    createdAt: 5,
+    model: 'probe-model',
+    usage: {},
+  }
+  const question = { id: 'u-q', role: 'user', content: '当前轮到谁？', files: [], createdAt: 6 }
+  const history = [noticeEvent, noticeEvent2, noticeTrigger, assistantReply, assistantReply2, question]
+  // 注意：事件卡与 hidden 触发为连续 user 消息，后跟 assistant 回复 → 配对为一个 round，事件卡不得丢弃
+  const reqMessages = reply.toRequestMessages(history, { id: 'u-now', role: 'user', content: '继续', files: [], createdAt: 7 })
+  const textBlob = JSON.stringify(reqMessages)
+  assert.ok(textBlob.includes('黑方落子'), 'event notice card preserved in model context')
+  assert.ok(textBlob.includes('白方落子'), 'second event notice preserved')
+  assert.ok(textBlob.includes('轮到白方落子'), 'hidden trigger preserved')
+  assert.ok(textBlob.includes('AI 落子在 (7,7)'), 'assistant reply preserved')
+  // 失败回复后的 notice 事件也要保留
+  const failedReply = { id: 'a-fail', role: 'assistant', blocks: [], status: 'error', stopReason: 'error', createdAt: 9, model: 'probe-model', usage: {} }
+  const noticeAfterFail = { ...noticeEvent, id: 'u-after-fail', content: '[FROM app:五子棋 · 3D] 事件未配对｜事件未配对描述', createdAt: 10, notice: { app: 'gomoku-3d', appName: '五子棋 · 3D', name: '事件未配对', description: '事件未配对描述', text: '事件未配对', kind: 'move' } }
+  const req2 = reply.toRequestMessages([noticeEvent, failedReply, noticeAfterFail], { id: 'u-now2', role: 'user', content: '问', files: [], createdAt: 11 })
+  assert.ok(JSON.stringify(req2).includes('事件未配对'), 'notice event survives adjacent failed reply')
+  assert.equal(JSON.stringify(req2).includes('AI 落子在'), false)
+  host.stopAllMiniAppsInSession(Sdup)
+  console.log('OK 10: P2-4 duplicate requestId → CHAT_FAILED；P2-5 notice 事件卡保留进模型上下文')
+}
+
+// ---------------------------------------------------------------------------
+// 11. P2-3：hidden:true + run:false 语义（写会话/上下文，不渲染不触发模型）
+// ---------------------------------------------------------------------------
+{
+  chatStore.newChat()
+  const res = await chatStore.runHostChat('hidden-run-false 会话')
+  assert.equal(res.ok, true)
+  const Sh = res.sessionId
+  requests.length = 0
+  const hiddenNoRun = await chatStore.runMiniAppNotice(
+    { app: 'gomoku-3d', appName: '五子棋 · 3D', name: '仅上下文事件', description: '仅上下文事件的完整描述', text: '仅上下文事件', kind: 'move' },
+    { sessionId: Sh, run: false, hidden: true }
+  )
+  assert.equal(hiddenNoRun.ok, true, JSON.stringify(hiddenNoRun))
+  assert.equal(hiddenNoRun.toolsCalled, 0)
+  assert.equal(requests.length, 0, 'hidden + run:false must not trigger model turn')
+  const msg = chat.getState().sessionCache[Sh].messages.find((m) => m.role === 'user' && m.notice?.name === '仅上下文事件')
+  assert.ok(msg, 'hidden+run:false still written to session for model context')
+  assert.equal(msg.notice.hidden, true, 'hidden flag persisted')
+  console.log('OK 11: P2-3 hidden:true+run:false 写会话/上下文、不渲染、不触发（MINIAPP.md 已明示）')
 }
 
 globalThis.fetch = async () => new Response(JSON.stringify({}), { status: 200 })

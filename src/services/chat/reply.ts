@@ -410,9 +410,47 @@ export const getContextRounds = (history: Message[]): [UserMessage, AssistantMes
   return rounds
 }
 
+export type ContextTurn =
+  | { notices: UserMessage[]; question: UserMessage; reply: AssistantMessage }
+  | { notices: UserMessage[]; question: null; reply: null }
+
 /**
- * 把会话转成请求的 messages：只保留「提问 + 有回答的回复」成对的轮次，最后接上本轮提问。
- * 失败或没有回答的轮次不进上下文。续写时末尾再带上本轮 assistant 前缀。
+ * P2-5：收集进入上下文的轮次，并把配对 round 前的事件卡（notice 型 user 消息，
+ * 如 run:false 的人类落子事件）附在该 round 上保留进模型上下文，而不是被丢弃。
+ * 一个可用回复前的连续 user 消息：最后一条作为提问，其余 notice 型用户消息作为前置上下文。
+ * 若其后回复失败/中止，notice 消息仍保留（附到下一个有效轮次或末尾，不丢失事件事实）。
+ */
+export const getContextTurns = (history: Message[]): ContextTurn[] => {
+  const turns: ContextTurn[] = []
+  let pending: UserMessage[] = []
+  for (const message of history) {
+    if (message.role === 'user') {
+      pending.push(message)
+      continue
+    }
+    if (isUsableReply(message)) {
+      if (pending.length > 0) {
+        const question = pending[pending.length - 1] as UserMessage
+        const notices = pending.slice(0, -1).filter((item) => Boolean(item.notice))
+        turns.push({ notices, question, reply: message })
+      }
+      pending = []
+    } else {
+      // 回复不可用（失败/拒绝/空）：notice 事件保留到后续轮次，普通提问丢弃
+      pending = pending.filter((item) => Boolean(item.notice))
+    }
+  }
+  // 末尾仍未配对的 notice 事件（触发轮失败/中止）保留进上下文
+  const trailingNotices = pending.filter((item) => Boolean(item.notice))
+  if (trailingNotices.length > 0) {
+    turns.push({ notices: trailingNotices, question: null, reply: null })
+  }
+  return turns
+}
+
+/**
+ * 把会话转成请求的 messages：只保留「提问 + 有回答的回复」成对的轮次（前置 notice 事件卡保留），
+ * 最后接上本轮提问。失败或没有回答的轮次不进上下文（notice 事件卡除外）。续写时末尾再带上本轮 assistant 前缀。
  */
 export const toRequestMessages = (
   history: Message[],
@@ -421,12 +459,21 @@ export const toRequestMessages = (
   resolveFile?: FilePartResolver
 ): MessageParam[] => {
   const messages: MessageParam[] = []
-  for (const [user, reply] of getContextRounds(history)) {
-    if (!user.content && user.files.length === 0 && !user.notice) {
+  for (const turn of getContextTurns(history)) {
+    for (const notice of turn.notices) {
+      if (!notice.content && notice.files.length === 0 && !notice.notice) {
+        continue
+      }
+      messages.push(toUserParam(notice, resolveFile))
+    }
+    if (turn.question === null || turn.reply === null) {
       continue
     }
-    messages.push(toUserParam(user, resolveFile))
-    messages.push(...toAssistantParams(reply))
+    if (!turn.question.content && turn.question.files.length === 0 && !turn.question.notice) {
+      continue
+    }
+    messages.push(toUserParam(turn.question, resolveFile))
+    messages.push(...toAssistantParams(turn.reply))
   }
   messages.push(toUserParam(question, resolveFile))
   if (prefix?.prefix) {
