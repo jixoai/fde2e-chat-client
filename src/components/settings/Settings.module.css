@@ -7,6 +7,8 @@
 }
 
 .dialogMain {
+  /* 设置弹窗自带左右导航/内容滚动（.content），抵消 Modal.main 的贴边滚动条负 margin */
+  --modal-main-gutter: 0px;
   display: flex;
   flex: 1;
   min-height: 0;
