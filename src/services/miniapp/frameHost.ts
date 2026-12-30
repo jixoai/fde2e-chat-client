@@ -8,19 +8,23 @@
  *
  * 方案：
  * - 单一固定层 `#fde2e-miniapp-frame-layer`（position:fixed; inset:0; pointer-events:none; z-index:35）
- *   挂在 document.body，永久持有每个实例的 `<div holder><iframe sandbox="allow-scripts" srcdoc=...></iframe></div>`；
+ *   挂在 document.body，永久持有每个实例的 `<div holder><iframe></iframe></div>`；
  * - 面板/Shell 只渲染一个空槽位 `<div data-testid="miniapp-instance">`，通过 `attachMiniAppSlot(instanceId, el)`
  *   登记；本模块读取槽位 getBoundingClientRect 把 holder 定位到同一矩形（不移动 DOM 节点）；
  *   可见时 holder `display:block`，不可见/收起/返回会话/切 tab 时 holder `display:none`（或整层 display:none），
  *   节点与 contentWindow 保留；
  * - 切会话/切列表/收起面板/移动端返回会话/切换 tab 只是改可见性，永不重新加载 iframe；仅源码编辑
- *   （injectedHtml 变化）或重新运行才更新 srcdoc；
- * - DPR 自适配：Chromium 对 sandbox iframe（OOPIF）在 device emulation/DPR≠1 时会把子文档
- *   innerWidth/innerHeight 按 1/dpr 缩小（390×695 → 260×463，导致小程序只渲染左上 ~4/9 区域）。
- *   运行时上报 `fde2e:miniapp:env {width,height}`，本模块比较“iframe 元素宽度 / 子文档 innerWidth”
- *   得到有效缩放比 r，设置 iframe 元素尺寸 = 槽位尺寸 × comp、CSS transform scale(1/comp)
- *   （comp = 槽位宽 × 当前comp / innerWidth，迭代收敛；普通浏览器 comp=1 无变化），
- *   使子文档拿到真实逻辑尺寸且视觉铺满槽位。
+ *   （injectedHtml 变化）或重新运行才重新加载文档；
+ * - 文档装载（避开 Chromium 159/160 的 OOPIF 设备模拟 DPR 回归，crbug 590532657）：
+ *   不再直接用 `srcdoc`，改为 `data:text/html` 极小引导页（初始 `sandbox="allow-scripts allow-same-origin"`，
+ *   data: 文档仍是 opaque origin、读不到父页），引导页 load 后 postMessage `fde2e:frame-host:boot`，宿主先
+ *   把 sandbox 降级为 `allow-scripts`，再把用户 HTML 通过 `fde2e:frame-host:mount` 交给引导页
+ *   `document.open()/write()/close()` 写入。这样子文档在进程内渲染：视口=元素 CSS 尺寸、绘制不裁切，
+ *   且用户脚本始终只运行在 allow-scripts（opaque origin）文档中，自导航到宿主源也会被 sandbox 拦截。
+ *   若引导页被 CSP（frame-src 不允许 data:）阻止，boot 超时后回退到 srcdoc + DPR 补偿：
+ *   Chromium 对 sandbox OOPIF 在 device emulation/DPR≠1 时会把子文档 innerWidth/innerHeight 按 1/dpr 缩小，
+ *   本模块比较“iframe 元素宽度 / 子文档 innerWidth”得到有效缩放比 r，设置 iframe 元素尺寸 = 槽位尺寸 × comp；
+ *   comp>1 时元素放大（子文档逻辑尺寸正确，仅回退路径会有 OOPIF 裁切），comp<1 才 scale(1/comp)。
  */
 import type { MiniAppRecord } from './storage.js'
 
@@ -123,13 +127,56 @@ type FrameEntry = {
   knownDocIds: Set<string>
   /** 当前文档 docId（最近接受的） */
   lastDocId: string | null
+  /** true：当前装载走 data: 引导页 + document.write（避免 Chromium 159/160 OOPIF DPR 回归）；
+   *  false：引导失败后回退为直接 srcdoc 装载（兼容 CSP frame-src 禁 data: 的部署） */
+  dataMode: boolean
+  /** 本次装载的引导页 token（boot/mounted/mount-error 必须匹配，过滤旧文档迟到消息） */
+  bootToken: string
+  /** 已向当前引导页发出 fde2e:frame-host:mount（发出后下一次 iframe load 才是用户文档 load） */
+  mountIssued: boolean
+  /** 等待引导页 boot 的兜底计时器（超时回退 srcdoc） */
+  bootTimer: ReturnType<typeof setTimeout> | null
 }
 
 const FRAME_LAYER_ID = 'fde2e-miniapp-frame-layer'
+/** 引导页 boot 等待上限（超时回退 srcdoc 直接装载） */
+export const FRAME_BOOTSTRAP_TIMEOUT_MS = 1500
 /** iframe load 后等待新文档 fde2e:miniapp:ready 的兜底解锁时间（之后仍未 ready 也视为可交互） */
 export const FRAME_READY_SETTLE_MS = 1500
 /** waitForFrameReady 默认等待上限 */
 export const FRAME_READY_TIMEOUT_MS = 8000
+const FRAME_HOST_BOOT_MESSAGE = 'fde2e:frame-host:boot'
+const FRAME_HOST_MOUNT_MESSAGE = 'fde2e:frame-host:mount'
+const FRAME_HOST_MOUNT_ERROR_MESSAGE = 'fde2e:frame-host:mount-error'
+const BOOTSTRAP_SANDBOX = 'allow-scripts allow-same-origin'
+const USER_SANDBOX = 'allow-scripts'
+
+const nextBootToken = (): string =>
+  `b-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+
+/**
+ * 极小引导页 HTML（纯函数，探针可测）：以 data: URL 装载，初始 sandbox 带 allow-same-origin
+ * （data: 文档仍是 opaque origin，读不到父页）以留在进程内渲染；收到宿主 mount 消息后
+ * document.write 用户 HTML。不含任何用户内容。
+ */
+export const buildFrameBootstrapHtml = (token: string): string => {
+  const tokenLiteral = JSON.stringify(token)
+  return (
+    '<!doctype html><html><head><meta charset="utf-8"></head><body><script>' +
+    '(function(){var T=' + tokenLiteral + ';' +
+    'window.addEventListener("message",function(e){var d=e.data;' +
+    'if(!d||d.type!=="fde2e:frame-host:mount"||d.token!==T)return;' +
+    'try{document.open();document.write(String(d.html||""));document.close();}' +
+    'catch(err){try{window.parent.postMessage({type:"fde2e:frame-host:mount-error",token:T},"*");}catch(_){}}});' +
+    'try{window.parent.postMessage({type:"fde2e:frame-host:boot",token:T},"*");}catch(_){}' +
+    '})();' +
+    '</script></body></html>'
+  )
+}
+
+/** 引导页 data: URL（charset=utf-8，百分号编码，无 base64 依赖） */
+export const frameBootstrapDataUrl = (token: string): string =>
+  `data:text/html;charset=utf-8,${encodeURIComponent(buildFrameBootstrapHtml(token))}`
 const frames = new Map<string, FrameEntry>()
 let layer: HTMLDivElement | null = null
 let resizeObserver: ResizeObserver | null = null
@@ -154,6 +201,29 @@ const isMobileViewport = (): boolean => {
 
 const round3 = (value: number): number => Math.round(value * 1000) / 1000
 const clampComp = (value: number): number => Math.min(4, Math.max(0.5, value))
+
+/**
+ * DPR/容器补偿算式（纯函数，探针可测）：
+ * - 正常（data: 引导页路径 / 非 OOPIF）：子文档 innerWidth == 槽位宽 → comp = 1（元素 == 槽位，无裁切）；
+ * - 回退 srcdoc OOPIF 路径：子文档视口被按 1/dpr 缩小 → comp = 槽位 / env（如 390/260 = 1.5），
+ *   元素放大 comp 倍后子文档逻辑宽度回到槽位宽；comp<1（视口大于元素）时用 transform 缩放视觉。
+ */
+export const frameCompFor = (
+  slotW: number,
+  slotH: number,
+  envW: number,
+  envH: number
+): { compW: number; compH: number } => {
+  if (!(slotW > 0) || !(slotH > 0) || !(envW > 0) || !(envH > 0)) {
+    return { compW: 1, compH: 1 }
+  }
+  const scaleW = envW / slotW
+  const scaleH = envH / slotH
+  if (!Number.isFinite(scaleW) || !Number.isFinite(scaleH) || scaleW <= 0 || scaleH <= 0) {
+    return { compW: 1, compH: 1 }
+  }
+  return { compW: round3(clampComp(1 / scaleW)), compH: round3(clampComp(1 / scaleH)) }
+}
 
 const ensureLayer = (): HTMLDivElement | null => {
   if (!hasDom()) {
@@ -197,6 +267,108 @@ const bindGlobalListeners = (): void => {
     // ignore
   }
   document.addEventListener('visibilitychange', sync)
+  window.addEventListener('message', onFrameHostMessage)
+}
+
+const clearBootTimer = (entry: FrameEntry): void => {
+  if (entry.bootTimer !== null) {
+    clearTimeout(entry.bootTimer)
+    entry.bootTimer = null
+  }
+}
+
+/** 回退到直接 srcdoc 装载（CSP 阻止 data: 引导页、或引导页 mount 失败） */
+const fallbackToSrcdoc = (entry: FrameEntry): void => {
+  if (!entry.dataMode) {
+    return
+  }
+  clearBootTimer(entry)
+  entry.dataMode = false
+  entry.bootToken = ''
+  entry.mountIssued = true
+  // 回退到 srcdoc：可能被 chromium OOPIF DPR 缩视口；清掉旧的锁定缩放比，让 env 重新观测补偿
+  entry.lockedScaleW = null
+  entry.lockedScaleH = null
+  entry.iframe.setAttribute('sandbox', USER_SANDBOX)
+  entry.iframe.removeAttribute('src')
+  entry.iframe.setAttribute('srcdoc', entry.injectedHtml)
+}
+
+/**
+ * 以 data: 引导页装载用户 HTML（document.write）。
+ * 为什么：Chromium 159/160 在设备模拟 DPR 与宿主不同时，沙箱跨进程 iframe（OOPIF）会把子视口
+ * 按 1/dpr 缩放并把绘制裁到约 1.3× 视口宽（crbug 590532657）。data: 文档配 allow-same-origin
+ * 仍是 opaque origin（读不到父页/localStorage/cookie），但能留在渲染进程内：视口=元素 CSS 尺寸、
+ * 绘制不裁切。引导页 boot 后把 sandbox 降回 allow-scripts 再写入用户 HTML，用户脚本始终只能在
+ * allow-scripts 文档里运行，自导航到宿主源被 sandbox 拦截。
+ */
+const loadInstanceDocument = (entry: FrameEntry, html: string): void => {
+  entry.injectedHtml = html
+  entry.dataMode = true
+  entry.mountIssued = false
+  entry.bootToken = nextBootToken()
+  entry.lockedScaleW = null
+  entry.lockedScaleH = null
+  entry.compW = 1
+  entry.compH = 1
+  if (entry.rect) {
+    entry.iframe.style.transform = ''
+    applyIframeSize(entry)
+  }
+  clearBootTimer(entry)
+  entry.bootTimer = setTimeout(() => {
+    entry.bootTimer = null
+    fallbackToSrcdoc(entry)
+  }, FRAME_BOOTSTRAP_TIMEOUT_MS)
+  entry.iframe.setAttribute('sandbox', BOOTSTRAP_SANDBOX)
+  entry.iframe.removeAttribute('srcdoc')
+  entry.iframe.setAttribute('src', frameBootstrapDataUrl(entry.bootToken))
+}
+
+/** 宿主侧引导页协议（boot / mount-error，按 contentWindow + token 过滤旧文档迟到消息） */
+const onFrameHostMessage = (event: MessageEvent): void => {
+  const data: unknown = event.data
+  if (!data || typeof data !== 'object') {
+    return
+  }
+  const type = (data as { type?: unknown }).type
+  if (type !== FRAME_HOST_BOOT_MESSAGE && type !== FRAME_HOST_MOUNT_ERROR_MESSAGE) {
+    return
+  }
+  const source = event.source as Window | null
+  if (!source) {
+    return
+  }
+  for (const entry of frames.values()) {
+    if (entry.iframe.contentWindow !== source) {
+      continue
+    }
+    const token = (data as { token?: unknown }).token
+    if (!entry.dataMode || typeof token !== 'string' || token !== entry.bootToken) {
+      // 旧文档迟到（或已回退 srcdoc）：忽略
+      return
+    }
+    if (type === FRAME_HOST_MOUNT_ERROR_MESSAGE) {
+      fallbackToSrcdoc(entry)
+      return
+    }
+    if (entry.mountIssued) {
+      return
+    }
+    clearBootTimer(entry)
+    // 先降级 sandbox（不重载引导页），再发 mount：用户脚本在写入瞬间即运行在 allow-scripts 文档里
+    entry.iframe.setAttribute('sandbox', USER_SANDBOX)
+    entry.mountIssued = true
+      try {
+      source.postMessage(
+        { type: FRAME_HOST_MOUNT_MESSAGE, token: entry.bootToken, html: entry.injectedHtml },
+        '*'
+      )
+    } catch {
+      fallbackToSrcdoc(entry)
+    }
+    return
+  }
 }
 
 const ensureInterval = (): void => {
@@ -269,11 +441,10 @@ const observeScale = (entry: FrameEntry, env: MiniAppFrameEnv): void => {
     entry.lockedScaleH = scaleH
     entry.observedRectW = rect.width
     entry.observedRectH = rect.height
-    const targetW = clampComp(1 / scaleW)
-    const targetH = clampComp(1 / scaleH)
-    if (Math.abs(targetW - entry.compW) > 0.01 || Math.abs(targetH - entry.compH) > 0.01) {
-      entry.compW = round3(targetW)
-      entry.compH = round3(targetH)
+    const { compW, compH } = frameCompFor(rect.width, rect.height, env.width, env.height)
+    if (Math.abs(compW - entry.compW) > 0.01 || Math.abs(compH - entry.compH) > 0.01) {
+      entry.compW = compW
+      entry.compH = compH
       applyIframeSize(entry)
     }
   }
@@ -456,8 +627,16 @@ export const ensureInstanceFrame = (
     readySettleTimer: null,
     knownDocIds: new Set(),
     lastDocId: null,
+    dataMode: false,
+    bootToken: '',
+    mountIssued: false,
+    bootTimer: null,
   }
   iframe.addEventListener('load', () => {
+    // data: 引导页自身的 load（尚未 mount 用户文档）：不推进用户文档生命周期
+    if (entry.dataMode && !entry.mountIssued) {
+      return
+    }
     entry.lifecycle = applyFrameLoad(entry.lifecycle)
     entry.onLoad()
     if (entry.lifecycle.ready) {
@@ -469,10 +648,10 @@ export const ensureInstanceFrame = (
   })
   holder.appendChild(iframe)
   holder.appendChild(overlay)
-  // 先加入层（display:none 层内）再设置 srcdoc，创建后即开始加载且不依赖 React 生命周期
+  // 先加入层（display:none 层内）再装载文档，创建后即开始加载且不依赖 React 生命周期
   el.appendChild(holder)
-  iframe.setAttribute('srcdoc', record.injectedHtml)
   frames.set(instanceId, entry)
+  loadInstanceDocument(entry, record.injectedHtml)
   ensureInterval()
   syncFrameLayer()
   return iframe
@@ -494,7 +673,6 @@ export const syncInstanceFrameRecord = (instanceId: string, record: MiniAppRecor
     entry.iframe.setAttribute('data-app-id', record.id)
   }
   if (record.injectedHtml !== entry.injectedHtml) {
-    entry.injectedHtml = record.injectedHtml
     // 进入 reloading：generation+1、ready=false；旧文档迟到 ready 只会记 earlyReady，不会误标新文档
     // （applyFrameReadyMessage 在 load 前只记 earlyReady，load 时若已 earlyReady 才解锁；旧文档在
     //  beginFrameReload 之后才到达的 ready 也会落到 earlyReady，load 后即视为新文档可用——
@@ -506,7 +684,7 @@ export const syncInstanceFrameRecord = (instanceId: string, record: MiniAppRecor
       entry.lastDocId = null
     }
     entry.lifecycle = beginFrameReload(entry.lifecycle)
-    entry.iframe.setAttribute('srcdoc', record.injectedHtml)
+    loadInstanceDocument(entry, record.injectedHtml)
     // 新文档加载后重新测量；保留当前补偿（同容器同一浏览器行为下收敛一致）
     syncFrameLayer()
   }
@@ -567,6 +745,7 @@ export const removeInstanceFrame = (instanceId: string): void => {
     }
   }
   clearReadySettle(entry)
+  clearBootTimer(entry)
   frames.delete(instanceId)
   flushFrameWaiters(entry, false)
   try {
@@ -717,6 +896,9 @@ export const getFrameHostSnapshot = (): {
     ready: boolean
     earlyReady: boolean
     docId: string | null
+    dataMode: boolean
+    mountIssued: boolean
+    sandbox: string
   }[]
 } => {
   const el = layer && layer.isConnected ? layer : null
@@ -738,6 +920,9 @@ export const getFrameHostSnapshot = (): {
       ready: entry.lifecycle.ready,
       earlyReady: entry.lifecycle.earlyReady,
       docId: entry.lastDocId,
+      dataMode: entry.dataMode,
+      mountIssued: entry.mountIssued,
+      sandbox: entry.iframe.getAttribute('sandbox') ?? '',
     })),
   }
 }
@@ -755,6 +940,7 @@ export const scheduleFrameLayerSync = (): void => {
 export const disposeAllInstanceFrames = (): void => {
   for (const entry of frames.values()) {
     clearReadySettle(entry)
+    clearBootTimer(entry)
     flushFrameWaiters(entry, false)
     try {
       entry.holder.remove()

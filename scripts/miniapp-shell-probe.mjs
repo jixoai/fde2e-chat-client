@@ -656,7 +656,7 @@ const HTML_EDIT = `<!doctype html>
 // ===========================================================================
 {
   const panel = readFileSync(path.join(root, 'src/components/miniapp/MiniAppPanel.tsx'), 'utf8')
-  const frameHost = readFileSync(path.join(root, 'src/services/miniapp/frameHost.ts'), 'utf8')
+  const frameHostSrc = readFileSync(path.join(root, 'src/services/miniapp/frameHost.ts'), 'utf8')
   const store = readFileSync(path.join(root, 'src/services/chat/store.ts'), 'utf8')
   const managerTools = readFileSync(path.join(root, 'src/services/miniapp/managerTools.ts'), 'utf8')
   for (const id of [
@@ -672,9 +672,25 @@ const HTML_EDIT = `<!doctype html>
     assert.ok(panel.includes(`"${id}"`), `MiniAppPanel missing data-testid ${id}`)
   }
   assert.ok(panel.includes('createPortal'), 'session picker/overlay use portal (outside overflow-hidden panel)')
-  assert.ok(frameHost.includes("data-testid', 'miniapp-frame-layer'"), 'module-level frame layer testid')
-  assert.ok(frameHost.includes('display = \'none\'') || frameHost.includes("display = 'none'"), 'stash hides via display:none (no unload)')
-  assert.ok(frameHost.includes('compW') && frameHost.includes('scale('), 'DPR compensation present')
+  assert.ok(frameHostSrc.includes("data-testid', 'miniapp-frame-layer'"), 'module-level frame layer testid')
+  assert.ok(frameHostSrc.includes('display = \'none\'') || frameHostSrc.includes("display = 'none'"), 'stash hides via display:none (no unload)')
+  assert.ok(frameHostSrc.includes('compW') && frameHostSrc.includes('scale('), 'DPR compensation present')
+  // data: 引导页装载（规避 Chromium 159/160 OOPIF 设备模拟 DPR 回归 crbug 590532657）+ srcdoc 兜底
+  assert.ok(frameHostSrc.includes('frame-host:boot') && frameHostSrc.includes('frame-host:mount'), 'data: bootstrap protocol present')
+  assert.ok(frameHostSrc.includes('allow-scripts allow-same-origin') && frameHostSrc.includes("USER_SANDBOX = 'allow-scripts'"), 'bootstrap sandbox downgrade constants present')
+  assert.ok(frameHostSrc.includes('fallbackToSrcdoc'), 'srcdoc CSP fallback present')
+  // 补偿算式纯函数：正常（env==槽位）comp=1；回退 OOPIF（env=槽位/dpr）comp=dpr
+  const { frameCompFor } = frameHost
+  assert.deepEqual(frameCompFor(390, 747, 390, 747), { compW: 1, compH: 1 }, 'normal data: path needs no compensation')
+  assert.deepEqual(frameCompFor(390, 747, 260, 498), { compW: 1.5, compH: 1.5 }, 'srcdoc fallback OOPIF DPR1.5 compensation = 1.5')
+  assert.deepEqual(frameCompFor(479, 751, 239.5, 375.5), { compW: 2, compH: 2 }, 'srcdoc fallback desktop DPR2 compensation = 2')
+  assert.deepEqual(frameCompFor(0, 0, 390, 747), { compW: 1, compH: 1 }, 'invalid rect → no compensation')
+  // 引导页 HTML：含 boot/mount 协议与 token 校验，不含用户 HTML/srcdoc 内联
+  const bootHtml = frameHost.buildFrameBootstrapHtml('tok-probe-1')
+  assert.ok(bootHtml.includes('fde2e:frame-host:boot') && bootHtml.includes('fde2e:frame-host:mount'), 'bootstrap html speaks boot/mount protocol')
+  assert.ok(bootHtml.includes('tok-probe-1') && bootHtml.includes('document.write'), 'bootstrap html validates token and writes mounted html')
+  assert.ok(!bootHtml.includes('<iframe'), 'bootstrap html has no nested iframe')
+  assert.ok(frameHost.frameBootstrapDataUrl('tok-probe-1').startsWith('data:text/html;charset=utf-8,'), 'bootstrap data url prefix')
   // 系统提示词含类手机窗口/竖屏/env 说明
   assert.ok(store.includes('类手机窗口'), 'miniAppSystemContext mentions phone-like viewport')
   assert.ok(store.includes('FDE2E_HOST.env'), 'miniAppSystemContext mentions FDE2E_HOST.env')

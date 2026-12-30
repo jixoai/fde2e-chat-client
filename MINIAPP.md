@@ -1,7 +1,9 @@
 # Single-file HTML mini-app protocol
 
 `fde2e-chat-client` can host single-file HTML apps ("小程序") inside a sandboxed
-iframe (`sandbox="allow-scripts"`, `srcdoc`, opaque origin). Everything runs in
+iframe (user HTML runs in an opaque-origin `sandbox="allow-scripts"` document; loaded via a
+tiny `data:` bootstrap page + `document.write`, with `srcdoc` only as CSP fallback).
+Everything runs in
 the browser: the host injects a small runtime, exposes the app to the AI as
 tools, and relays messages in both directions via `postMessage`. There is no
 application backend.
@@ -370,7 +372,7 @@ instance are queued/serialized so two turns never race on one session.
 ## Host shell: iframe keepalive, mobile shell, DPR compensation
 
 - **Permanent iframe keepalive** (`src/services/miniapp/frameHost.ts`): each running
-  instance's `<iframe sandbox="allow-scripts" srcdoc=...>` is created once when the
+  instance's `<iframe>` is created once when the
   instance starts and held permanently in a module-level fixed layer
   `#fde2e-miniapp-frame-layer` (`position:fixed; inset:0; z-index:35; pointer-events:none`).
   The panel renders only a slot (`[data-testid="miniapp-instance"]`); `attachMiniAppSlot`
@@ -381,10 +383,33 @@ instance are queued/serialized so two turns never race on one session.
   "back to chat", switching tabs) sets the layer/holder to `display:none`; the same DOM
   node, `contentWindow` and JS state survive and the page is **not reloaded**. Only
   `stopMiniAppInstance`/`removeInstanceFrame` removes the node; source edits
-  (`syncInstanceRecord` → `syncInstanceFrameRecord`) update `srcdoc` only when
-  `injectedHtml` changed.
+  (`syncInstanceRecord` → `syncInstanceFrameRecord`) reload the document (bootstrap mount)
+  only when `injectedHtml` changed.
+- **Document loading (Chromium 159/160 OOPIF DPR regression workaround)**:
+  Under device emulation with an emulated DPR that differs from the host display's DSF,
+  Chromium 159/160 scales a sandboxed out-of-process iframe (`sandbox="allow-scripts"`,
+  opaque origin, whether `srcdoc` or cross-site URL) to `element/dpr` and clips its paint
+  to about `1.3 × top-level viewport width` device px ([crbug 590532657](https://issues.chromium.org/issues/590532657),
+  [crbug 597046414](https://issues.chromium.org/issues/597046414)). `frameHost.ts` therefore
+  does **not** load user HTML into a sandboxed `srcdoc` directly: it loads a tiny in-repo
+  `data:text/html;charset=utf-8,<bootstrap>` page with `sandbox="allow-scripts allow-same-origin"`
+  (a `data:` document is still an opaque origin — it cannot read the parent, localStorage,
+  cookies or IndexedDB, and `window.open` is blocked). The bootstrap posts
+  `fde2e:frame-host:boot {token}`; the host downgrades the iframe to `sandbox="allow-scripts"`
+  and posts `fde2e:frame-host:mount {token, html}`; the bootstrap writes the user HTML with
+  `document.open()/write()/close()` and posts `fde2e:frame-host:mount-error` on failure.
+  Because the document is in-process, its viewport equals the iframe element CSS size and
+  the full width paints — no clipping at DPR 1.5/2/3 on mobile or desktop (verified: 390×844
+  DPR 1.5 → iframe 390×747, `innerWidth=390`, `scrollWidth=390`; 1440×900 DPR 2 → iframe
+  479×751, `innerWidth=479`). The user's scripts only ever run after the sandbox is
+  downgraded to `allow-scripts` (self-navigation to the host origin is blocked; isolation is
+  checked before the first user script line executes). Boot/mount tokens filter stale
+  messages from previous documents; `getFrameHostSnapshot` reports `dataMode`, `mountIssued`
+  and `sandbox`. If the bootstrap never boots within `FRAME_BOOTSTRAP_TIMEOUT_MS` (1.5 s,
+  e.g. a deployment CSP with `frame-src` not allowing `data:`) or reports a mount error,
+  the host falls back to `srcdoc` + the DPR compensation below.
 - **Reload window / document readiness** (`frameHost.ts` lifecycle state machine +
-  `host.waitForInstanceReady`): setting `srcdoc` destroys the old document's message
+  `host.waitForInstanceReady`): replacing the document (bootstrap reload) destroys the old document's message
   listener; until the new document's runtime re-registers, `postMessage` would be lost
   and `html_*`/`app_*`/`miniapp_screenshot` calls would hit their response timeout
   (`HTML_APP_TIMEOUT`). `syncInstanceFrameRecord` therefore bumps a per-entry
@@ -414,15 +439,16 @@ instance are queued/serialized so two turns never race on one session.
   entry stay available on both). New i18n keys: `miniAppBackToChat`,
   `miniAppSessionSwitch`, `miniAppSessionListTitle`, `miniAppSessionListEmpty`,
   `miniAppStashHint`, `toolStepScreenshotAlt`, `miniAppShotSize` (zh/en synced).
-- **DPR/container compensation**: Chromium's sandboxed OOPIF (opaque origin,
-  `sandbox="allow-scripts"`) under device emulation/DPR≠1 renders the child viewport
-  scaled by `1/dpr` (a 390×695 iframe reports `innerWidth=260`, causing the app to draw in
-  only ~2/3 × 2/3 of the slot — the mobile "1/4" report). The runtime posts its
-  `{width,height}` env; `frameHost.observeScale` locks `scale = env/rect` on first show
-  and enlarges the iframe's CSS size by `1/scale` (holder `overflow:hidden` clips the
-  excess), so the child viewport equals the slot and the page renders 1:1 full-width.
-  Real browsers without the bug give `scale=1` (no change). Desktop DPR=2 behaves the same
-  way (element 2× slot height).
+- **DPR/container compensation (fallback only)**: when the `data:` bootstrap is blocked
+  (CSP) and the host falls back to direct `srcdoc`, Chromium's sandboxed OOPIF under
+  device emulation/DPR≠1 renders the child viewport scaled by `1/dpr` (a 390×695 iframe
+  reports `innerWidth=260`). The runtime posts its `{width,height}` env; `frameHost.observeScale`
+  locks `scale = env/rect` on first show and `frameCompFor` returns `comp = 1/scale`; the
+  iframe's CSS size is enlarged by `comp` (`comp<1` — child viewport larger than the element —
+  additionally uses `transform: scale(1/comp)`). On the normal `data:` path the child viewport
+  already equals the slot, so `compW = compH = 1` and `iframe.getBoundingClientRect()` equals
+  the slot rect exactly. (Note: on the fallback path Chromium 159/160 still clips paint at
+  `min(emulatedDSF, 1.3) × viewport`; the bootstrap path avoids that entirely.)
 - **Tool-result images**: `miniapp_screenshot` returns `withToolImages(..., [{mediaType,
   dataBase64}])`; `executeTool` exposes `outcome.images`; the store records
   `resultImages` on the `tool_use` block and builds `tool_result` content as
