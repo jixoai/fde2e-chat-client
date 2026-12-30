@@ -860,6 +860,92 @@ const screenshot = async (name, clip) => {
 const pageErrors = []
 const shotFiles = []
 
+/** 最上层 Modal 的溢出/滚动快照：弹窗在视口内、内容区可滚、footer 按钮滚到底后可达。 */
+const measureTopDialog = () =>
+  evaluate(`(() => {
+    const dialog = [...document.querySelectorAll('[role="dialog"]')].at(-1);
+    if (!dialog) return null;
+    const main = dialog.querySelector('[data-modal-main]');
+    const footer = dialog.querySelector('[data-modal-footer]');
+    const r = dialog.getBoundingClientRect();
+    const mainStyle = main ? getComputedStyle(main) : null;
+    const footerButtons = footer ? [...footer.querySelectorAll('button')] : [];
+    const mainOverflowY = main && main.scrollHeight > main.clientHeight
+      ? (mainStyle.overflowY === 'auto' || mainStyle.overflowY === 'scroll')
+      : true;
+    if (main) {
+      main.scrollTop = main.scrollHeight;
+    }
+    const footerInDialog = footerButtons.length > 0 && footerButtons.every((button) => {
+      const b = button.getBoundingClientRect();
+      return b.width > 0 && b.height > 0 && b.left >= r.left - 1 && b.right <= r.right + 1 &&
+        b.top >= r.top - 1 && b.bottom <= r.bottom + 1 && b.bottom <= window.innerHeight + 1;
+    });
+    const lastButton = footerButtons.at(-1);
+    const lastButtonRect = lastButton ? lastButton.getBoundingClientRect() : null;
+    const result = {
+      top: r.top,
+      bottom: r.bottom,
+      left: r.left,
+      right: r.right,
+      viewportHeight: window.innerHeight,
+      dialogFullyVisible: r.top >= 0 && r.bottom <= window.innerHeight + 1,
+      mainClientHeight: main ? main.clientHeight : 0,
+      mainScrollHeight: main ? main.scrollHeight : 0,
+      mainOverflowY,
+      footerInDialog,
+      footerButtons: footerButtons.length,
+      lastButtonBottom: lastButtonRect ? lastButtonRect.bottom : null,
+    };
+    if (main) {
+      main.scrollTop = 0;
+    }
+    return result;
+  })()`)
+
+const assertDialogOverflowSafe = async (label) => {
+  const m = await measureTopDialog()
+  assert.ok(m, `${label}: 应存在打开的 dialog`)
+  assert.ok(
+    m.dialogFullyVisible,
+    `${label}: 弹窗应在视口内（top=${m.top.toFixed(1)}, bottom=${m.bottom.toFixed(1)}, innerHeight=${m.viewportHeight}）`
+  )
+  assert.ok(
+    m.mainOverflowY,
+    `${label}: 内容超出时 main 应可纵向滚动（scrollHeight=${m.mainScrollHeight}, clientHeight=${m.mainClientHeight}）`
+  )
+  assert.ok(
+    m.footerInDialog && m.footerButtons > 0,
+    `${label}: footer 按钮在 main 滚到底后应位于弹窗与视口内（lastButtonBottom=${m.lastButtonBottom}）`
+  )
+  return m
+}
+
+/** 打开侧栏账户弹窗并展开离线完整载荷（分页） */
+const openAccountDialogWithOfflinePayload = async () => {
+  const accountClicked = await evaluate(`(() => {
+    const buttons = [...document.querySelectorAll('aside button, div button')];
+    const target = buttons.find((el) => el.textContent && el.textContent.includes('Alice'));
+    if (!target) return false;
+    target.click();
+    return true;
+  })()`)
+  assert.ok(accountClicked, '应能点击侧栏账户按钮')
+  await waitFor(`document.querySelector('[data-testid="account-my-qr"]')`, 8_000, 'account-my-qr')
+  await waitFor(`document.querySelector('[data-testid="account-qr-svg"] svg')`, 8_000, 'account-qr-svg rendered')
+  await clickTestId('account-qr-offline-toggle')
+  await waitFor(`document.querySelector('[data-testid="account-qr-frame-svg"] svg')`, 6_000, 'offline frame svg')
+}
+
+const closeTopDialog = async () => {
+  await evaluate(`(() => {
+    const dialogs = [...document.querySelectorAll('[role="dialog"]')];
+    const close = dialogs.at(-1)?.querySelector('button[aria-label="关闭"]');
+    if (close) close.click();
+  })()`)
+  await waitFor(`!document.querySelector('[data-testid="account-my-qr"]')`, 4_000, 'account dialog closed')
+}
+
 try {
   let wsUrl = null
   for (let i = 0; i < 80; i += 1) {
@@ -1309,6 +1395,35 @@ try {
     'qr pager next'
   )
   shotFiles.push(await screenshot('09-account-offline-payload'))
+  // 溢出修复断言（1440×900）：展开离线完整载荷后，弹窗完整在视口内、main 可滚动、footer 按钮可达
+  const desktopOverflow = await assertDialogOverflowSafe('desktop 1440×900 账户弹窗（离线展开）')
+  console.log(
+    `OVERFLOW desktop 1440×900: dialog top=${desktopOverflow.top.toFixed(1)} bottom=${desktopOverflow.bottom.toFixed(1)} ` +
+      `main=${desktopOverflow.mainClientHeight}/${desktopOverflow.mainScrollHeight} footerButtons=${desktopOverflow.footerButtons}`
+  )
+  // 矮视口（1440×560）：重开弹窗并展开离线载荷，仍应完整在视口内且可滚到底部按钮
+  await closeTopDialog()
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: 1440,
+    height: 560,
+    deviceScaleFactor: 1,
+    mobile: false,
+  })
+  await sleep(250)
+  await openAccountDialogWithOfflinePayload()
+  const shortOverflow = await assertDialogOverflowSafe('short viewport 1440×560 账户弹窗（离线展开）')
+  console.log(
+    `OVERFLOW short 1440×560: dialog top=${shortOverflow.top.toFixed(1)} bottom=${shortOverflow.bottom.toFixed(1)} ` +
+      `main=${shortOverflow.mainClientHeight}/${shortOverflow.mainScrollHeight} footerButtons=${shortOverflow.footerButtons}`
+  )
+  shotFiles.push(await screenshot('10-short-viewport-account-offline'))
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: 1440,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  })
+  await sleep(250)
   await clickTestId('account-qr-offline-toggle')
   await waitFor(`!document.querySelector('[data-testid="account-qr-frame-svg"]')`, 4_000, 'offline payload collapsed')
   // 二维码内容解码校验（可选：本机 Swift + Vision；不可用则跳过）
@@ -1369,6 +1484,38 @@ exit(3)
   })()`)
   await waitFor(`!document.querySelector('[data-testid="account-my-qr"]')`, 4_000, 'account dialog closed')
 
+  // 11b) 设置弹窗（自带 dialogMain/内部 .content 滚动）不被 Modal 通用滚动改动破坏
+  const settingsClicked = await evaluate(`(() => {
+    const buttons = [...document.querySelectorAll('button')];
+    const target = buttons.find((el) => el.textContent && el.textContent.trim() === '设置');
+    if (!target) return false;
+    target.click();
+    return true;
+  })()`)
+  assert.ok(settingsClicked, '应能点击侧栏设置按钮')
+  await waitFor(`document.querySelector('[role="dialog"] [role="tablist"]')`, 6_000, 'settings dialog')
+  const settingsRect = await evaluate(`(() => {
+    const dialog = [...document.querySelectorAll('[role="dialog"]')].at(-1);
+    const r = dialog.getBoundingClientRect();
+    const panel = dialog.querySelector('[role="tabpanel"]');
+    const style = panel ? getComputedStyle(panel) : null;
+    const panelScrollable = !panel || panel.scrollHeight <= panel.clientHeight ||
+      style.overflowY === 'auto' || style.overflowY === 'scroll';
+    return {
+      top: r.top,
+      bottom: r.bottom,
+      viewportHeight: window.innerHeight,
+      fullyVisible: r.top >= 0 && r.bottom <= window.innerHeight + 1,
+      panelScrollable,
+    };
+  })()`)
+  assert.ok(
+    settingsRect.fullyVisible,
+    `设置弹窗应在视口内（top=${settingsRect.top}, bottom=${settingsRect.bottom}, innerHeight=${settingsRect.viewportHeight}）`
+  )
+  assert.ok(settingsRect.panelScrollable, '设置弹窗内容区在内容超出时应可纵向滚动')
+  await closeTopDialog()
+
   // 12) 移动端 390×844：全屏面板 + 输入不被遮挡
   await send('Emulation.setDeviceMetricsOverride', {
     width: 390,
@@ -1409,6 +1556,33 @@ exit(3)
   })()`)
   assert.ok(composerVisible, '移动端消息输入与发送按钮应完整位于视口内')
   shotFiles.push(await screenshot('08-mobile-thread'))
+
+  // 12b) 移动端矮视口 390×640：打开账户弹窗并展开离线完整载荷，弹窗仍完整在视口内且 main 可滚
+  await clickTestId('dm-panel-close')
+  await waitFor(`!document.querySelector('[data-testid="dm-panel"]')`, 4_000, 'mobile dm panel closed')
+  await send('Emulation.setDeviceMetricsOverride', {
+    width: 390,
+    height: 640,
+    deviceScaleFactor: 2,
+    mobile: true,
+  })
+  await sleep(250)
+  const mobileMenuClicked = await evaluate(`(() => {
+    const btn = document.querySelector('button[aria-label="打开边栏"]');
+    if (!btn) return false;
+    btn.click();
+    return true;
+  })()`)
+  assert.ok(mobileMenuClicked, '移动端矮视口应显示菜单按钮')
+  await sleep(200)
+  await openAccountDialogWithOfflinePayload()
+  const mobileOverflow = await assertDialogOverflowSafe('mobile 390×640 账户弹窗（离线展开）')
+  console.log(
+    `OVERFLOW mobile 390×640: dialog top=${mobileOverflow.top.toFixed(1)} bottom=${mobileOverflow.bottom.toFixed(1)} ` +
+      `main=${mobileOverflow.mainClientHeight}/${mobileOverflow.mainScrollHeight} footerButtons=${mobileOverflow.footerButtons}`
+  )
+  shotFiles.push(await screenshot('11-mobile-account-offline'))
+  await closeTopDialog()
 
   // 页面不应有致命脚本错误（忽略 mock 未实现的回合/聊天请求）
   const fatal = pageErrors.filter((text) => !/mock: not found|Failed to load resource|401|404/.test(text))

@@ -73,8 +73,16 @@ export const Modal = ({
             />
           ) : null}
         </div>
-        {children ? <div className={clsx(styles.main, mainClassName)}>{children}</div> : null}
-        {footer ? <div className={styles.footer}>{footer}</div> : null}
+        {children ? (
+          <div className={clsx(styles.main, mainClassName)} data-modal-main="">
+            {children}
+          </div>
+        ) : null}
+        {footer ? (
+          <div className={styles.footer} data-modal-footer="">
+            {footer}
+          </div>
+        ) : null}
       </div>
     </div>,
     document.body
