@@ -14,9 +14,6 @@ importers:
       '@biomejs/wasm-web':
         specifier: 2.6.12
         version: 2.6.12
-      '@noble/curves':
-        specifier: 2.5.2
-        version: 2.5.2
       '@noble/hashes':
         specifier: 2.5.1
         version: 2.5.1

@@ -4,11 +4,20 @@
  *
  * 安全边界：
  * - 交易密码只在设置/解锁/确认那一刻用于派生密钥，绝不写入 localStorage/IndexedDB/日志；
- * - 派生后的 enc/sign 私钥标量只存在内存（unlocked），锁定/切账号/登出即丢弃；
+ * - 派生后的 ML-KEM-768 / ML-DSA-65 私钥只存在内存（unlocked + 共享 keyring），锁定/切账号/登出即丢弃；
+ * - 交易与消息共用同一身份/公钥对：设置/解锁/轮换交易密码时同步注册/覆盖 /api/chat/message-keys；
  * - UI 只通过本 store 的状态与 actions 交互（确认图层、密码对话框由 UI 子代理渲染）。
  */
 import { create } from 'zustand'
 import { getHiveToken, useHiveSession } from '../hive.js'
+import { setUnlockedE2eeKeys } from '../e2ee/keySession.js'
+import {
+  getMessageKey,
+  registerMessageKey,
+  rotateMessageKey,
+  isKeyNotRegisteredError,
+  type MessageKeyEntry,
+} from '../dm/api.js'
 import {
   TradeApiError,
   cancelTradeIntent,
@@ -57,8 +66,10 @@ export type { TradeIntentFull, TradeIntentSummary, TradeLedgerEntry, TradeLookup
 
 export type TradeUnlockedKeys = {
   accountId: string
-  encScalar: Uint8Array
-  signScalar: Uint8Array
+  /** ML-KEM-768 私钥（2400B；仅内存） */
+  kemSecretKey: Uint8Array
+  /** ML-DSA-65 私钥（4032B；仅内存） */
+  signSecretKey: Uint8Array
   publicKeyEnc: string
   publicKeySign: string
   keyFingerprint: string
@@ -227,16 +238,22 @@ export const currentTradeAccountId = (): string | null => {
 export const isTradeUnlocked = (): boolean =>
   getTrade().unlocked && unlockedKeys !== null && unlockedKeys.accountId === getTrade().account?.id
 
-/** 已解锁的 enc 私钥标量（仅解密/解密发货用）；未解锁返回 null */
+/** 已解锁的 ML-KEM-768 私钥（仅解密/解密发货用）；未解锁返回 null */
 export const getUnlockedEncScalar = (): Uint8Array | null =>
-  isTradeUnlocked() ? (unlockedKeys?.encScalar ?? null) : null
+  isTradeUnlocked() ? (unlockedKeys?.kemSecretKey ?? null) : null
 
-/** 已解锁的 sign 私钥标量；未解锁返回 null */
+/** 已解锁的 ML-DSA-65 私钥；未解锁返回 null */
 export const getUnlockedSignScalar = (): Uint8Array | null =>
-  isTradeUnlocked() ? (unlockedKeys?.signScalar ?? null) : null
+  isTradeUnlocked() ? (unlockedKeys?.signSecretKey ?? null) : null
+
+/** 新命名别名（语义清晰；旧名保留以兼容既有调用方） */
+export const getUnlockedKemSecretKey = getUnlockedEncScalar
+export const getUnlockedSignSecretKey = getUnlockedSignScalar
 
 const setUnlocked = (keys: TradeUnlockedKeys | null) => {
   unlockedKeys = keys
+  // 同步共享内存 keyring（DM 服务据此拿私钥；锁定/切账号/登出时清空）
+  setUnlockedE2eeKeys(keys)
   setTrade({
     unlocked: keys !== null,
     unlockedAccountId: keys?.accountId ?? null,
@@ -258,8 +275,66 @@ export const lockTrade = () => {
 /** 登出/切换账号：清空所有交易状态与内存私钥 */
 export const resetTradeStore = () => {
   unlockedKeys = null
+  setUnlockedE2eeKeys(null)
   knownIntents.clear()
   setTrade({ ...INITIAL_STATE })
+}
+
+/**
+ * 确保消息公钥目录与当前派生的公钥一致（trade 与消息共用同一身份）：
+ * - 语义：GET /api/chat/message-keys/{own}；未注册（404 E_KEY_NOT_REGISTERED）→ PUT 补齐；
+ *   已注册但指纹/公钥不一致（如轮换后）→ PUT 覆盖。PUT 无旧签要求（chat Bearer 即本人）。
+ * - 用于 unlockTrade（限定：仅当未注册或指纹不一致才写）与 set/rotate 之后的强制覆盖。
+ * 返回 `{ ok, entry? }`；网络/接口错误不抛，调用方决定是否阻断。
+ */
+const ensureOwnMessageKey = async (
+  accountId: string,
+  keys: { publicKeyEnc: string; publicKeySign: string; keyFingerprint: string }
+): Promise<{ ok: boolean; synced: boolean; entry?: MessageKeyEntry; error?: string }> => {
+  try {
+    let existing: MessageKeyEntry | null = null
+    try {
+      existing = await getMessageKey(accountId)
+    } catch (error) {
+      if (!isKeyNotRegisteredError(error)) {
+        return { ok: false, synced: false, error: tradeErrorMessage(error) }
+      }
+    }
+    if (
+      existing &&
+      existing.kemPublicKey === keys.publicKeyEnc &&
+      existing.signPublicKey === keys.publicKeySign &&
+      existing.keyFingerprint === keys.keyFingerprint
+    ) {
+      return { ok: true, synced: false, entry: existing }
+    }
+    await rotateMessageKey({
+      kemPublicKey: keys.publicKeyEnc,
+      signPublicKey: keys.publicKeySign,
+      keyFingerprint: keys.keyFingerprint,
+    })
+    return { ok: true, synced: true }
+  } catch (error) {
+    return { ok: false, synced: false, error: tradeErrorMessage(error) }
+  }
+}
+
+/** 强制以当前派生公钥覆盖 message-keys（set/rotate 成功后必须一致）。 */
+const overwriteOwnMessageKey = async (keys: {
+  publicKeyEnc: string
+  publicKeySign: string
+  keyFingerprint: string
+}): Promise<{ ok: boolean; error?: string }> => {
+  try {
+    await rotateMessageKey({
+      kemPublicKey: keys.publicKeyEnc,
+      signPublicKey: keys.publicKeySign,
+      keyFingerprint: keys.keyFingerprint,
+    })
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, error: tradeErrorMessage(error) }
+  }
 }
 
 /** 对齐当前登录账号：账号变化时锁定并清状态；登出时重置 */
@@ -645,10 +720,32 @@ export const setTradePassword = async (
       publicKeyEnc: keys.publicKeyEnc,
       publicKeySign: keys.publicKeySign,
     })
+    // 交易与消息共用同一身份：消息公钥目录同步到本次派生公钥。
+    // POST 首次 201/幂等 200；409 E_MESSAGE_KEY_EXISTS（消息公钥是旧密码派生）→ PUT 覆盖。
+    try {
+      await registerMessageKey({
+        kemPublicKey: keys.publicKeyEnc,
+        signPublicKey: keys.publicKeySign,
+        keyFingerprint: keys.keyFingerprint,
+      })
+    } catch (error) {
+      const code = (error as { code?: unknown })?.code
+      if (code !== 'E_MESSAGE_KEY_EXISTS') {
+        throw error
+      }
+      const overwritten = await overwriteOwnMessageKey({
+        publicKeyEnc: keys.publicKeyEnc,
+        publicKeySign: keys.publicKeySign,
+        keyFingerprint: keys.keyFingerprint,
+      })
+      if (!overwritten.ok) {
+        throw new Error(overwritten.error ?? '消息公钥同步失败')
+      }
+    }
     const unlocked: TradeUnlockedKeys = {
       accountId,
-      encScalar: keys.encScalar,
-      signScalar: keys.signScalar,
+      kemSecretKey: keys.kemSecretKey,
+      signSecretKey: keys.signSecretKey,
       publicKeyEnc: res.publicKeyEnc,
       publicKeySign: res.publicKeySign,
       keyFingerprint: res.keyFingerprint,
@@ -678,7 +775,8 @@ export const setTradePassword = async (
 
 /**
  * 解锁交易密码：派生密钥并与已注册公钥比对（/me 或本地公开信息），一致即仅内存解锁。
- * 不发起任何写服务端请求；错误密码给出可读错误。
+ * 交易与消息共用同一身份：解锁成功后若消息公钥未注册或指纹不一致，PUT 补齐（无旧签要求）。
+ * 错误密码给出可读错误。
  */
 export const unlockTrade = async (
   password: string,
@@ -709,10 +807,16 @@ export const unlockTrade = async (
     ) {
       return { ok: false, error: TRADE_ERROR_MESSAGES.E_TRADE_SIGNATURE_INVALID }
     }
+    // 最佳努力补齐消息公钥目录（不阻塞解锁；网络失败可稍后解锁时再补）
+    await ensureOwnMessageKey(accountId, {
+      publicKeyEnc: keys.publicKeyEnc,
+      publicKeySign: keys.publicKeySign,
+      keyFingerprint: keys.keyFingerprint,
+    })
     const unlocked: TradeUnlockedKeys = {
       accountId,
-      encScalar: keys.encScalar,
-      signScalar: keys.signScalar,
+      kemSecretKey: keys.kemSecretKey,
+      signSecretKey: keys.signSecretKey,
       publicKeyEnc: keys.publicKeyEnc,
       publicKeySign: keys.publicKeySign,
       keyFingerprint: keys.keyFingerprint,
@@ -767,7 +871,7 @@ export const rotateTradePassword = async (
       return { ok: false, error: '交易密码不正确' }
     }
     const newKeys = await deriveTradeKeys(accountId, newPassword)
-    const previousSignature = signRotate(oldKeys.signScalar, {
+    const previousSignature = signRotate(oldKeys.signSecretKey, {
       accountId,
       newPublicKeyEnc: newKeys.publicKeyEnc,
       newPublicKeySign: newKeys.publicKeySign,
@@ -777,10 +881,19 @@ export const rotateTradePassword = async (
       publicKeySign: newKeys.publicKeySign,
       previousSignature,
     })
+    // 轮换后消息公钥必须与交易公钥一致：PUT 覆盖 /api/chat/message-keys
+    const synced = await overwriteOwnMessageKey({
+      publicKeyEnc: res.publicKeyEnc,
+      publicKeySign: res.publicKeySign,
+      keyFingerprint: res.keyFingerprint,
+    })
+    if (!synced.ok) {
+      return { ok: false, error: synced.error ?? '消息公钥同步失败' }
+    }
     const unlocked: TradeUnlockedKeys = {
       accountId,
-      encScalar: newKeys.encScalar,
-      signScalar: newKeys.signScalar,
+      kemSecretKey: newKeys.kemSecretKey,
+      signSecretKey: newKeys.signSecretKey,
       publicKeyEnc: res.publicKeyEnc,
       publicKeySign: res.publicKeySign,
       keyFingerprint: res.keyFingerprint,
@@ -1143,7 +1256,7 @@ const isEnvelopeLike = (value: unknown): value is Envelope =>
   typeof value === 'object' &&
   'v' in value &&
   'alg' in value &&
-  'epk' in value &&
+  'kemCt' in value &&
   'iv' in value &&
   'ct' in value
 
@@ -1341,7 +1454,7 @@ export const deliverOrder = async (
     return { ok: false, error: 'TRADE_LOCKED', locked: true }
   }
   const buyerPub = order.buyerPublicKeyEnc
-  if (!validatePublicKey(buyerPub)) {
+  if (!validatePublicKey(buyerPub, 'kem')) {
     return { ok: false, error: '买家加密公钥不合法' }
   }
   if (order.status !== 'paid') {

@@ -17,7 +17,6 @@
   "dependencies": {
     "@biomejs/js-api": "6.1.0",
     "@biomejs/wasm-web": "2.6.12",
-    "@noble/curves": "2.5.2",
     "@noble/hashes": "2.5.1",
     "@noble/post-quantum": "0.8.1",
     "@types/katex": "^0.16.5",
