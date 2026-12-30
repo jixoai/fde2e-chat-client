@@ -37,7 +37,7 @@ const KIND_ICON: Record<UserNoticeKind, () => ReactElement> = {
  *   实例不存在时 data-clickable=0 不可点击；
  * - `command`（给模型的指令）绝不渲染。
  */
-export const MiniAppNoticeCard = memo(function MiniAppNoticeCard({
+const MiniAppNoticeCardBody = memo(function MiniAppNoticeCardBody({
   sessionId,
   notice,
 }: {
@@ -169,4 +169,18 @@ export const MiniAppNoticeCard = memo(function MiniAppNoticeCard({
       ) : null}
     </div>
   )
+})
+
+export const MiniAppNoticeCard = memo(function MiniAppNoticeCard({
+  sessionId,
+  notice,
+}: {
+  sessionId: string
+  notice: UserNotice
+}) {
+  // 防御性：hidden 通知（协议 v3）仅供模型消费，正常已由 MessageList 过滤，不渲染卡片
+  if (notice.hidden) {
+    return null
+  }
+  return <MiniAppNoticeCardBody sessionId={sessionId} notice={notice} />
 })

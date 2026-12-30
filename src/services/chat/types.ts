@@ -56,6 +56,8 @@ export type UserNotice = {
   appName: string
   /** 运行实例 UUID（多实例并发时精确路由；历史旧记录可缺省） */
   instanceId?: string
+  /** 协议 v3：写会话/进入模型上下文但不渲染卡片（缺省 false） */
+  hidden?: boolean
   /** 事件/工具名称（如「黑方落子」）；历史旧记录可能只有 title */
   name?: string
   /** 完整描述（卡片手风琴展开 / 模型上下文）；历史旧记录可能只有 text */

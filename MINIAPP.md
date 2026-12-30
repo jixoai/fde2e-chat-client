@@ -53,7 +53,7 @@ const { text } = await window.FDE2E_HOST.call("chat", {
 // streaming an AI reply. Ignored while a turn is already streaming/busy.
 window.FDE2E_HOST.pushChat("来自小程序的消息", { system: "可选" });
 
-// Structured notice card v2 (preferred for games / AI turns / game events):
+// Structured notice card v3 (runtime v7; preferred for games / AI turns / game events):
 // - `name` (required, ≤120 bytes) is the event/tool name, e.g. "黑方落子";
 // - `description` (required, ≤2048 bytes) is the full description (accordion + model context);
 // - `shortDescription` (optional, ≤240 bytes) is the short card text (preferred over `text`);
@@ -65,6 +65,10 @@ window.FDE2E_HOST.pushChat("来自小程序的消息", { system: "可选" });
 // By default the notice also triggers a normal model turn in the instance's session
 // (that turn sees the session's running-instance app_<token>_* semantic tools, including
 // analyze/move); pass options.run=false to only append the card (game events: human moves).
+// options.hidden=true (protocol v3): the notice is still written to the session and still
+// triggers the model turn / enters model context (projection text unchanged), but it is NOT
+// rendered as a card in the chat message list (the UI filters hidden notices; no card click
+// focus). `hidden` is independent of `run` (hidden triggers normally use run:true).
 // Resolves after the turn settles with { ok: true, sessionId, toolsCalled } (toolsCalled = number
 // of tool_use blocks in the assistant reply), or rejects with a stable error code:
 // CHAT_FAILED (invalid payload/normalization or model failure), CHAT_BUSY (session is
@@ -81,14 +85,27 @@ const { sessionId, toolsCalled } = await window.FDE2E_HOST.notify(
   { run: true }
 );
 
+// AI turn trigger (model-facing only, never rendered as a card):
+await window.FDE2E_HOST.notify(
+  {
+    name: "轮到白方落子",
+    shortDescription: "轮到白方落子 · 第 2 手",
+    description: "当前棋盘（B=黑，W=白，.=空）：\nrow 00: ...",
+    command: "请调用本小程序的 place 语义工具（…app_*_place…，带 instanceId=<uuid>）落子",
+    kind: "move",
+  },
+  { hidden: true }
+);
+
 // Running-instance UUID (host posts fde2e:miniapp:identity on attach/ready):
 const instanceId = window.FDE2E_HOST.instanceId; // e.g. "2b1e6c4a-…" (empty until identity arrives)
 ```
 
-### Notice cards: `FDE2E_HOST.notify` (AI game turns + game events, protocol v2)
+### Notice cards: `FDE2E_HOST.notify` (AI game turns + game events, protocol v3 / runtime v7)
 
 Built-in game presets no longer drive AI moves by parsing text JSON from
-`FDE2E_HOST.call("chat")`. Instead the page sends a structured notice (protocol v2):
+`FDE2E_HOST.call("chat")`. Instead the page sends a structured notice (protocol v3;
+`options.hidden` added in runtime v7):
 
 ```js
 // Host validates and writes a user-visible notice card into the instance's session,
@@ -102,25 +119,35 @@ const res = await window.FDE2E_HOST.notify({
   text: "轮到黑方落子 · 第 1 手", // optional fallback short text (≤ 2048 bytes)
   kind: "move",                  // info | move | result | hint | error
   command: "请调用本小程序的 move 语义工具（…app_*_move…，带 instanceId=<uuid>）走棋；…", // model-only, ≤ 2KB, never rendered on the card
-}, { run: true });               // run=false writes the card without a model turn (used for human-move events)
+}, { run: true });               // run=false writes the card without a model turn (used for human-move events);
+// AI turn triggers pass { run: true, hidden: true } (written to session + model context, not rendered as a card)
 // resolves { ok: true, sessionId, toolsCalled } or rejects with a stable code prefix:
 // HOST_UNAVAILABLE / HOST_TIMEOUT / CHAT_BUSY / CHAT_FAILED / HOST_STALE / API_KEY_FAILED / ...
 ```
 
-Event notifications (protocol v2) per preset:
+Event notifications (protocol v3, runtime v7) per preset:
 - **Human/opponent move or play**: each human move/play emits a `kind:'move'` event notice
   (`name` = event, e.g. 「黑方落子」「红方走棋」「你出牌」「你进贡」, `shortDescription` = notation,
   `description` = notation + board/FEN/hand facts) with `options.run=false` (card only, never
-  triggers a model turn). AI actions are covered by their own AI-turn card — no duplicate event.
+  triggers a model turn; `options.hidden` is not set → visible card). AI actions are covered by
+  their own AI-turn trigger — no duplicate event.
 - **Game result**: every finished game (win / draw / resign / deal end) emits a `kind:'result'`
   notice (`name` like 「黑方胜 · 横向五连」「黑方胜 · 将死」「和棋 · 双方同意」「地主胜」「我方获胜」,
   `shortDescription` + `description` summary, `command` asking for a wrap-up, `options.run=true`
-  so the agent can summarize; per-instance queue keeps it ordered after any in-flight AI turn).
-  In Gomoku a winning human move emits **both** the 「黑方落子」 event (`run:false`) and the
-  「黑方胜 · 横向五连」 result notice (`kind:'result'`, `run:true`).
-- **AI turn**: `name` is a turn event (「黑方落子」/「白方落子」/「阿策出牌」…), never an internal
-  "思考中" status; `shortDescription` is the short turn fact; `description` is the full board/FEN/
-  hand facts; `command` is the tool instruction (includes `instanceId=<uuid>`).
+  so the agent can summarize; visible card, not hidden). Per-instance queue keeps it ordered
+  after any in-flight AI turn. In Gomoku a winning human move emits **both** the 「黑方落子」
+  event (`run:false`) and the 「黑方胜 · 横向五连」 result notice (`kind:'result'`, `run:true`) —
+  in that order, and no AI-turn trigger follows.
+- **AI turn trigger** (model-facing only): `name` is 「轮到…」 (`轮到白方落子` / `轮到黑方落子` /
+  `轮到青岚叫分` / `轮到阿策出牌`…), never an internal "思考中" status and no longer a
+  user-visible event name like 「白方落子」; `shortDescription` is the short turn fact (keeps
+  「轮到…」); `description` is pure facts (board/FEN/hand state, no tool instructions); `command`
+  is the tool instruction (includes `instanceId=<uuid>`). Sent with `options.hidden: true`
+  (and default `run:true`) so it enters the session and model context but is **not rendered as
+  a card** in the chat stream — the model's own turn trigger is not a user-visible event.
+  Ordering: in a human action that hands the turn to the AI, the human event notice (`run:false`)
+  is sent **before** the hidden AI-turn trigger (`run:true`) so host-side serialization preserves
+  the move order (Gomoku `placeOnBoard` emits the human event first, then `scheduleAi()`).
 
 The model responds by calling the instance's semantic tools (`app_<token>_move`,
 `app_<token>_place`, `app_<token>_bid|play|pass|tribute|return`, and the read-only
@@ -140,10 +167,10 @@ All game presets stay single-file (≤ 4 MB, no external URLs) and pass
 
 | Preset | Semantic actions (count) | AI turn | `analyze` + 💡 hint |
 | --- | --- | --- | --- |
-| `xiangqi-3d` (玄枰 · 3D 中国象棋) | `new_game`, `move`, `set_engine`, `load_fen`, `undo`, `resign`, `draw`, `flip`, `analyze` (9) | `notify({kind:'move', name:'黑方落子', shortDescription, description, command: FEN + board + legal moves + tool instructions + instanceId})`; model calls `move`; human moves emit `红方走棋`（`run:false`）; resign/draw/checkmate emit `kind:'result'` | worker-side `analyze {fen?}` → `legalMoves`, `captures`, `hanging`, `threats`, `inCheck`, `status`, `bestMoves` (top 5 local scoring, 1-ply lookahead). Button `data-testid="xiangqi-hint-button"` + panel `xiangqi-hint-panel` |
-| `gomoku-3d` (五子棋 · 3D) | `place`, `undo`, `reset`, `new_game`, `resign`, `draw`, `set_mode`, `set_tier`, `analyze` (9) | `notify({kind:'move', name:'白方落子', shortDescription, description, command: 15×15 board + coordinates + empty points + tool instructions + instanceId})`; model calls `place`; human moves emit `黑方落子`（`run:false`）; win/draw/resign emit `kind:'result'`（`黑方胜 · 横向五连` etc., `run:true`） | local `analyze {cells?, side?}` → `winNow`, `mustBlock`, `threats`, `bestPoints`/`recommended` top 8/3. Button `data-testid="gomoku-hint-button"` + tip bar `gomoku-hint-panel` + board highlight |
-| `doudizhu-3d` (斗地主 · 3D) | `bid`, `play`, `pass`, `suggest`, `restart`, `analyze` (6) | `notify({kind:'move', name:'青岚叫分|青岚出牌', shortDescription, description, command: seat + phase + hand ids + legalActions + tool instructions + instanceId})`; model calls `bid`/`play`/`pass` (seat-aware); human bid/play/pass emit events（`run:false`）; deal end emits `kind:'result'`（`地主胜`/`农民胜`） | read-only `analyze {seat?}` → `legalActions`, `suggestion`, `handCounts`, `humanTurn`. Hint button keeps `suggest` highlight, `data-testid="doudizhu-hint-button"` |
-| `guandan-3d` (掼蛋 · 3D) | `play`, `pass`, `tribute`, `return`, `next_deal`, `restart`, `suggest`, `analyze` (8) | `notify({kind:'move', name:'阿策出牌|阿策进贡|阿策还贡', shortDescription, description, command: seat + phase + hand ids + candidates/legalPlays + tool instructions + instanceId})`; model calls `play`/`pass`/`tribute`/`return` (seat-aware); human actions emit events（`run:false`）; deal end emits `kind:'result'`（`我方获胜`/`对方获胜`/`打 A 过关`） | read-only `analyze {seat?}` → `legalActions`, `suggestion`, `handCounts`. Hint button keeps `suggest`, `data-testid="guandan-hint-button"` |
+| `xiangqi-3d` (玄枰 · 3D 中国象棋) | `new_game`, `move`, `set_engine`, `load_fen`, `undo`, `resign`, `draw`, `flip`, `analyze` (9) | `notify({kind:'move', name:'轮到黑方落子', shortDescription:'轮到黑方落子 · 第 N 手', description: FEN/行棋方/将军/实例 UUID, command: FEN + board + legal moves + tool instructions + instanceId}, {hidden:true})`; model calls `move`; human moves emit `红方走棋`（`run:false`）; resign/draw/checkmate emit `kind:'result'` | worker-side `analyze {fen?}` → `legalMoves`, `captures`, `hanging`, `threats`, `inCheck`, `status`, `bestMoves` (top 5 local scoring, 1-ply lookahead). Button `data-testid="xiangqi-hint-button"` + panel `xiangqi-hint-panel` |
+| `gomoku-3d` (五子棋 · 3D) | `place`, `undo`, `reset`, `new_game`, `resign`, `draw`, `set_mode`, `set_tier`, `analyze` (9) | `notify({kind:'move', name:'轮到白方落子', shortDescription:'轮到白方落子 · 第 N 手', description: 当前棋盘, command: 15×15 board + coordinates + empty points + tool instructions + instanceId}, {hidden:true})`; model calls `place`; human moves emit `黑方落子`（`run:false`） first, then the hidden AI trigger (human event precedes trigger); win/draw/resign emit `kind:'result'`（`黑方胜 · 横向五连` etc., `run:true`） | local `analyze {cells?, side?}` → `winNow`, `mustBlock`, `threats`, `bestPoints`/`recommended` top 8/3. Button `data-testid="gomoku-hint-button"` + tip bar `gomoku-hint-panel` + board highlight |
+| `doudizhu-3d` (斗地主 · 3D) | `bid`, `play`, `pass`, `suggest`, `restart`, `analyze` (6) | `notify({kind:'move', name:'轮到青岚叫分|轮到青岚出牌', shortDescription, description: 座位/阶段/手牌/各家手数, command: seat + phase + hand ids + legalActions + tool instructions + instanceId}, {hidden:true})`; model calls `bid`/`play`/`pass` (seat-aware); human bid/play/pass emit events（`run:false`）; deal end emits `kind:'result'`（`地主胜`/`农民胜`） | read-only `analyze {seat?}` → `legalActions`, `suggestion`, `handCounts`, `humanTurn`. Hint button keeps `suggest` highlight, `data-testid="doudizhu-hint-button"` |
+| `guandan-3d` (掼蛋 · 3D) | `play`, `pass`, `tribute`, `return`, `next_deal`, `restart`, `suggest`, `analyze` (8) | `notify({kind:'move', name:'轮到阿策出牌|轮到阿策进贡|轮到阿策还贡', shortDescription, description: 座位/阶段/手牌/级牌/各家手数, command: seat + phase + hand ids + candidates/legalPlays + tool instructions + instanceId}, {hidden:true})`; model calls `play`/`pass`/`tribute`/`return` (seat-aware); human actions emit events（`run:false`）; deal end emits `kind:'result'`（`我方获胜`/`对方获胜`/`打 A 过关`） | read-only `analyze {seat?}` → `legalActions`, `suggestion`, `handCounts`. Hint button keeps `suggest`, `data-testid="guandan-hint-button"` |
 | `dice-3d` (摇骰子 · 3D) | `roll`, `set_count`, `reset`, `new_game` (4) | none (no host AI) | none |
 | `math-3d` (加法练习 · 3D) | `solve`, `clear`, `reset`, `set_mode`, `next` (5) | none (no host AI) | none |
 
@@ -356,7 +383,7 @@ removed (`someevents_unsub` returns `FORBIDDEN` for `session-inbox`).
 | `fde2e:miniapp:result` | iframe → host | `{ requestId, ok, result?, error? }` |
 | `fde2e:miniapp:ready` | iframe → host | runtime/app ready (host waits before first tool) |
 | `fde2e:miniapp:semantic` | iframe → host | action/state changed |
-| `fde2e:miniapp:notice` | iframe → host | `{ requestId, notice: { app?, instanceId?, name, description, shortDescription?, text?, command?, kind? }, options?: { run? } }` (v2; host validates & renders card; model sees `[FROM app:<appName>] <name>｜<description>` + `[实例] <instanceId>` + `[指令] <command>`) |
+| `fde2e:miniapp:notice` | iframe → host | `{ requestId, notice: { app?, instanceId?, name, description, shortDescription?, text?, command?, kind? }, options?: { run?, hidden? } }` (v3; host validates & renders card unless `hidden:true`; model sees `[FROM app:<appName>] <name>｜<description>` + `[实例] <instanceId>` + `[指令] <command>`) |
 | `fde2e:miniapp:notice-result` | host → iframe | `{ requestId, ok, result?: { sessionId, toolsCalled }, error? }` (`FDE2E_HOST.notify` resolves/rejects) |
 | `fde2e:miniapp:identity` | host → iframe | `{ instanceId }` (running-instance UUID; runtime sets `FDE2E_HOST.instanceId`) |
 | `fde2e:miniapp:host-call` | iframe → host | `{ requestId, name: "chat", args: { prompt, system?, maxTokens? } }` (runs in the active chat session) |
@@ -376,20 +403,24 @@ message type). `miniapp_read_lines` caps at 400 lines / 64 KB per call; edits ca
 `name` required non-empty ≤ 120 bytes, `description` required non-empty ≤ 2048 bytes,
 `shortDescription` optional ≤ 240 bytes, `text` optional ≤ 2048 bytes (derived =
 `shortDescription || text || description`), `command` ≤ 2048 bytes, `app` / `instanceId` ≤ 64 bytes,
-`kind` ∈ `info|move|result|hint|error`; invalid notices (including legacy `title`/`text`-only
-shapes) are dropped and answered with `{ ok: false, error: 'CHAT_FAILED' }` (never written to the
-session); timeout 60 s; at most 4 in-flight notices per iframe (`RATE_LIMITED`), and notices from
-the same instance are queued/serialized so two turns never race on one session.
+`kind` ∈ `info|move|result|hint|error`; `options.run` / `options.hidden` optional strict booleans
+(non-boolean → `CHAT_FAILED`; `hidden` defaults false); invalid notices (including legacy
+`title`/`text`-only shapes) are dropped and answered with `{ ok: false, error: 'CHAT_FAILED' }`
+(never written to the session); timeout 60 s; at most 4 in-flight notices per iframe
+(`RATE_LIMITED`), and notices from the same instance are queued/serialized so two turns never
+race on one session.
 
-## Structured notices (`fde2e:miniapp:notice`, protocol v2)
+## Structured notices (`fde2e:miniapp:notice`, protocol v3 / runtime v7)
 
 1. `FDE2E_HOST.notify(notice, options?)` validates the payload (runtime + host both
    validate `parseNoticeMessage`: requestId syntax, `name`/`description` required non-empty and
    byte caps, optional `shortDescription`/`text`/`command`/`app`/`instanceId`, kind enum,
-   message ≤ 64 KB; derives `text = shortDescription || text || description`) and sends
-   `fde2e:miniapp:notice`. The host normalizes `app` to the calling instance's `appId`, stores
-   `appName = record.name`, and binds `instanceId` to the calling instance's UUID (ignoring any
-   other value from the page). Alpha zero-compat: the old `{title, text}` notice shape is rejected.
+   `options.run` / `options.hidden` strict booleans, message ≤ 64 KB; derives
+   `text = shortDescription || text || description`) and sends `fde2e:miniapp:notice` with
+   `options: { run, hidden }`. The host normalizes `app` to the calling instance's `appId`,
+   stores `appName = record.name`, and binds `instanceId` to the calling instance's UUID
+   (ignoring any other value from the page). Alpha zero-compat: the old `{title, text}` notice
+   shape is rejected.
 2. The host appends a `role:'user'` message to the instance's owner session (not the
    global active session, when they differ) with:
    - `content`: `[FROM app:<appName>] <name>｜<description 或 text>` + `\n[实例] <instanceId>`
@@ -397,8 +428,10 @@ the same instance are queued/serialized so two turns never race on one session.
      projection (`toRequestMessages`/`toUserParam`; historical notices with only `title`/`text`
      are projected with those as name/description);
    - `name`: `app:<appName>` (compatible with existing event-tag/source semantics);
-   - `notice`: `{ app, appName, instanceId?, name, description, shortDescription?, text, command?, kind }`
-     — persisted in the session JSON in IndexedDB with no schema migration.
+   - `notice`: `{ app, appName, instanceId?, name, description, shortDescription?, text, command?, kind, hidden? }`
+     — persisted in the session JSON in IndexedDB with no schema migration; `hidden: true` is
+     written only for hidden notices (protocol v3; absent otherwise). When a hidden notice
+     creates a new session, its fallback title uses `appName` (not the model-facing name).
 3. Model turn (`options.run !== false`): the host runs the normal streaming reply
    pipeline (`streamReply` with tool loop) in that instance's session. `buildTools`
    and `miniAppSystemContext` are resolved per session: that session's running
@@ -411,11 +444,18 @@ the same instance are queued/serialized so two turns never race on one session.
    `tool_use` blocks in the settled assistant reply. A busy session returns `CHAT_BUSY` without
    appending; gateway errors map as host-call (`HOST_TIMEOUT/API_KEY_FAILED/INSUFFICIENT_POINTS/
    RATE_LIMITED/CHAT_FAILED/HOST_UNAVAILABLE`). `options.run=false` appends and persists the
-   card only and resolves `{ ok: true, toolsCalled: 0 }` immediately. If the gateway is not
-   configured, the card is still written and the result is `{ ok: false, error: 'HOST_UNAVAILABLE' }`.
+   card only and resolves `{ ok: true, toolsCalled: 0 }` immediately. `options.hidden=true`
+   behaves identically for session write / model turn / projection (the notice still enters
+   model context and triggers the turn per `run`) — it only changes UI rendering: the chat
+   message list (`MessageList`) filters out user messages with `notice?.hidden === true`
+   (model context / branch visibility logic is unchanged), so hidden notices never show a card
+   and never take card-focus clicks. If the gateway is not configured, the card is still
+   written and the result is `{ ok: false, error: 'HOST_UNAVAILABLE' }`.
    Stopping the instance aborts any pending notice turn and replies `HTML_APP_STALE` (including
    late messages from the stale iframe).
-4. UI: `UserMessage` renders `message.notice` as `MiniAppNoticeCard`
+4. UI: hidden notices (`notice.hidden === true`) are filtered out by `MessageList` before
+   rendering (and `MiniAppNoticeCard` defensively returns null for `notice.hidden`), so only
+   visible notices reach the card. `UserMessage` renders `message.notice` as `MiniAppNoticeCard`
    (`data-testid="miniapp-notice-card"`, `data-kind`, `data-app`, `data-app-name`,
    `data-notice-name`, `data-instance-id`, `data-clickable`): header = app icon + app name
    (small) + event `name` (bold; the event name is hidden when it equals the app name so the

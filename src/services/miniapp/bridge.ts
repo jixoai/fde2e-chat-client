@@ -96,6 +96,8 @@ export type NoticeMessage = {
   notice: MiniAppNotice
   /** 默认触发模型回合；run=false 仅写卡片 */
   run: boolean
+  /** 协议 v3：写会话/进入模型上下文但不渲染卡片（与 run 独立，缺省 false） */
+  hidden: boolean
 }
 
 export type NoticeResult = {
@@ -225,11 +227,12 @@ export const parsePushChat = (value: unknown): PushChatMessage | null => {
 }
 
 /**
- * 解析 iframe → 宿主的结构化通知消息 v2（fde2e:miniapp:notice）：
- *   { type, requestId, notice: { app?, instanceId?, name, description, shortDescription?, text?, command?, kind? }, options?: { run?: boolean } }
+ * 解析 iframe → 宿主的结构化通知消息 v3（fde2e:miniapp:notice）：
+ *   { type, requestId, notice: { app?, instanceId?, name, description, shortDescription?, text?, command?, kind? }, options?: { run?: boolean, hidden?: boolean } }
  * 校验：notice 为对象；name 非空 ≤ 120 字节；description 非空 ≤ 2048 字节；shortDescription 可选 ≤ 240 字节；
  * text 可选 ≤ 2048 字节（缺省 = shortDescription || description）；command 可选 ≤ 2048 字节；
  * app / instanceId 可选 ≤ 64 字节；kind ∈ info|move|result|hint|error（缺省 info）；options.run 可选布尔；
+ * options.hidden 可选布尔（必须是布尔，缺省 false；true = 写会话/触发模型但不渲染卡片）；
  * 整条消息 JSON ≤ 64KB。不合法返回 null（调用方丢弃并记录错误，不写入会话）。
  */
 export const parseNoticeMessage = (value: unknown): NoticeMessage | null => {
@@ -281,11 +284,14 @@ export const parseNoticeMessage = (value: unknown): NoticeMessage | null => {
     kind = notice.kind as MiniAppNoticeKind
   }
   let run = true
+  let hidden = false
   const options = value.options
   if (options !== undefined && options !== null) {
     if (!isPlainObject(options)) {return null}
     if (options.run !== undefined && typeof options.run !== 'boolean') {return null}
     if (options.run === false) {run = false}
+    if (options.hidden !== undefined && typeof options.hidden !== 'boolean') {return null}
+    if (options.hidden === true) {hidden = true}
   }
   // 短文案：shortDescription 优先，否则 text，否则 description（≤ 2048；不要截断 description 到 240——text 兜底为完整 description）
   const derivedText = shortDescription ?? text ?? notice.description
@@ -302,6 +308,7 @@ export const parseNoticeMessage = (value: unknown): NoticeMessage | null => {
       kind,
     },
     run,
+    hidden,
   }
 }
 

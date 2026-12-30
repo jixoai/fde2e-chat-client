@@ -33,7 +33,11 @@ export const MessageList = ({
   const stickyRef = useRef(true)
   const scrollTopRef = useRef(0)
   const restoreScrollRef = useRef<{ messageId: string; top: number } | null>(null)
-  const messages = getVisibleMessages(session)
+  // 协议 v3：hidden 通知仅供模型消费（如 AI 回合触发），只写会话/上下文，不在聊天消息列表渲染
+  const allMessages = getVisibleMessages(session)
+  const messages = allMessages.filter(
+    (message) => !(message.role === 'user' && message.notice?.hidden === true)
+  )
   const [previousVersions, setPreviousVersions] = useState(() =>
     buildMessageVersions(session, new Map())
   )

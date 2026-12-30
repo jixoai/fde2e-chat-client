@@ -9,7 +9,7 @@
  *   out { type: "fde2e:miniapp:host-call", requestId, name, args }         页面 → 宿主（能力白名单 chat）
  *   in  { type: "fde2e:miniapp:host-result", requestId, ok, result | error }宿主 → 页面
  *   out { type: "fde2e:miniapp:push-chat", requestId, text }               页面 → 宿主（主动触发 AI 对话）
- *   out { type: "fde2e:miniapp:notice", requestId, notice, options? }       页面 → 宿主（结构化通知卡片 v2；options.run=false 仅写卡片）
+ *   out { type: "fde2e:miniapp:notice", requestId, notice, options? }       页面 → 宿主（结构化通知卡片 v3；options.run=false 仅写卡片；options.hidden=true 写会话/触发模型但不渲染卡片）
  *   in  { type: "fde2e:miniapp:notice-result", requestId, ok, result?, error? } 宿主 → 页面
  *   in  { type: "fde2e:miniapp:identity", instanceId }                     宿主 → 页面（运行实例 UUID；FDE2E_HOST.instanceId 可读）
  *   out { type: "fde2e:miniapp:webmcp", requestId, op, name?, args? }      页面 → 宿主（调用统一 WebMCP 注册表）
@@ -28,9 +28,11 @@
  *   window.FDE2E_HOST.pushChat(text)                                → 向当前会话推送一条用户消息并触发 AI 回复
  *   window.FDE2E_HOST.instanceId                                    → 当前运行实例 UUID（宿主经 fde2e:miniapp:identity 下发）
  *   window.FDE2E_HOST.notify(notice, options?)                      → Promise<{ok, sessionId, toolsCalled}>
- *       发送结构化通知卡片 v2 {name, description, shortDescription?, text?, command?, kind?, app?, instanceId?}：
+ *       发送结构化通知卡片 v3 {name, description, shortDescription?, text?, command?, kind?, app?, instanceId?}：
  *       name 是事件/工具名称（如「黑方落子」），description 完整描述（展开/给模型），shortDescription 可选短文案（卡片主文案优先），
  *       text 可选兜底短文案，command 给模型看且不渲染；默认触发模型回合（options.run=false 仅写卡片）；
+ *       options.hidden=true（协议 v3）：仍写入会话并触发模型回合/进入模型上下文（投影文本不变），但不在聊天消息列表渲染卡片，
+ *       用于 AI 回合触发等仅供模型消费的通知；与 options.run 独立（hidden 触发通常 run:true）；
  *       result: {ok, sessionId, toolsCalled}；失败 reject 稳定错误码。
  *   window.FDE2E_WEBMCP.listTools()                                 → Promise<工具摘要列表>
  *   window.FDE2E_WEBMCP.call(name, args)                            → Promise<工具结果（JSON）>
@@ -43,7 +45,7 @@
  */
 
 /** 注入的 runtime 版本；改协议时递增（inject 用它做幂等替换）。 */
-export const MINIAPP_RUNTIME_VERSION = 6
+export const MINIAPP_RUNTIME_VERSION = 7
 
 export const MINIAPP_RUNTIME_SCRIPT_ID = 'fde2e-miniapp-bridge'
 export const MINIAPP_RUNTIME_MARKER_BEGIN = 'fde2e-miniapp-bridge begin'
@@ -423,6 +425,7 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
       if (byteLength(notice.instanceId) > NOTICE_INSTANCE_ID_MAX_BYTES) return { problem: "instanceId 超过 64 字节" };
     }
     var run = true;
+    var hidden = false;
     if (options !== undefined && options !== null) {
       if (typeof options !== "object" || Array.isArray(options)) {
         return { problem: "options 必须是对象" };
@@ -431,6 +434,10 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
         return { problem: "options.run 必须是布尔值" };
       }
       if (options.run === false) run = false;
+      if (options.hidden !== undefined && typeof options.hidden !== "boolean") {
+        return { problem: "options.hidden 必须是布尔值" };
+      }
+      if (options.hidden === true) hidden = true;
     }
     var shortDescription = typeof notice.shortDescription === "string" && notice.shortDescription !== ""
       ? notice.shortDescription
@@ -448,7 +455,7 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
     if (typeof notice.command === "string" && notice.command !== "") value.command = notice.command;
     if (typeof notice.app === "string" && notice.app !== "") value.app = notice.app;
     if (typeof notice.instanceId === "string" && notice.instanceId !== "") value.instanceId = notice.instanceId;
-    return { value: value, run: run };
+    return { value: value, run: run, hidden: hidden };
   }
   function notify(notice, options) {
     var checked = validateNotice(notice, options);
@@ -475,7 +482,7 @@ export const MINIAPP_RUNTIME_SOURCE = String.raw`(function () {
         type: NOTICE_MESSAGE,
         requestId: requestId,
         notice: checked.value,
-        options: { run: checked.run }
+        options: { run: checked.run, hidden: checked.hidden }
       });
     });
   }

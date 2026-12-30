@@ -1663,9 +1663,6 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
       state.turnStartedAt = now();
       state.turnWarned = false;
     }
-    if (state.status === "playing" && state.mode !== "human" && state.turn === "w") {
-      scheduleAi();
-    }
     if (state.status === "won") {
       playWinSound(state.winner === "b" ? "win" : "lose");
     } else if (state.status === "draw") {
@@ -1680,6 +1677,10 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     }
     if (state.status !== "playing") {
       emitResultEvent(move);
+    }
+    /* 顺序：先发人类落子事件（run:false），再发 AI 回合隐藏触发（run:true），避免宿主写入会话时错位 */
+    if (state.status === "playing" && state.mode !== "human" && state.turn === "w") {
+      scheduleAi();
     }
     return {
       ok: true,
@@ -2291,13 +2292,13 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
       request = window.FDE2E_HOST.notify({
         app: "gomoku-3d",
         ...(currentInstanceId() ? { instanceId: currentInstanceId() } : {}),
-        name: "白方落子",
+        name: "轮到白方落子",
         shortDescription: "轮到白方落子 · 第 " + (state.history.length + 1) + " 手",
-        description: "轮到白方落子（白方为智能体（AI））；当前棋盘（B=黑，W=白，.=空）：\n" + buildBoardRowsText(state.cells),
+        description: "当前棋盘（B=黑，W=白，.=空）：\n" + buildBoardRowsText(state.cells),
         text: "轮到白方落子 · 第 " + (state.history.length + 1) + " 手",
         kind: "move",
         command: buildAiNoticeCommand()
-      });
+      }, { hidden: true });
     } catch (error) {
       request = Promise.reject(error);
     }

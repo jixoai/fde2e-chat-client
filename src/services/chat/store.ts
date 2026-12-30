@@ -1914,6 +1914,8 @@ export type RunMiniAppNoticeOptions = {
   sessionId?: string
   /** 是否触发模型回合（false 仅写卡片消息并持久化） */
   run?: boolean
+  /** 协议 v3：写会话/进入模型上下文但不渲染卡片（缺省 false） */
+  hidden?: boolean
   /** 外部取消信号（实例停止时 abort → HOST_TIMEOUT，由 host 侧再映射为 HTML_APP_STALE） */
   signal?: AbortSignal
 }
@@ -1951,6 +1953,7 @@ export const runMiniAppNotice = async (
     : undefined
   const text = (notice.text || shortDescription || description).trim()
   const command = notice.command
+  const hidden = options.hidden === true
   const instanceId = typeof notice.instanceId === 'string' && notice.instanceId.trim() !== ''
     ? notice.instanceId.trim()
     : undefined
@@ -1986,10 +1989,12 @@ export const runMiniAppNotice = async (
     }
   }
   const now = Date.now()
+  // hidden 通知仅供模型消费（如 AI 回合触发），新建会话标题取 appName，不用触发 name
+  const fallbackTitle = hidden ? deriveTitle(appName || text) : deriveTitle(name || text)
   if (sessionId === null) {
     const session: Session = {
       id: createId(),
-      title: deriveTitle(name || text),
+      title: fallbackTitle,
       createdAt: now,
       updatedAt: now,
       messages: [],
@@ -2028,13 +2033,14 @@ export const runMiniAppNotice = async (
       text,
       ...(command ? { command } : {}),
       kind: notice.kind ?? 'info',
+      ...(hidden ? { hidden: true } : {}),
     },
   }
   const run = options.run !== false
   if (!run) {
     updateSession(sessionId, (session) => ({
       ...appendBranch(session, history.at(-1)?.id ?? null, [question]),
-      title: session.title || deriveTitle(name || text),
+      title: session.title || fallbackTitle,
       updatedAt: now,
     }))
     persist(sessionId)
@@ -2046,7 +2052,7 @@ export const runMiniAppNotice = async (
   const reply = createReply()
   updateSession(sessionId, (session) => ({
     ...appendBranch(session, history.at(-1)?.id ?? null, [question, reply]),
-    title: session.title || deriveTitle(name || text),
+    title: session.title || fallbackTitle,
     updatedAt: now,
   }))
   persist(sessionId)

@@ -1592,8 +1592,8 @@ const runNoticeTurn = async (
       category: 'notice',
       direction: 'in',
       name: 'notice',
-      summary: `${message.notice.kind}${message.notice.name ? ` · ${message.notice.name}` : ''} · ${summarizeValue(message.notice.text, 80)}${message.notice.command ? ' · command' : ''}`,
-      payload: { requestId: message.requestId, notice: message.notice, run: message.run },
+      summary: `${message.notice.kind}${message.notice.name ? ` · ${message.notice.name}` : ''} · ${summarizeValue(message.notice.text, 80)}${message.notice.command ? ' · command' : ''}${message.hidden ? ' · hidden' : ''}`,
+      payload: { requestId: message.requestId, notice: message.notice, run: message.run, hidden: message.hidden },
     })
   }
   const respond = (ok: boolean, payload: { sessionId?: string; toolsCalled?: number; error?: string } = {}) => {
@@ -1635,6 +1635,7 @@ const runNoticeTurn = async (
       sessionId: instance.sessionId,
       run: gatewayMissing ? false : message.run,
       signal: pending.controller.signal,
+      hidden: message.hidden,
     })
     if (gatewayMissing) {
       if (result.ok) {

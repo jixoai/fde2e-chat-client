@@ -114,12 +114,15 @@ for (const [id, html] of [['xiangqi-3d', xq], ['gomoku-3d', gm], ['doudizhu-3d',
   assert.ok(/shortDescription:\s*/.test(html), `${id}: notice v2 应含 shortDescription`)
   assert.ok(/description:\s*/.test(html), `${id}: notice v2 应含 description`)
   assert.ok(!/title:\s*["']玄枰|title:\s*["']五子棋|title:\s*["']斗地主|title:\s*["']掼蛋/.test(html), `${id}: 不再把应用名当 notice.title 传（避免卡片头重复）`)
-  // 「思考中」不得作为 notice 用户文案（AI 回合用事件名如「白方落子」/「黑方落子」）
+  // 「思考中」不得作为 notice 用户文案（AI 回合触发用「轮到白方落子」/「轮到黑方落子」等 name）
   assert.ok(!/["'`][^"'`]*智能体（AI）思考中["'`]/.test(html), `${id}: notice 用户文案不得再出现「智能体（AI）思考中」`)
   assert.ok(!/text:\s*["']轮到[^"']*思考/.test(html), `${id}: notice text 不得再是「轮到…思考」状态文案`)
-  // 事件通知：人类落子/出牌（run:false）+ 终局结果（kind:'result'）+ AI 回合（run 默认 true）
+  // 事件通知：人类落子/出牌（run:false）+ 终局结果（kind:'result'）+ AI 回合（hidden:true 不渲染卡片）
   assert.ok(/run:\s*false/.test(html), `${id}: 人类/对手事件通知应 options.run=false（仅写卡片）`)
   assert.ok(/kind:\s*["']result["']/.test(html), `${id}: 终局必须发 kind:'result' 结果通知`)
+  assert.ok(/hidden:\s*true/.test(html), `${id}: AI 回合触发通知应 options.hidden=true（不渲染卡片）`)
+  assert.ok(/name:\s*"轮到|const name = "轮到/.test(html), `${id}: AI 回合触发 name 应为「轮到……」`)
+  assert.ok(!/name:\s*(?:seatName\(actor\)\s*\+|sideName\s*\+|"白方落子")/.test(html), `${id}: AI 回合触发 name 不应再是旧「白方落子」/「青岚叫分」式`)
   // instanceId：页面从 FDE2E_HOST.instanceId 读取运行实例 UUID，并把 instanceId 写进 command 提示
   assert.ok(/\.instanceId/.test(html), `${id}: 应读取 FDE2E_HOST.instanceId（运行实例 UUID）`)
   assert.ok(/instanceId=/.test(html), `${id}: command 应提示调用工具时带 instanceId=<uuid>`)
@@ -459,12 +462,17 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       assert.ok(!/请调用.*工具/.test(moveEvent.notice.description), 'xiangqi human event description 不得含工具调用指令')
       assert.equal(moveEvent.options.run, false, '人类走棋事件 run:false（仅写卡片不触发模型行动）')
       assert.equal(moveEvent.notice.instanceId, '11111111-1111-4111-8111-111111111111', 'xiangqi event includes instanceId from FDE2E_HOST.instanceId')
+      assert.equal(moveEvent.notice.hidden, undefined, 'xiangqi human move event notice.hidden undefined')
+      assert.notEqual(moveEvent.options.hidden, true, 'xiangqi human move event options.hidden !== true')
       const notice = noticesAfterHuman[1].notice
+      assert.equal(noticesAfterHuman[1].options.hidden, true, 'xiangqi AI turn trigger options.hidden === true')
+      assert.notEqual(noticesAfterHuman[1].options.run, false, 'xiangqi AI turn trigger run defaults true')
       assert.equal(notice.app, 'xiangqi-3d')
       assert.equal(notice.kind, 'move')
-      assert.equal(notice.name, '黑方落子', `xiangqi AI turn notice name: ${JSON.stringify(notice)}`)
+      assert.equal(notice.name, '轮到黑方落子', `xiangqi AI turn notice name: ${JSON.stringify(notice)}`)
       assert.ok(notice.shortDescription.includes('轮到黑方落子'), `xiangqi notice.shortDescription: ${notice.shortDescription}`)
       assert.ok(notice.description.includes('FEN：'), 'xiangqi description includes FEN')
+      assert.ok(!/轮到/.test(notice.description), `xiangqi AI trigger description 应为纯事实（不含「轮到」）: ${notice.description}`)
       assert.ok(!/思考中/.test(notice.text) && !/思考中/.test(notice.description), 'xiangqi notice 不再含「思考中」状态文案')
       assert.ok(notice.command.includes('请调用本小程序的 move 语义工具'), 'notice.command 应指示调用 move 语义工具')
       assert.ok(!/请调用.*语义工具|请调用.*工具/.test(notice.description), 'xiangqi description 不得含工具调用指令（只放 command）')
@@ -502,6 +510,7 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       assert.ok(resultNotice.notice.name.includes('胜'), `象棋结果通知 name: ${resultNotice.notice.name}`)
       assert.ok(resultNotice.notice.description.includes('认输'), '象棋结果通知 description 说明认输')
       assert.deepEqual(resultNotice.options, { run: true }, '象棋终局结果通知 run:true')
+      assert.notEqual(resultNotice.options.hidden, true, '象棋终局结果通知 hidden !== true（可见）')
       console.log('OK browser xiangqi AI notify（v2）+ 工具 move（含重复幂等拒绝）+ 人类事件通知 + 终局通知')
 
       // 象棋：notify resolve 但未走子（模型只回文本）→ 保持暂停可重试
@@ -546,11 +555,15 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       assert.equal(gmMode.ok, true, JSON.stringify(gmMode))
       const gmPlace = await gframe.evaluate(() => window.FDE2E_GAME.apply('place', { row: 7, col: 7 }))
       assert.equal(gmPlace.ok, true, JSON.stringify(gmPlace))
-      // 人类落子事件（run:false）+ AI 回合通知（run 默认 true）；AI 通知在 placeOnBoard 内同步先发，事件后发，按 name 查找
+      // 同一人类落子：先人类落子事件（run:false），再 AI 回合隐藏触发（hidden:true）；顺序必须为 事件 → 触发
       await gframe.waitForFunction(() => window.__notices && window.__notices.length >= 2, { timeout: 8000 })
       const gmNotices = await gframe.evaluate(() => window.__notices)
-      const gmHumanEvent = gmNotices.find((item) => item.notice.name === '黑方落子')
+      assert.equal(gmNotices[0].notice.name, '黑方落子', `gomoku order: human event first, got ${JSON.stringify(gmNotices.map((item) => ({ name: item.notice.name, options: item.options })))}`)
+      assert.equal(gmNotices[1].notice.name, '轮到白方落子', `gomoku order: hidden AI trigger after human event, got ${JSON.stringify(gmNotices.map((item) => item.notice.name))}`)
+      assert.ok(!gmNotices.some((item) => item.notice.name === '白方落子'), `gomoku 不再出现旧 AI 触发名「白方落子」: ${JSON.stringify(gmNotices.map((item) => item.notice.name))}`)
+      const gmHumanEvent = gmNotices[0]
       assert.ok(gmHumanEvent, `gomoku human move event present: ${JSON.stringify(gmNotices.map((item) => item.notice.name))}`)
+      assert.notEqual(gmHumanEvent.options.hidden, true, 'gomoku human event hidden !== true')
       assert.equal(gmHumanEvent.notice.app, 'gomoku-3d')
       assert.equal(gmHumanEvent.notice.kind, 'move')
       assert.ok(gmHumanEvent.notice.shortDescription.includes('黑方') && gmHumanEvent.notice.shortDescription.includes('第 1 手'), `gomoku human move shortDescription: ${gmHumanEvent.notice.shortDescription}`)
@@ -558,12 +571,16 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       assert.ok(!/请调用.*工具/.test(gmHumanEvent.notice.description), 'gomoku human event description 不得含工具调用指令')
       assert.equal(gmHumanEvent.options.run, false, '人类落子事件 run:false')
       assert.equal(gmHumanEvent.notice.instanceId, '22222222-2222-4222-8222-222222222222', 'gomoku event includes instanceId')
-      const gmNotice = gmNotices.find((item) => item.notice.name === '白方落子').notice
+      const gmTrigger = gmNotices[1]
+      assert.equal(gmTrigger.options.hidden, true, 'gomoku AI turn trigger options.hidden === true')
+      assert.notEqual(gmTrigger.options.run, false, 'gomoku AI turn trigger run defaults true')
+      const gmNotice = gmTrigger.notice
       assert.equal(gmNotice.app, 'gomoku-3d')
       assert.equal(gmNotice.kind, 'move')
-      assert.equal(gmNotice.name, '白方落子', `gomoku AI turn notice name: ${gmNotice.name}`)
+      assert.equal(gmNotice.name, '轮到白方落子', `gomoku AI turn notice name: ${gmNotice.name}`)
       assert.ok(gmNotice.shortDescription.includes('轮到白方落子'), `gomoku AI notice.shortDescription: ${gmNotice.shortDescription}`)
       assert.ok(gmNotice.description.includes('当前棋盘'), 'gomoku AI notice description includes board')
+      assert.ok(!/轮到/.test(gmNotice.description), `gomoku AI trigger description 应为纯事实（不含「轮到」）: ${gmNotice.description.split('\n')[0]}`)
       assert.ok(!/思考中/.test(gmNotice.text) && !/思考中/.test(gmNotice.description), 'gomoku AI notice 不再含「思考中」')
       assert.ok(gmNotice.command.includes('请调用本小程序的 place 语义工具'), 'gomoku command 应指示调用 place')
       assert.ok(!/请调用.*语义工具|请调用.*工具/.test(gmNotice.description), 'gomoku description 不得含工具调用指令')
@@ -634,6 +651,15 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       assert.ok(gmResult.notice.description.includes('共 9 手'), `五子棋终局 description 含手数: ${gmResult.notice.description.slice(0, 80)}`)
       assert.equal(gmResult.notice.kind, 'result')
       assert.deepEqual(gmResult.options, { run: true }, '终局结果通知 run:true 让智能体收尾总结')
+      assert.notEqual(gmResult.options.hidden, true, '终局结果通知 hidden !== true（可见）')
+      assert.ok(!gmAll.some((item) => item.options.hidden === true && item.notice.kind === 'result'), '致胜一手不再出现 hidden 终局通知')
+      // 致胜一手：先落子事件（run:false），再终局结果（kind:result），且不触发 AI 隐藏通知
+      const gmWinOrder = gmAll.map((item) => ({ name: item.notice.name, kind: item.notice.kind, hidden: item.options.hidden === true, run: item.options.run, short: item.notice.shortDescription }))
+      const gmWinMoveIdx = gmWinOrder.findIndex((item) => item.name === '黑方落子' && item.run === false && String(item.short).includes('第 9 手'))
+      const gmWinResultIdx = gmWinOrder.findIndex((item) => item.kind === 'result')
+      const gmWinLastHiddenIdx = gmWinOrder.map((item) => item.hidden).lastIndexOf(true)
+      assert.ok(gmWinMoveIdx >= 0 && gmWinResultIdx > gmWinMoveIdx, `gomoku winning order: move event before result: ${JSON.stringify(gmWinOrder)}`)
+      assert.ok(gmWinLastHiddenIdx < gmWinMoveIdx, `gomoku winning move does not trigger AI after move/result: ${JSON.stringify(gmWinOrder)}`)
       assert.ok(gmResult.notice.command.includes('请不要') || gmResult.notice.command.includes('不要再调用'), '终局 command 指示收尾总结不再落子')
       console.log('OK browser gomoku 人类致胜一手 → 落子事件（run:false）+ 终局结果通知（kind:result，run:true）')
 
@@ -688,12 +714,21 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       const dd2HumanNotices = await dframe2.evaluate(() => window.__notices.filter((item) => item.notice.name === '你不叫'))
       assert.ok(dd2HumanNotices.length >= 1, 'doudizhu 人类叫分事件通知')
       assert.equal(dd2HumanNotices[0].options.run, false, 'doudizhu 人类事件 run:false')
+      assert.notEqual(dd2HumanNotices[0].options.hidden, true, 'doudizhu 人类事件 hidden !== true')
       assert.ok(dd2HumanNotices[0].notice.description.includes('叫分'), 'doudizhu 人类事件 description')
-      // AI 回合通知为协议 v2（name/description/shortDescription，无「思考中」）
+      // AI 回合触发通知：hidden:true，name「轮到…叫分/出牌」，description 纯事实（无工具指令）
       const dd2AiNotice = await dframe2.evaluate(() => window.__notices.find((item) => item.options.run !== false && item.notice.kind === 'move'))
       assert.ok(dd2AiNotice, 'doudizhu AI 回合通知')
-      assert.ok(/叫分|出牌/.test(dd2AiNotice.notice.name), `doudizhu AI notice name: ${dd2AiNotice.notice.name}`)
+      assert.equal(dd2AiNotice.options.hidden, true, 'doudizhu AI 回合通知 options.hidden === true')
+      assert.ok(/^轮到.+叫分$|^轮到.+出牌$/.test(dd2AiNotice.notice.name), `doudizhu AI notice name: ${dd2AiNotice.notice.name}`)
+      assert.ok(dd2AiNotice.notice.shortDescription.includes('轮到'), `doudizhu AI notice.shortDescription: ${dd2AiNotice.notice.shortDescription}`)
       assert.ok(dd2AiNotice.notice.description.includes('各座位手牌'), 'doudizhu AI notice description')
+      assert.ok(!/请调用.*工具/.test(dd2AiNotice.notice.description), 'doudizhu AI notice description 不得含工具调用指令')
+      // 顺序：同一次人类动作，__notices 中人类事件先出现、AI 隐藏触发后出现
+      const dd2Order = await dframe2.evaluate(() => window.__notices.map((item) => ({ name: item.notice.name, hidden: item.options.hidden === true, run: item.options.run })))
+      const dd2HumanIdx = dd2Order.findIndex((item) => item.name === '你不叫')
+      const dd2TriggerIdx = dd2Order.findIndex((item) => item.hidden === true && item.run !== false)
+      assert.ok(dd2HumanIdx >= 0 && dd2TriggerIdx >= 0 && dd2HumanIdx < dd2TriggerIdx, `doudizhu order: human event before hidden AI trigger: ${JSON.stringify(dd2Order)}`)
       assert.ok(!/思考中/.test(dd2AiNotice.notice.text), 'doudizhu AI notice 不再含「思考中」')
       assert.ok(dd2AiNotice.notice.command.includes('instanceId=44444444-4444-4444-8444-444444444444'), 'doudizhu command 应提示 instanceId')
       const ddAI = (await dframe2.evaluate(() => window.__aiResults)).filter((r) => r.phase === 'bidding')
@@ -769,11 +804,20 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       const gd2HumanEvent = await gdf2.evaluate(() => window.__notices.find((item) => ['你出牌', '你不出', '你进贡', '你还贡'].includes(item.notice.name)))
       assert.ok(gd2HumanEvent, 'guandan 人类动作事件通知')
       assert.equal(gd2HumanEvent.options.run, false, 'guandan 人类事件 run:false')
+      assert.notEqual(gd2HumanEvent.options.hidden, true, 'guandan 人类事件 hidden !== true')
       assert.equal(gd2HumanEvent.notice.instanceId, '55555555-5555-4555-8555-555555555555', 'guandan 人类事件带 instanceId')
       const gd2AiNotice = await gdf2.evaluate(() => window.__notices.find((item) => item.options.run !== false && item.notice.kind === 'move'))
       assert.ok(gd2AiNotice, 'guandan AI 回合通知')
-      assert.ok(/进贡|还贡|出牌/.test(gd2AiNotice.notice.name), `guandan AI notice name: ${gd2AiNotice.notice.name}`)
+      assert.equal(gd2AiNotice.options.hidden, true, 'guandan AI 回合通知 options.hidden === true')
+      assert.ok(/^轮到.+(进贡|还贡|出牌)$/.test(gd2AiNotice.notice.name), `guandan AI notice name: ${gd2AiNotice.notice.name}`)
+      assert.ok(gd2AiNotice.notice.shortDescription.includes('轮到'), `guandan AI notice.shortDescription: ${gd2AiNotice.notice.shortDescription}`)
       assert.ok(gd2AiNotice.notice.description.includes('各座位手牌'), 'guandan AI notice description')
+      assert.ok(!/请调用.*工具/.test(gd2AiNotice.notice.description), 'guandan AI notice description 不得含工具调用指令')
+      // 顺序：同一次人类动作，__notices 中人类事件先出现、AI 隐藏触发后出现
+      const gd2Order = await gdf2.evaluate(() => window.__notices.map((item) => ({ name: item.notice.name, hidden: item.options.hidden === true, run: item.options.run })))
+      const gd2HumanIdx = gd2Order.findIndex((item) => ['你出牌', '你不出', '你进贡', '你还贡'].includes(item.name) && item.run === false)
+      const gd2TriggerIdx = gd2Order.findIndex((item) => item.hidden === true && item.run !== false)
+      assert.ok(gd2HumanIdx >= 0 && gd2TriggerIdx >= 0 && gd2HumanIdx < gd2TriggerIdx, `guandan order: human event before hidden AI trigger: ${JSON.stringify(gd2Order)}`)
       assert.ok(!/思考中/.test(gd2AiNotice.notice.text), 'guandan AI notice 不再含「思考中」')
       assert.ok(gd2AiNotice.notice.command.includes('instanceId=55555555-5555-4555-8555-555555555555'), 'guandan command 应提示 instanceId')
       const gdAI = await gdf2.evaluate(() => window.__aiResults)
@@ -817,11 +861,19 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       const ddAiTurn = await dframe.evaluate(() => window.__notices.find((item) => item.options.run !== false && item.notice.kind === 'move'))
       assert.ok(ddAiTurn, `doudizhu AI 回合通知: ${JSON.stringify(await dframe.evaluate(() => window.__notices.map((n) => ({ name: n.notice.name, kind: n.notice.kind, run: n.options.run }))))}`)
       const ddNotice = ddAiTurn.notice
+      assert.equal(ddAiTurn.options.hidden, true, 'doudizhu AI 回合通知 options.hidden === true')
+      const ddOrder = await dframe.evaluate(() => window.__notices.map((item) => ({ name: item.notice.name, hidden: item.options.hidden === true })))
+      assert.ok(
+        ddOrder.findIndex((item) => item.hidden === true) > ddOrder.findIndex((item) => item.name === '你不叫') &&
+        ddOrder.findIndex((item) => item.name === '你不叫') >= 0,
+        `doudizhu order: human event before hidden AI trigger: ${JSON.stringify(ddOrder)}`
+      )
       assert.equal(ddNotice.app, 'doudizhu-3d')
       assert.equal(ddNotice.kind, 'move')
-      assert.ok(/叫分|出牌/.test(ddNotice.name), `doudizhu AI notice name: ${ddNotice.name}`)
+      assert.ok(/^轮到.+叫分$|^轮到.+出牌$/.test(ddNotice.name), `doudizhu AI notice name: ${ddNotice.name}`)
       assert.ok(ddNotice.shortDescription.includes('轮到'), `doudizhu AI notice.shortDescription: ${ddNotice.shortDescription}`)
       assert.ok(ddNotice.description.includes('各座位手牌'), 'doudizhu AI notice description')
+      assert.ok(!/请调用.*工具/.test(ddNotice.description), 'doudizhu AI notice description 不得含工具调用指令')
       assert.ok(!/思考中/.test(ddNotice.text), `doudizhu notice.text 不再含「思考中」: ${ddNotice.text}`)
       assert.ok(ddNotice.command.includes('app_*_bid') && ddNotice.command.includes('app_*_play') && ddNotice.command.includes('app_*_pass'), 'doudizhu command 应指示 bid/play/pass 工具')
       assert.ok(ddNotice.command.includes('不要只输出文本 JSON'), 'doudizhu command 应要求走工具')
@@ -830,6 +882,7 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       // 人类叫分事件也发了（run:false）
       const ddHumanEvent = await dframe.evaluate(() => window.__notices.find((item) => item.notice.name === '你不叫'))
       assert.ok(ddHumanEvent && ddHumanEvent.options.run === false, 'doudizhu 人类叫分事件通知 run:false')
+      assert.notEqual(ddHumanEvent.options.hidden, true, 'doudizhu 人类叫分事件触发 hidden !== true')
       // 等待 AI 因未走子而进入可重试错误（pendingAiError 反映在 engine-error 可见）
       await dframe.waitForFunction(() => {
         const el = document.getElementById('engine-error')
@@ -879,11 +932,19 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       const gdAiTurn = await gdframe.evaluate(() => window.__notices.find((item) => item.options.run !== false && item.notice.kind === 'move'))
       assert.ok(gdAiTurn, `guandan AI 回合通知: ${JSON.stringify(await gdframe.evaluate(() => ({ notices: window.__notices.map((n) => ({ name: n.notice.name, kind: n.notice.kind, run: n.options.run })), phase: window.FDE2E_GAME.getState().phase, turn: window.FDE2E_GAME.getState().turn })))}`)
       const gdNotice = gdAiTurn.notice
+      assert.equal(gdAiTurn.options.hidden, true, 'guandan AI 回合通知 options.hidden === true')
+      const gdOrder = await gdframe.evaluate(() => window.__notices.map((item) => ({ name: item.notice.name, hidden: item.options.hidden === true })))
+      assert.ok(
+        gdOrder.findIndex((item) => item.hidden === true) > gdOrder.findIndex((item) => ['你出牌', '你不出', '你进贡', '你还贡'].includes(item.name)) &&
+        gdOrder.findIndex((item) => ['你出牌', '你不出', '你进贡', '你还贡'].includes(item.name)) >= 0,
+        `guandan order: human event before hidden AI trigger: ${JSON.stringify(gdOrder)}`
+      )
       assert.equal(gdNotice.app, 'guandan-3d')
       assert.equal(gdNotice.kind, 'move')
-      assert.ok(/进贡|还贡|出牌/.test(gdNotice.name), `guandan AI notice name: ${gdNotice.name}`)
+      assert.ok(/^轮到.+(进贡|还贡|出牌)$/.test(gdNotice.name), `guandan AI notice name: ${gdNotice.name}`)
       assert.ok(gdNotice.shortDescription.includes('轮到'), `guandan AI notice.shortDescription: ${gdNotice.shortDescription}`)
       assert.ok(gdNotice.description.includes('各座位手牌'), 'guandan AI notice description')
+      assert.ok(!/请调用.*工具/.test(gdNotice.description), 'guandan AI notice description 不得含工具调用指令')
       assert.ok(!/思考中/.test(gdNotice.text), `guandan notice.text 不再含「思考中」: ${gdNotice.text}`)
       assert.ok(gdNotice.command.includes('app_*_play') && gdNotice.command.includes('app_*_pass') && gdNotice.command.includes('app_*_tribute') && gdNotice.command.includes('app_*_return'), 'guandan command 应指示 play/pass/tribute/return 工具')
       assert.ok(gdNotice.command.includes('不要只输出文本 JSON'), 'guandan command 应要求走工具')
@@ -891,6 +952,7 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
       assert.ok(Buffer.byteLength(gdNotice.command, 'utf8') <= 2048, `guandan command ≤ 2KB: ${Buffer.byteLength(gdNotice.command, 'utf8')}`)
       const gdHumanEvent = await gdframe.evaluate(() => window.__notices.find((item) => item.notice.name === '你出牌' || item.notice.name === '你不出' || item.notice.name === '你进贡' || item.notice.name === '你还贡'))
       assert.ok(gdHumanEvent && gdHumanEvent.options.run === false, 'guandan 人类动作事件通知 run:false')
+      assert.notEqual(gdHumanEvent.options.hidden, true, 'guandan 人类动作事件 hidden !== true')
       console.log('OK browser guandan AI notify（结构/command）')
     }
 

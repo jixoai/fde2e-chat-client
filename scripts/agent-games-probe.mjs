@@ -2,12 +2,12 @@
  * Agent games 探针（Node，无浏览器；rspack node bundle + 内存 idb/db mock）：
  *   node scripts/agent-games-probe.mjs
  *
- * 覆盖（宿主层 + 协议 v2 + 卡片数据 + 工具路由 + 运行实例 UUID；不依赖预设 HTML 的实际 AI 行为）：
- * 1) runtime v6：FDE2E_HOST.notify(notice, options?) notice v2 {name, description, shortDescription?, text?, command?, kind?, app?, instanceId?}
- *    → post fde2e:miniapp:notice（归一 kind/options.run/派生 text）→ notice-result 解析 {ok, sessionId, toolsCalled}；
+ * 覆盖（宿主层 + 协议 v3 + 卡片数据 + 工具路由 + 运行实例 UUID；不依赖预设 HTML 的实际 AI 行为）：
+ * 1) runtime v7：FDE2E_HOST.notify(notice, options?) notice v3 {name, description, shortDescription?, text?, command?, kind?, app?, instanceId?}，options.run / options.hidden
+ *    → post fde2e:miniapp:notice（归一 kind/options.run/options.hidden/派生 text）→ notice-result 解析 {ok, sessionId, toolsCalled}；
  *    非法（缺 name/description/非字符串/超字节上限/kind 非法/非对象）→ 拒绝（CHAT_FAILED）；
  *    fde2e:miniapp:identity → FDE2E_HOST.instanceId 返回 UUID；
- * 2) bridge：parseNoticeMessage(v2) / parseNoticeResult / buildNoticeResultMessage / parseAnnouncement(title/shortDescription)；
+ * 2) bridge：parseNoticeMessage(v3，含 options.hidden) / parseNoticeResult / buildNoticeResultMessage / parseAnnouncement(title/shortDescription)；
  * 3) host：notify 写入 UserMessage.notice v2（app/instanceId/appName/name/description/shortDescription/text/command/kind），
  *    content 投影 `[FROM app:<appName>] <name>｜<description>` + `[实例] <uuid>` + `[指令] <command>`；持久化到 db；
  *    notice.instanceId 强制绑定调用实例 UUID（页面传其它 UUID 忽略）；run=false 不触发模型回合；
@@ -319,6 +319,19 @@ const deliverToIframe = (data) => {
   deliverToIframe({ type: 'fde2e:miniapp:notice-result', requestId: postedToHost[0].requestId, ok: true, result: { sessionId: 's', toolsCalled: 0 } })
   await p3
 
+  // 协议 v3：options.hidden 必须是严格布尔；true 写会话/触发模型但不渲染卡片（与 run 独立）
+  postedToHost.length = 0
+  const pHidden = iframeWindow.FDE2E_HOST.notify({ name: '轮到白方落子', description: '当前棋盘' }, { hidden: true })
+  assert.equal(postedToHost[0].options.hidden, true, 'options.hidden true forwarded')
+  assert.equal(postedToHost[0].options.run, true, 'run defaults true alongside hidden')
+  deliverToIframe({ type: 'fde2e:miniapp:notice-result', requestId: postedToHost[0].requestId, ok: true, result: { sessionId: 's', toolsCalled: 1 } })
+  await pHidden
+  postedToHost.length = 0
+  await assert.rejects(() => iframeWindow.FDE2E_HOST.notify({ name: 'ok', description: 'x' }, { hidden: 'yes' }), /CHAT_FAILED/, 'non-boolean options.hidden rejected')
+  assert.equal(postedToHost.length, 0, 'invalid options.hidden does not post')
+  await assert.rejects(() => iframeWindow.FDE2E_HOST.notify({ name: 'ok', description: 'x' }, { hidden: 1 }), /CHAT_FAILED/)
+  assert.equal(postedToHost.length, 0)
+
   // 宿主回错误 → reject 稳定错误码
   postedToHost.length = 0
   const pErr = iframeWindow.FDE2E_HOST.notify({ name: '忙', description: '忙时通知' })
@@ -385,7 +398,7 @@ const deliverToIframe = (data) => {
   }
   await Promise.all(inflight)
   assert.equal(iframeWindow.__FDE2E_MINIAPP_NOTICE_PENDING__.inFlight, 0, 'inFlight reset after results')
-  console.log('OK 1: runtime v6 FDE2E_HOST.notify v2 校验/协议/notice-result/并发上限')
+  console.log('OK 1: runtime v7 FDE2E_HOST.notify v3 校验/协议/notice-result/并发上限')
 }
 
 // ---------------------------------------------------------------------------
@@ -403,7 +416,7 @@ const deliverToIframe = (data) => {
   deliverToIframe({ type: 'fde2e:miniapp:identity', instanceId: 'x'.repeat(65) })
   assert.equal(iframeWindow.FDE2E_HOST.instanceId, '22222222-2222-4222-8222-222222222222', 'invalid identity ignored')
   // runtime 常量与版本
-  assert.equal(runtime.MINIAPP_RUNTIME_VERSION, 6, 'runtime version 6')
+  assert.equal(runtime.MINIAPP_RUNTIME_VERSION, 7, 'runtime version 7')
   assert.equal(runtime.MINIAPP_IDENTITY_MESSAGE, 'fde2e:miniapp:identity')
   console.log('OK 1b: runtime identity → FDE2E_HOST.instanceId（UUID）')
 }
@@ -424,10 +437,11 @@ const deliverToIframe = (data) => {
     requestId: 'n1-abc',
     notice: { app: 'a', instanceId: 'uuid-1', name: '黑方落子', description: desc, shortDescription: '黑方走马8进7', text: '黑方走马8进7', command: 'cmd', kind: 'move' },
     run: false,
+    hidden: false,
   })
   // 缺省：kind=info、run=true、无 shortDescription/command/app/instanceId；text = description
   const minimal = bridge.parseNoticeMessage({ type: 'fde2e:miniapp:notice', requestId: 'n2', notice: { name: '事件', description: '完整描述' } })
-  assert.deepEqual(minimal, { requestId: 'n2', notice: { name: '事件', description: '完整描述', text: '完整描述', kind: 'info' }, run: true })
+  assert.deepEqual(minimal, { requestId: 'n2', notice: { name: '事件', description: '完整描述', text: '完整描述', kind: 'info' }, run: true, hidden: false })
   // text 兜底：有 text 无 shortDescription → text；有 shortDescription → shortDescription
   const withText = bridge.parseNoticeMessage({ type: 'fde2e:miniapp:notice', requestId: 'n3', notice: { name: 'E', description: 'D', text: 'T' } })
   assert.equal(withText.notice.text, 'T')
@@ -435,6 +449,16 @@ const deliverToIframe = (data) => {
   const withShort = bridge.parseNoticeMessage({ type: 'fde2e:miniapp:notice', requestId: 'n4', notice: { name: 'E', description: 'D', text: 'T', shortDescription: 'S' } })
   assert.equal(withShort.notice.text, 'S')
   assert.equal(withShort.notice.shortDescription, 'S')
+  // 协议 v3：options.hidden true 解析；缺省 false；非布尔 → null
+  const hiddenTrue = bridge.parseNoticeMessage({ type: 'fde2e:miniapp:notice', requestId: 'n5', notice: { name: 'E', description: 'D' }, options: { hidden: true } })
+  assert.equal(hiddenTrue.hidden, true, 'bridge parses options.hidden true')
+  assert.equal(hiddenTrue.run, true, 'hidden independent of run (run default true)')
+  assert.equal(minimal.hidden, false, 'bridge hidden defaults false')
+  const hiddenRunFalse = bridge.parseNoticeMessage({ type: 'fde2e:miniapp:notice', requestId: 'n6', notice: { name: 'E', description: 'D' }, options: { run: false, hidden: true } })
+  assert.equal(hiddenRunFalse.hidden, true)
+  assert.equal(hiddenRunFalse.run, false)
+  assert.equal(bridge.parseNoticeMessage({ type: 'fde2e:miniapp:notice', requestId: 'n7', notice: { name: 'E', description: 'D' }, options: { hidden: 'yes' } }), null, 'bridge rejects non-boolean hidden')
+  assert.equal(bridge.parseNoticeMessage({ type: 'fde2e:miniapp:notice', requestId: 'n8', notice: { name: 'E', description: 'D' }, options: { hidden: 1 } }), null, 'bridge rejects numeric hidden')
   // 非法形状（v2：缺 name/description 一律拒绝；旧 title/text 字段不再兼容）
   const invalidBridge = [
     null,
@@ -459,6 +483,7 @@ const deliverToIframe = (data) => {
     { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { name: 'x', description: 'y', instanceId: 'i'.repeat(65) } },
     { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { name: 'x', description: 'y', kind: 'bogus' } },
     { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { name: 'x', description: 'y' }, options: { run: 'no' } },
+    { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { name: 'x', description: 'y' }, options: { hidden: 'no' } },
     { type: 'fde2e:miniapp:notice', requestId: 'ok', notice: { name: 'x', description: 'y' }, options: [] },
   ]
   for (const bad of invalidBridge) {
@@ -501,7 +526,7 @@ const deliverToIframe = (data) => {
     error: 'HOST_UNAVAILABLE',
   })
   assert.equal(bridge.buildNoticeResultMessage({ requestId: '', ok: false }), null)
-  console.log('OK 2: bridge parseNoticeMessage(v2)/parseNoticeResult/buildNoticeResultMessage/parseActions title+shortDescription')
+  console.log('OK 2: bridge parseNoticeMessage(v3, hidden)/parseNoticeResult/buildNoticeResultMessage/parseActions title+shortDescription')
 }
 
 // ---------------------------------------------------------------------------
@@ -900,6 +925,65 @@ assert.deepEqual(miniappTools.toolRuntimeArgs('html_type', { instanceId: 'u1', v
 }
 
 // ---------------------------------------------------------------------------
+// 5b. protocol v3 options.hidden：写会话 + 触发模型 + 投影不变，但 UI 层过滤（不渲染卡片）
+// ---------------------------------------------------------------------------
+{
+  chatStore.selectSession(S1)
+  requests.length = 0
+  frameS2.posted.length = 0
+  nextResponse = () => sseResponse(sseFrames('隐藏通知回合回复'))
+  const hiddenName = '轮到白方落子'
+  const hiddenDesc = '当前棋盘（B=黑，W=白，.=空）：\nrow 00: .......'
+  const hiddenCmd = '请调用 app_xxx_place 语义工具落子'
+  hostWindow.dispatchEvent({
+    type: 'message',
+    source: frameS2,
+    data: {
+      type: 'fde2e:miniapp:notice',
+      requestId: 'n-hidden-1',
+      notice: { app: 'gomoku-3d', name: hiddenName, description: hiddenDesc, shortDescription: '轮到白方落子 · 第 2 手', command: hiddenCmd, kind: 'move' },
+      options: { run: true, hidden: true },
+    },
+  })
+  for (let i = 0; i < 120 && !frameS2.posted.some((m) => m.type === 'fde2e:miniapp:notice-result' && m.requestId === 'n-hidden-1'); i += 1) {
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  const hiddenRes = frameS2.posted.find((m) => m.type === 'fde2e:miniapp:notice-result' && m.requestId === 'n-hidden-1')
+  assert.ok(hiddenRes, 'hidden notice-result posted')
+  assert.equal(hiddenRes.ok, true, JSON.stringify(hiddenRes))
+  assert.equal(hiddenRes.result.sessionId, S2, 'hidden notice runs in instance owner session S2')
+  assert.equal(requests.length, 1, 'hidden + run:true still triggers model turn')
+  const hiddenBody = requests[0].body
+  const hiddenLastUser = hiddenBody.messages.filter((m) => m.role === 'user').at(-1)
+  const hiddenText = typeof hiddenLastUser.content === 'string'
+    ? hiddenLastUser.content
+    : hiddenLastUser.content.filter((b) => b.type === 'text').map((b) => b.text).join('')
+  assert.equal(
+    hiddenText,
+    `[FROM app:玄枰 · 3D 中国象棋] ${hiddenName}｜${hiddenDesc}\n[实例] ${instS2}\n[指令] ${hiddenCmd}`,
+    'hidden notice model projection unchanged (FROM app + name｜description + [实例] + [指令])'
+  )
+  const hiddenMsg = chat.getState().sessionCache[S2].messages.find((m) => m.role === 'user' && m.notice?.name === hiddenName)
+  assert.ok(hiddenMsg, 'hidden notice written as UserMessage.notice')
+  assert.equal(hiddenMsg.notice.hidden, true, 'UserMessage.notice.hidden === true')
+  assert.equal(hiddenMsg.role, 'user')
+  // 普通（非 hidden）notice 不带 hidden 字段（保持既有记录形态）
+  const plainMsg = chat.getState().sessionCache[S2].messages.find((m) => m.role === 'user' && m.notice?.name === '仅卡片通知')
+  assert.ok(plainMsg && !('hidden' in plainMsg.notice), 'non-hidden notice has no hidden field')
+  // UI 层过滤静态断言：MessageList 过滤 hidden 通知；MiniAppNoticeCard 防御
+  const messageListSource = readFileSync(path.join(root, 'src/components/messages/MessageList.tsx'), 'utf8')
+  const cardSource = readFileSync(path.join(root, 'src/components/messages/MiniAppNoticeCard.tsx'), 'utf8')
+  assert.ok(messageListSource.includes('message.notice?.hidden === true'), 'MessageList filters hidden notice messages')
+  assert.ok(/role === 'user' && message\.notice\?\.hidden === true/.test(messageListSource), 'MessageList filter targets user hidden notices')
+  assert.ok(cardSource.includes('if (notice.hidden)'), 'MiniAppNoticeCard defensive hidden guard')
+  assert.ok(cardSource.includes('return null'), 'MiniAppNoticeCard returns null when hidden')
+  // 模型上下文/分支逻辑未改：branches.ts 不引用 notice.hidden
+  const branchesSource = readFileSync(path.join(root, 'src/services/chat/branches.ts'), 'utf8')
+  assert.equal(branchesSource.includes('notice.hidden'), false, 'branches.ts untouched by hidden filter')
+  console.log('OK 5b: options.hidden 写会话/投影不变/触发模型 + UI 层过滤（MessageList/Card 静态断言）')
+}
+
+// ---------------------------------------------------------------------------
 // 6. 非法 notice 消息：host 丢弃 + 回 CHAT_FAILED（不写入会话）
 // ---------------------------------------------------------------------------
 {
@@ -1239,5 +1323,5 @@ assert.deepEqual(miniappTools.toolRuntimeArgs('html_type', { instanceId: 'u1', v
 }
 
 globalThis.fetch = async () => new Response(JSON.stringify({}), { status: 200 })
-console.log('PROBE PASS: agent-games（runtime v6 notice v2/identity/卡片/运行实例 UUID 路由/会话忙/停止中止/串行排队）全部通过')
+console.log('PROBE PASS: agent-games（runtime v7 notice v3=options.hidden/identity/卡片/运行实例 UUID 路由/会话忙/停止中止/串行排队）全部通过')
 process.exit(0)

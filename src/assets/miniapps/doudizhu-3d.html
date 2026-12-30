@@ -6801,13 +6801,13 @@ html.is-embedded .app {
   async function requestNotifyAction(game, actor) {
     const command = buildAiNoticeCommand(game, actor);
     const isBidding = game.phase === "bidding";
-    const name = seatName(actor) + (isBidding ? "叫分" : "出牌");
+    const name = "轮到" + seatName(actor) + (isBidding ? "叫分" : "出牌");
     const shortDesc = "轮到" + seatName(actor) + (isBidding ? "叫分 · 当前最高 " + game.highestBid + " 分" : "出牌 · 手牌 " + game.hands[actor].length + " 张");
-    const desc = shortDesc + "（" + seatName(actor) + "为智能体（AI））；各座位手牌 " + game.hands.map((hand, seat) => seatName(seat) + " " + hand.length + " 张").join("、") + (game.lastPlay ? "；上一手 " + seatName(game.lastPlay.seat) + " " + comboLabel(game.lastPlay.combo) : "");
+    const desc = shortDesc + "；各座位手牌 " + game.hands.map((hand, seat) => seatName(seat) + " " + hand.length + " 张").join("、") + (game.lastPlay ? "；上一手 " + seatName(game.lastPlay.seat) + " " + comboLabel(game.lastPlay.combo) : "");
     const payload = { app: "doudizhu-3d", name, shortDescription: shortDesc, description: desc, text: shortDesc, kind: "move", command };
     const id = currentInstanceId();
     if (id) payload.instanceId = id;
-    await window.FDE2E_HOST.notify(payload);
+    await window.FDE2E_HOST.notify(payload, { hidden: true });
   }
   function runLocalAi(actor, snapshot) {
     if (snapshot !== state.game) return;
