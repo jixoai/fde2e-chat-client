@@ -881,7 +881,7 @@ const MessageBubble = ({
               </Button>
             </>
           ) : null}
-          {/* P1-1：sending 态禁止编辑/撤回/删除（等待 ack 后再操作，避免日志链分叉） */}
+          {/* P1-1/P1-新A：sending 或 failed（含 NO_ACK）态禁止编辑；撤回/删除仅在非 sending/failed 时显示（避免 seq=1 链分叉） */}
           {message.state !== 'failed' && message.state !== 'sending' && message.type === 'text' ? (
             <IconButton
               icon={<IconEditOutline16 />}
@@ -891,7 +891,7 @@ const MessageBubble = ({
               onClick={() => setEditingId(message.id)}
             />
           ) : null}
-          {message.state !== 'sending' ? (
+          {message.state !== 'sending' && message.state !== 'failed' ? (
             <>
               <IconButton
                 icon={<IconRecallOutline16 />}

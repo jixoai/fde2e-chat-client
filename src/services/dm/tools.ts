@@ -166,7 +166,10 @@ const sendResultPayload = (result: DmSendResult) => {
   // P2-7：已投递但未收 ack（state=sending）时 ok:true + pendingAck:true（与工具描述一致），
   // 不是失败，避免 AI 误判为失败去 retryMessage（会命中 E_STATE）。
   const pendingAck = result.ok !== true && result.message.state === 'sending'
-  const ok = failed ? false : result.ok === true || pendingAck
+  // P2-新B：消息状态已确定（sent/read/deleted/recalled）但仍有未送达续写日志（部分成功）→
+  // ok:true + pendingDelivery:true + reason:'WAITING_DELIVERY'；不是失败（可稍后再 retry/flush）。
+  const pendingDelivery = result.pendingDelivery === true
+  const ok = failed ? false : result.ok === true || pendingAck || pendingDelivery
   return {
     ok,
     message: {
@@ -176,6 +179,7 @@ const sendResultPayload = (result: DmSendResult) => {
     },
     ...(reason ? { reason } : {}),
     ...(pendingAck ? { pendingAck: true } : {}),
+    ...(pendingDelivery ? { pendingDelivery: true } : {}),
     // 仅真正 failed 时给出错误码；在线已投递但尚未收到 ack（state=sending, reason=WAITING_ACK）
     // 不是错误（对端在线，回执可稍后到达或 8s 后转 failed/NO_ACK）。
     ...(failed
@@ -208,7 +212,7 @@ export const createDmTools = (): WebMcpTool[] => {
       name: 'contacts_list',
       source: 'contacts',
       description:
-        '列出本地联系人（IndexedDB fde2e-dm.contacts；服务端不存联系人关系）。返回 {items:[{accountId,username,displayName,keyFingerprint,remark?,createdAt}],total}。',
+        '列出本地联系人（IndexedDB fde2e-dm:<ownerAccountId>.contacts；服务端不存联系人关系）。返回 {items:[{accountId,username,displayName,keyFingerprint,remark?,createdAt}],total}。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true },
       execute: async () => {
@@ -540,7 +544,7 @@ export const createDmTools = (): WebMcpTool[] => {
       name: 'dm_retry_message',
       source: 'dm',
       description:
-        '重试发送失败的本人消息（同一 messageId/锚点 + 所有未送达的后续日志经临时中继重发）；也用于已 sent/read 但存在未送达状态日志（离线时编辑/删除/撤回/已读回执）的消息补发。参数 messageId。仅 out 消息可重试（否则 E_FORBIDDEN）；无失败且无未送达日志时 E_STATE。返回同 dm_send_message（{ok,message:{id,state,failedReason?},reason?}）。',
+        '重试发送失败的本人消息（同一 messageId/锚点 + 所有未送达的后续日志经临时中继重发）；也用于已 sent/read 但存在未送达状态日志（离线时编辑/删除/撤回/已读回执）的消息补发。参数 messageId。仅 out 消息可重试（否则 E_FORBIDDEN）；无失败且无未送达日志时 E_STATE。返回同 dm_send_message（{ok,message:{id,state,failedReason?},reason?,pendingAck?,pendingDelivery?}）；消息状态已确定但仍存在未送达状态日志时 ok:true + pendingDelivery:true + reason:"WAITING_DELIVERY"（稍后再重试/自动 flush 即可）。',
       inputSchema: {
         type: 'object',
         properties: { messageId: { type: 'string', minLength: 1, maxLength: 200 } },

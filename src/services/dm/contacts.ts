@@ -1,6 +1,6 @@
 /**
  * 联系人目录与身份二维码（change chat-contacts-e2ee-messaging）：
- * - 联系人关系只存本地 IndexedDB（fde2e-dm.contacts），服务端不存关系；
+ * - 联系人关系只存本地 IndexedDB（fde2e-dm:<ownerAccountId>.contacts），服务端不存关系；
  * - 身份二维码载荷 v1：`{v:1, kind:'fde2e-contact', accountId, username, displayName?,
  *   publicKeyEnc, publicKeySign, keyFingerprint}`（本地渲染用 qrcode-generator，UI 负责）；
  * - 加好友：二维码（纯本地校验）或按 accountId/username 走 /api/chat/trade/lookup 取 accountId

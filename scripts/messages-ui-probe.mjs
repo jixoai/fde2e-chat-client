@@ -260,6 +260,7 @@ assert.ok(allDmUi.includes('listMiniApps'), '小程序选择器应读取本地�
 // P1-1：sending 态隐藏/禁用编辑/撤回/删除按钮
 const panelSrc = readDm('MessagesPanel.tsx')
 assert.ok(panelSrc.includes("message.state !== 'sending'"), 'P1-1 panel hides edit/recall/delete during sending')
+assert.ok(panelSrc.includes("message.state !== 'sending' && message.state !== 'failed'"), 'P1-新A panel hides recall/delete during failed (e.g. NO_ACK)')
 assert.ok(
   !/message\.state !== 'failed' && message\.type === 'text'/.test(panelSrc) ||
     panelSrc.includes("message.state !== 'failed' && message.state !== 'sending' && message.type === 'text'"),

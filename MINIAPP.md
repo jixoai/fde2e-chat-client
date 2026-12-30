@@ -671,7 +671,7 @@ unknown signers and bad signatures; receiver applies state only after verificati
 
 ### DM service (`src/services/dm/`)
 
-- IndexedDB `fde2e-dm` (v1) stores: `contacts` (key accountId), `threads` (key
+- IndexedDB `fde2e-dm:<ownerAccountId>` (v1, per signed-in account) stores: `contacts` (key accountId), `threads` (key
   accountId; lastMessageAt/lastPreview/unread), `messages` (key id; index threadId/
   createdAt; state sending/sent/read/failed/deleted/recalled), `logs` (key
   `messageId:seq`; records + `delivered`), `inbox` (relay frames received while locked).

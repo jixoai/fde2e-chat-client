@@ -1365,8 +1365,18 @@ const requireOwnOutMessage = async (
   if (message.state === 'sending') {
     throw new DmError('E_STATE', '消息正在发送中，请等待送达后再操作')
   }
-  if (action !== 'delete' && action !== 'recall' && message.state === 'failed') {
+  if (action === 'edit' && message.state === 'failed') {
     throw new DmError('E_STATE', '发送失败的消息不能编辑，请先重试或删除')
+  }
+  if (message.state === 'failed') {
+    // P1-新A：failed 但锚点可能已被对端收到（NO_ACK 或锚点 delivered=true）时，对端很可能已签署
+    // seq=1 sent；此时追加本地 seq=1 的 delete/recall 会与对端 sent 碰撞，导致双端链分叉与撤回失效。
+    const logs = await loadStoredLogs(messageId)
+    const anchor = logs.find((log) => log.seq === 0 && log.type === 'anchor')
+    const ackUncertain = message.failedReason === 'NO_ACK' || anchor?.delivered === true
+    if (ackUncertain) {
+      throw new DmError('E_STATE', '消息可能已被对方收到但未确认送达，请先重试确认后再操作')
+    }
   }
   const contact = await dbGetContact(message.threadId)
   if (!contact) {
@@ -1452,9 +1462,10 @@ export const markThreadRead = async (
         continue
       }
       const at = nowIso()
-      let appended: { record: DmLogRecord }
       try {
-        appended = await appendOwnLog({
+        // P1-新B：新 read 日志先落盘为 delivered:false（不直接发送）；随后统一按 seq 顺序 flush，
+        // 若此前仍有未送达的 sent ack 等日志，本 read 会排在它们之后发送，不会出现 seq gap。
+        await appendOwnLog({
           message,
           keys: keysNow,
           ownAccountId,
@@ -1462,22 +1473,17 @@ export const markThreadRead = async (
           type: 'read',
           payload: { at },
         })
+        count += 1
       } catch (error) {
         dmSetError(error instanceof Error ? error.message : '追加已读日志失败')
-        continue
-      }
-      count += 1
-      const frame = buildFrame('dm.read', message.id, ownAccountId, contactId, {
-        log: appended.record,
-      })
-      const relayed = await sendRelayFrame(contactId, frame)
-      if (relayed.delivered) {
-        await markLogDelivered(message.id, appended.record.seq, true)
       }
     }
-    // P1-2：已存在 read 日志但 delivered:false（当时对方离线）→ 补发
+    // P1-2 / P1-新B：按 seq 升序补发本线程所有 in 消息的未送达续写日志（含 sent ack 与刚追加的 read）
     if (contact) {
       for (const message of messages) {
+        if (isClearedState(message.state) || message.state === 'failed' || message.state === 'sending') {
+          continue
+        }
         const logsNow = await loadStoredLogs(message.id)
         if (pendingContinuationLogs(logsNow, message.direction).length > 0) {
           await flushMessageContinuationLogs({
@@ -1514,7 +1520,7 @@ export const editMessage = async (messageId: string, text: string): Promise<{ ok
     }
     const envelopeHash = computeEnvelopeHash(envelope)
     const at = nowIso()
-    const appended = await appendOwnLog({
+    await appendOwnLog({
       message,
       keys,
       ownAccountId,
@@ -1540,13 +1546,13 @@ export const editMessage = async (messageId: string, text: string): Promise<{ ok
         unread: thread.unread,
       })
     }
-    const frame = buildFrame('dm.edit', messageId, ownAccountId, contact.accountId, {
-      log: appended.record,
+    // P1-新B：新增 edit 日志后按 seq 顺序 flush（若此前有未送达日志，先补发旧的；旧日志未送达时不发送新日志，
+    // 避免对端 seq gap 拒收后新日志被标 delivered 而永久丢失）。返回值不阻塞本地状态（already updated）。
+    await flushMessageContinuationLogs({
+      message: updated,
+      contactId: contact.accountId,
+      ownAccountId,
     })
-    const relayed = await sendRelayFrame(contact.accountId, frame)
-    if (relayed.delivered) {
-      await markLogDelivered(messageId, appended.record.seq, true)
-    }
     await refreshThreadMessages(message.threadId)
     await refreshDmStore()
     return { ok: true, message: updated }
@@ -1563,7 +1569,7 @@ const mutateMessageState = async (
       type === 'delete' ? 'delete' : 'recall'
     )
     const at = nowIso()
-    const appended = await appendOwnLog({
+    await appendOwnLog({
       message,
       keys,
       ownAccountId,
@@ -1578,13 +1584,12 @@ const mutateMessageState = async (
     }
     await dbPutMessage(updated)
     clearAckTimer(messageId)
-    const frame = buildFrame(type === 'delete' ? 'dm.delete' : 'dm.recall', messageId, ownAccountId, contact.accountId, {
-      log: appended.record,
+    // P1-新B：delete/recall 新日志按 seq 顺序 flush（有更早未送达日志时先补发旧的，不跳过它们直接发新日志）
+    await flushMessageContinuationLogs({
+      message: updated,
+      contactId: contact.accountId,
+      ownAccountId,
     })
-    const relayed = await sendRelayFrame(contact.accountId, frame)
-    if (relayed.delivered) {
-      await markLogDelivered(messageId, appended.record.seq, true)
-    }
     await refreshThreadMessages(message.threadId)
     await refreshDmStore()
     return { ok: true, message: updated }
@@ -1605,16 +1610,21 @@ export const recallMessage = (messageId: string): Promise<{ ok: boolean; message
  * - in 消息的 `sent` 是本地接收方回执（ack 发送失败时需补发）。
  */
 const pendingContinuationLogs = (logs: StoredDmLog[], direction: DmMessage['direction']): StoredDmLog[] =>
-  logs.filter(
-    (log) =>
-      log.seq > 0 &&
-      log.delivered !== true &&
-      !(direction === 'out' && log.type === 'sent')
-  )
+  logs
+    .filter(
+      (log) =>
+        log.seq > 0 &&
+        log.delivered !== true &&
+        !(direction === 'out' && log.type === 'sent')
+    )
+    .sort((a, b) => a.seq - b.seq)
 
 /**
- * 重发一条消息的所有未送达续写日志（read/edit/delete/recall）。返回成功投递条数。
- * 仅当对方在线（relay delivered）才标 delivered=true；否则保留 delivered:false，后续可再 flush。
+ * P1-新B：按 seq 严格升序补发未送达续写日志（read/edit/delete/recall；in 消息还含 sent ack）。
+ * - 发送前门控：该 seq 之前的所有日志必须 delivered===true；遇到第一条未投递即停止，不发送后续 seq
+ *   （对端 verifyAppendingLog 要求 prevHash 连续，gap 会静默拒收并让后发日志永远丢失）；
+ * - 仅当 relay delivered 才标 delivered=true；失败保留 delivered:false，交给下一次按序 flush。
+ * 返回 `{ sent, pending }`（pending=仍未送达的续写日志数）。
  */
 const flushMessageContinuationLogs = async (params: {
   message: DmMessage
@@ -1624,20 +1634,42 @@ const flushMessageContinuationLogs = async (params: {
 }): Promise<{ sent: number; pending: number }> => {
   const { message, contactId, ownAccountId } = params
   const logs = params.logs ?? (await loadStoredLogs(message.id))
-  const pending = pendingContinuationLogs(logs, message.direction)
+  const sorted = [...logs].sort((a, b) => a.seq - b.seq)
   let sent = 0
-  for (const log of pending) {
+  let pending = 0
+  let blocked = false
+  for (const log of sorted) {
+    if (log.seq === 0) {
+      continue
+    }
+    if (log.delivered === true) {
+      continue
+    }
+    // out 消息的 sent 由对端签，不可由本地重发；若未送达（异常态）后续日志也不能乱序发送
+    if (message.direction === 'out' && log.type === 'sent') {
+      blocked = true
+      continue
+    }
+    if (blocked) {
+      pending += 1
+      continue
+    }
     const frame = buildFrameFromLog(message, ownAccountId, contactId, stripStoredLog(log))
     if (!frame) {
+      blocked = true
+      pending += 1
       continue
     }
     const relayed = await sendRelayFrame(contactId, frame)
     if (relayed.delivered) {
       await markLogDelivered(message.id, log.seq, true)
       sent += 1
+    } else {
+      blocked = true
+      pending += 1
     }
   }
-  return { sent, pending: pending.length - sent }
+  return { sent, pending }
 }
 
 /**
@@ -1764,23 +1796,14 @@ export const retryMessage = async (messageId: string): Promise<DmSendResult> => 
       if (current.state === 'sending') {
         scheduleAckTimeout(messageId)
       }
-      // 重发所有未送达的续写日志（read/edit/delete/recall；sent 由接收方回 ack 不需要重发）
-      for (const log of logs) {
-        if (log.seq === 0) {
-          continue
-        }
-        if (log.delivered === true) {
-          continue
-        }
-        const frame = buildFrameFromLog(message, ownAccountId, contact.accountId, stripStoredLog(log))
-        if (!frame) {
-          continue
-        }
-        const relayed = await sendRelayFrame(contact.accountId, frame)
-        if (relayed.delivered) {
-          await markLogDelivered(messageId, log.seq, true)
-        }
-      }
+      // 重发所有未送达的续写日志（read/edit/delete/recall；sent 由接收方回 ack 不需要重发），
+      // P1-新B：严格按 seq 升序门控，遇到第一条未送达即停止，不跳过它发送后续 seq。
+      await flushMessageContinuationLogs({
+        message,
+        contactId: contact.accountId,
+        ownAccountId,
+        logs,
+      })
       current = (await dbGetMessage(messageId)) as DmMessage
       await refreshThreadMessages(contact.accountId)
       await refreshDmStore()

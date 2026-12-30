@@ -1,6 +1,6 @@
 /**
  * DM / 联系人数据模型（change chat-contacts-e2ee-messaging）。
- * 仅本地 IndexedDB `fde2e-dm`（v1）存储；服务端不存联系人关系与消息正文。
+ * 仅本地 IndexedDB `fde2e-dm:<ownerAccountId>`（v1，按登录账号分库）存储；服务端不存联系人关系与消息正文。
  */
 import type { Envelope, DmLogRecord, DmLogType } from '../e2ee/index.js'
 

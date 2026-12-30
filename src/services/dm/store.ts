@@ -3,7 +3,7 @@
  *
  * 形状：`{contacts, threads, messages, activeContactId, loading, lastError, inboxCount, version}`。
  * `messages` 以联系人 accountId（threadId）为键；仅缓存当前/最近加载的线程消息
- * （actions 与 setActiveContact 会刷新）。所有持久数据在 IndexedDB `fde2e-dm`。
+ * （actions 与 setActiveContact 会刷新）。所有持久数据在 IndexedDB `fde2e-dm:<ownerAccountId>`（按登录账号分库）。
  */
 import { create } from 'zustand'
 import { dbGetAllContacts, dbGetAllInbox, dbGetAllMessages, dbGetAllThreads } from './dmDb.js'

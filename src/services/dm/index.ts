@@ -1,6 +1,6 @@
 /**
  * DM 服务层公开 API 汇总（供 UI 子代理与工具层使用）：
- * - contacts：联系人目录 + 身份二维码（IndexedDB fde2e-dm.contacts，服务端不存关系）
+ * - contacts：联系人目录 + 身份二维码（IndexedDB fde2e-dm:<ownerAccountId>.contacts，服务端不存关系）
  * - service：发送/接收/状态机/日志链验证/重试/已读/编辑/删除/撤回/锁定 inbox
  * - store：zustand useDmStore（供 UI 订阅）
  * - api：message-keys 与 dm relay/online HTTP 端点
