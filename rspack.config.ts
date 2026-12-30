@@ -41,8 +41,7 @@ const deriveHiveOrigin = (chatConfigUrl: string): string => {
 
 export const createConfig = ({
   apiOrigin = process.env.API_ORIGIN ?? 'https://fde2e.aiweb.xin',
-  chatConfigUrl =
-    process.env.CHAT_CONFIG_URL ?? 'https://hive.fde2e.com/api/chat/public-config',
+  chatConfigUrl = process.env.CHAT_CONFIG_URL ?? 'https://hive.fde2e.com/api/chat/public-config',
   hiveApiOrigin = process.env.HIVE_API_ORIGIN ?? deriveHiveOrigin(chatConfigUrl),
   devServer,
 }: ConfigOptions = {}): Configuration => ({
@@ -90,6 +89,8 @@ export const createConfig = ({
       },
       { test: /\.(woff2?|ttf)$/, type: 'asset/resource' },
       { test: /\.(png|webp|svg)$/, type: 'asset/resource' },
+      // Biome WASM（WASM 由 Worker 内 fetch 加载，asset/resource 产出带 hash 的 URL 资产）
+      { test: /\.wasm$/, type: 'asset/resource' },
       { test: /\.html$/, exclude: /[\\/]src[\\/]index\.html$/, type: 'asset/source' },
     ],
   },
