@@ -2,7 +2,7 @@ import clsx from 'clsx'
 import { memo, useCallback, useId, useState, type ReactElement } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
-  focusMiniAppInstance,
+  requestMiniAppFocus,
   getSessionInstances,
   setMiniAppPanelOpen,
   useMiniApp,
@@ -66,7 +66,7 @@ const MiniAppNoticeCardBody = memo(function MiniAppNoticeCardBody({
     if (!instance) {
       return
     }
-    if (focusMiniAppInstance(instance.instanceId)) {
+    if (requestMiniAppFocus(instance.instanceId)) {
       setMiniAppPanelOpen(true)
     }
   }, [sessionId, notice.instanceId, notice.app])

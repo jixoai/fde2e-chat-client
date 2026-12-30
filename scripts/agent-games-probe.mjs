@@ -1326,7 +1326,10 @@ assert.deepEqual(miniappTools.toolRuntimeArgs('html_type', { instanceId: 'u1', v
   assert.ok(!/[^a-z-]id="miniapp-notice-description"/.test(cardSource), 'no static description id (uses descriptionId)')
   // 整卡聚焦：UUID 优先（instanceId），否则 appId
   assert.ok(cardSource.includes('notice.instanceId'), 'card focus resolves by instanceId UUID first')
-  assert.ok(cardSource.includes('focusMiniAppInstance'), 'card focuses instance')
+  assert.ok(
+    cardSource.includes('requestMiniAppFocus'),
+    'card issues explicit focus request (focusNonce consumed by panel → select tab + exit list)'
+  )
   assert.ok(cardSource.includes('setMiniAppPanelOpen(true)'), 'card opens panel on focus')
   assert.ok(cardSource.includes("item.instanceId === notice.instanceId"), 'clickable probes instanceId when present')
   assert.ok(cardSource.includes('role="button"'), 'card is clickable role button (no nested interactive inside)')

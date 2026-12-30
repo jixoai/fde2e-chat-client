@@ -1664,7 +1664,26 @@ module.exports = {
   assert.equal(host.useMiniApp.getState().panelOpen, false, 'direct runMiniAppInSession does not open panel')
   host.stopAllMiniApps()
   host.setMiniAppPanelOpen(false)
-  console.log('OK 21: miniapp_run 激活对应会话面板（panelOpen + 切 activeId + 聚焦实例；幂等/失败路径）')
+  // P2-1（复核）：同一实例重复激活也自增 focusNonce（面板据此重新选 tab/退出列表），
+  // focusedInstanceId 同值时 nonce 仍变化；普通 focusMiniAppInstance 不增 nonce
+  {
+    const rec = { id: 'focus-nonce', name: 'fn', html: '', injectedHtml: '', originalHash: 'h', injectedHash: 'h', runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 }
+    chatStore.selectSession(SA)
+    const r = await host.runMiniAppInSession('focus-nonce', SA, { record: rec })
+    assert.equal(r.ok, true)
+    const nonce0 = host.useMiniApp.getState().focusNonce
+    assert.equal(host.focusMiniAppInstance(r.instanceId), true)
+    assert.equal(host.useMiniApp.getState().focusNonce, nonce0, 'plain focusMiniAppInstance does not bump focusNonce')
+    assert.equal(host.requestMiniAppFocus(r.instanceId), true)
+    assert.equal(host.useMiniApp.getState().focusNonce, nonce0 + 1, 'requestMiniAppFocus bumps focusNonce')
+    assert.equal(host.useMiniApp.getState().focusedInstanceId, r.instanceId)
+    assert.equal(host.requestMiniAppFocus(r.instanceId), true)
+    assert.equal(host.useMiniApp.getState().focusNonce, nonce0 + 2, 'same-instance repeat activation bumps focusNonce again')
+    assert.equal(host.requestMiniAppFocus('no-such-id'), false)
+    assert.equal(host.useMiniApp.getState().focusNonce, nonce0 + 2, 'failed focus does not bump nonce')
+    host.stopAllMiniApps()
+  }
+  console.log('OK 21: miniapp_run 激活对应会话面板（panelOpen + 切 activeId + 聚焦实例/focusNonce；幂等/失败路径）')
 }
 
 globalThis.fetch = baseFetch

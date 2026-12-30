@@ -1302,6 +1302,11 @@ const HTML_EDIT = `<!doctype html>
   assert.deepEqual(panelLayout.resolvePanelBounds(700), { min: 320, max: 340 })
   assert.deepEqual(panelLayout.resolvePanelBounds(500), { min: 320, max: 320 }, 'narrow → max==min')
   assert.deepEqual(panelLayout.resolvePanelBounds(NaN), { min: 320, max: 320 }, 'invalid → fallback available 680 (min+main)')
+  // 口径（复核 P2-5）：可用宽 ≥ 680 时保证主列 ≥ 360（680 恰为边界：max=320 → main=360）；
+  // 可用宽不足 680 时最小面板 320 优先，主列可低于 360（539 → 主列约 219）
+  assert.deepEqual(panelLayout.resolvePanelBounds(680), { min: 320, max: 320 }, 'available 680 boundary → max=320, main=360')
+  assert.deepEqual(panelLayout.resolvePanelBounds(960), { min: 320, max: 600 }, 'available 960 → max=min(768,600)=600, main=360')
+  assert.deepEqual(panelLayout.resolvePanelBounds(539), { min: 320, max: 320 }, 'available 539 (<680) → 320 min priority, main ~219 (<360)')
   // clamp：低于最小 → 320；高于最大 → max；非有限 → 默认；±Infinity → min/max
   assert.equal(panelLayout.clampPanelWidth(100, 1440, 1440), 320, 'below min clamps to 320')
   assert.equal(panelLayout.clampPanelWidth(2000, 1440, 1440), 1080, 'above max clamps to 1080')

@@ -367,7 +367,14 @@ try {
   assert.equal(resizerAria.orientation, 'vertical')
   assert.equal(resizerAria.min, 320)
   assert.equal(resizerAria.max, initial.expectedMax, 'aria-valuemax 等于可用宽度推导的 max')
-  assert.equal(resizerAria.max, 819, '1440 窗口（侧栏 261 → available 1179）→ max=min(943,819)=819')
+  assert.ok(
+    initial.available > 0 && Math.abs(initial.expectedMax - Math.max(320, Math.min(Math.floor(initial.available * 0.8), Math.floor(initial.available - 360)))) <= 1,
+    `expectedMax 由 DOM 可用宽推导（available=${initial.available}, expectedMax=${initial.expectedMax}）`
+  )
+  assert.ok(
+    initial.available >= 480 && resizerAria.max > 320,
+    `1440 窗口下可用宽足够，max 应大于 min（available=${initial.available}, max=${resizerAria.max}）`
+  )
   assert.equal(resizerAria.now, 480)
   assert.equal(resizerAria.tabIndex, 0, 'resizer 可聚焦')
   assert.equal(resizerAria.controls, 'miniapp-panel')
@@ -474,7 +481,8 @@ try {
   const clampedMax = await panelMetrics()
   assert.equal(clampedMax.width, clampedMax.expectedMax, `向左拖超过限制应 clamp 到 max=${clampedMax.expectedMax}（实际 ${clampedMax.width}）`)
   assert.equal(clampedMax.stored, String(clampedMax.expectedMax), 'clamp 后仍持久化 max')
-  // 聊天主列未被挤到 360px 以下：主列宽度 ≥ 360（content 宽 1440 - 面板 1080 = 360）
+  // 可用宽足够（1440 场景 available=1179 ≥ 680）时主列保持 ≥ 360：主列宽度 = available - max
+  // （可用宽不足 680 时最小面板 320 优先，主列可低于 360，见 panelLayout.ts 注释）
   const chatColumn = await evaluate(`(() => {
     const panel = document.querySelector('[data-testid="miniapp-panel"]');
     const siblings = [...(panel.parentElement ? panel.parentElement.children : [])].filter((el) => el !== panel);
@@ -608,7 +616,8 @@ try {
   }
   shotFiles.push(await screenshot('03-desktop-split-2-columns'))
 
-  // 新建实例默认激活最后一格（实例 2）；点击第一格应把 active 切到第一格（focus 高亮/aria-pressed 切换）
+  // 新建实例默认激活最后一格（实例 2）；点击第一格标题栏聚焦按钮应把 active 切到第一格
+  // （内容区被 frameHost 固定层 iframe 覆盖，指针事件落到 iframe 不会冒泡到格子，故不提供整格点击）
   const beforeFocus = await evaluate(`(() => {
     const cells = [...document.querySelectorAll('[data-testid="miniapp-split-cell"]')];
     return cells.map((el) => ({ id: el.getAttribute('data-instance-id'), active: el.getAttribute('data-active'), pressed: el.querySelector('[data-testid="miniapp-split-focus"]').getAttribute('aria-pressed') }));
@@ -652,13 +661,81 @@ try {
   await waitFor(`document.querySelector('[data-testid="miniapp-toggle-list"]')`, 6_000, 'toggle-list after reload')
   await clickTestId('miniapp-toggle-list')
   await waitFor(`document.querySelector('[data-testid="miniapp-presets"]')`, 8_000, 'list again after reload')
+  // P1：打开运行列表后注入一次 semantic 状态更新（instances 数组引用变化）→ 列表必须保持打开
+  {
+    const beforeList = await evaluate(`document.querySelector('[data-testid="miniapp-panel"]').getAttribute('data-show-list')`)
+    assert.equal(beforeList, '1', '列表已打开（data-show-list=1）')
+    const beforeStatuses = await evaluate(`document.querySelector('[data-testid="miniapp-panel"]').getAttribute('data-instance-statuses')`)
+    const injected = await evaluate(`(() => {
+      const holders = [...document.querySelectorAll('[data-testid="miniapp-frame-holder"]')];
+      if (!holders.length) return 0;
+      const first = holders[0];
+      const iframe = first.querySelector('iframe');
+      if (!iframe || !iframe.contentWindow) return -1;
+      try {
+        // 以 iframe 的 contentWindow 作为 source 向宿主派发一条合法 semantic 公告（等价于页面 runtime 上报），
+        // 宿主会 patchInstanceState → instances 数组引用变化；旧实现会立刻把运行列表关回实例视图
+        window.dispatchEvent(new MessageEvent('message', {
+          data: { type: 'fde2e:miniapp:semantic', version: 7, title: 'probe-semantic', actions: [], state: { seq: Date.now() } },
+          source: iframe.contentWindow,
+        }));
+        return 1;
+      } catch { return -2; }
+    })()`)
+    assert.equal(injected, 1, '注入 semantic 公告（模拟页面 runtime 上报）')
+    for (let i = 0; i < 80; i += 1) {
+      await sleep(100)
+      const statuses = await evaluate(`document.querySelector('[data-testid="miniapp-panel"]').getAttribute('data-instance-statuses')`)
+      if (statuses !== beforeStatuses) break
+    }
+    await sleep(300)
+    const afterList = await evaluate(`document.querySelector('[data-testid="miniapp-panel"]').getAttribute('data-show-list')`)
+    assert.equal(afterList, '1', 'semantic 状态更新后运行列表保持打开（焦点镜像 effect 不得因 instances 引用变化关闭列表）')
+    assert.ok(await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-presets"]'))`), '列表内容仍显示')
+  }
+  // P2-1（复核）：列表已打开且当前聚焦实例为同一实例时，再次 miniapp_run 同一 app（幂等重开）也必须
+  // 消费一次聚焦请求：选回该实例 tab 并退出运行列表
+  {
+    const sameApp = await evaluate(`(() => {
+      const iframe = document.querySelector('[data-testid="miniapp-frame-holder"] iframe');
+      const panel = document.querySelector('[data-testid="miniapp-panel"]');
+      return {
+        appId: iframe ? iframe.getAttribute('data-app-id') : '',
+        sessionId: panel ? panel.getAttribute('data-active-session') : '',
+        instanceId: iframe ? iframe.getAttribute('data-instance-id') : '',
+        hasModelContext: Boolean(document.modelContext && typeof document.modelContext.executeTool === 'function'),
+      };
+    })()`)
+    assert.ok(sameApp.appId && sameApp.sessionId, `可解析当前运行 app/session（${JSON.stringify(sameApp)}）`)
+    assert.equal(sameApp.hasModelContext, true, '页面暴露 document.modelContext 垫片')
+    const rerun = await evaluate(`document.modelContext.executeTool('miniapp_run', { id: ${JSON.stringify(sameApp.appId)}, sessionId: ${JSON.stringify(sameApp.sessionId)} }).then((r) => r ?? null, (e) => String(e))`)
+    assert.ok(rerun && rerun.ok === true, `同实例重复 miniapp_run 成功（${JSON.stringify(rerun)}）`)
+    assert.equal(rerun.instanceId, sameApp.instanceId, '幂等重开返回同一实例 UUID')
+    await sleep(300)
+    const afterRepeat = await evaluate(`(() => {
+      const panel = document.querySelector('[data-testid="miniapp-panel"]');
+      return {
+        showList: panel.getAttribute('data-show-list'),
+        selected: panel.getAttribute('data-selected-id'),
+        presets: Boolean(document.querySelector('[data-testid="miniapp-presets"]')),
+        slots: document.querySelectorAll('[data-testid="miniapp-instance"]').length,
+      };
+    })()`)
+    assert.equal(afterRepeat.showList, '0', '同实例重复激活退出运行列表（focusNonce 消费）')
+    assert.equal(afterRepeat.selected, sameApp.instanceId, '同实例重复激活重新选中该实例 tab')
+    assert.equal(afterRepeat.presets, false, '回到实例视图')
+    // 回到列表继续执行后续步骤（运行 math 预设形成第二个实例）
+    await clickTestId('miniapp-toggle-list')
+    await waitFor(`document.querySelector('[data-testid="miniapp-presets"]')`, 8_000, 'list again after repeat activation')
+  }
   await clickSelector('[data-testid="miniapp-preset-math-3d"] button')
   await waitFor(`document.querySelectorAll('[data-testid="miniapp-instance"]').length === 2`, 15_000, 'two instances after reload')
   await sleep(500)
   assert.equal(await evaluate(`document.querySelector('[data-testid="miniapp-panel"]').getAttribute('data-split')`), '1', '刷新后 split 持久化恢复')
   assert.equal(await evaluate(`document.querySelector('[data-testid="miniapp-panel"]').getAttribute('data-split-columns')`), '2', '刷新后 700px 并排 2 列')
 
-  // 窄窗口 800（available 800）：max=min(640, 440)=440；持久化 700 应被 clamp 到 440
+  // 窄窗口 800：available = 800 - 侧栏宽（DOM 动态，实际约 539）；max=min(80% 可用, 可用-360)=320；
+  // 持久化 700 应被 clamp 到当前窗口的 max（由 DOM expectedMax 推导，不写死）
   await send('Emulation.setDeviceMetricsOverride', { width: 800, height: 700, deviceScaleFactor: 1, mobile: false })
   await sleep(500)
   const narrowed = await panelMetrics()

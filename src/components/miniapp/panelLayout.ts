@@ -4,7 +4,9 @@
  * 语义：
  * - 默认宽度 min(480px, 42vw)（viewport 宽）；用户拖拽/键盘调整后的宽度存 localStorage；
  * - 最小 320px；最大 min(80% 可用宽度, 可用宽度 - 主内容最小 360px)（可用宽度=面板父容器 `.content`
- *   宽度，已扣除左侧栏；收起侧栏后最大宽度随之增大），保证聊天主列不被挤到 360px 以下；
+ *   宽度，已扣除左侧栏；收起侧栏后最大宽度随之增大）。**可用宽度 ≥ 680px（= 320 + 360）时**保证
+ *   聊天主列 ≥ 360px；可用宽度不足 680px 时「面板最小 320px」优先，主列可以低于 360px（例如 800
+ *   窗口 + 261 侧栏 → 可用约 539 → max = 320，主列约 219）；
  * - 非法/缺失的持久化值回退默认；所有入口都 clamp 到 [min,max]；
  * - 并排显示（split）仅桌面端且 ≥2 实例；面板宽度 ≥ 560px 时 2 列，否则单列堆叠（可滚动）。
  */
@@ -14,7 +16,7 @@ export const MINIAPP_PANEL_MIN_WIDTH = 320
 export const MINIAPP_PANEL_DEFAULT_WIDTH = 480
 export const MINIAPP_PANEL_DEFAULT_RATIO = 0.42
 export const MINIAPP_PANEL_MAX_RATIO = 0.8
-/** 保证聊天主列的最小可用宽度 */
+/** 可用宽度足够（≥ MIN_WIDTH + 此值 = 680px）时保证聊天主列的最小可用宽度；不足时面板最小 320 优先 */
 export const MINIAPP_PANEL_MIN_MAIN_WIDTH = 360
 /** 键盘方向键步长（按住 Shift 为大步长） */
 export const MINIAPP_PANEL_KEYBOARD_STEP = 16

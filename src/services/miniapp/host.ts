@@ -126,6 +126,12 @@ type MiniAppState = {
   notice: { text: string; error?: boolean } | null
   /** 最近聚焦的运行实例（响应式镜像；面板据此选中 tab；与模块内 lastFocusedInstanceId 同步） */
   focusedInstanceId: string | null
+  /**
+   * 外部「聚焦请求」计数器（Owner 复核 P1/P2-1）：每次显式请求聚焦（miniapp_run 激活 / 通知卡点击）
+   * 自增；面板按 nonce 消费一次（切到目标 tab + 退出运行列表），不依赖 instances 引用变化，
+   * 也不因 focusedInstanceId 同值而漏消费（同一实例重复激活也能重新选 tab / 退出列表）。
+   */
+  focusNonce: number
 }
 
 const LEGACY_CLOSED = {
@@ -146,6 +152,7 @@ export const useMiniApp = create<MiniAppState>(() => ({
   ...LEGACY_CLOSED,
   notice: null,
   focusedInstanceId: null,
+  focusNonce: 0,
 }))
 
 export const setMiniAppPanelOpen = (open: boolean) => useMiniApp.setState({ panelOpen: open })
@@ -476,6 +483,19 @@ export const focusMiniAppInstance = (instanceId: string | null | undefined): boo
   return true
 }
 
+/**
+ * 显式「聚焦请求」（miniapp_run 激活 / 通知卡点击）：在 focusMiniAppInstance 基础上自增 focusNonce，
+ * 让面板无论 focusedInstanceId 是否变化（同一实例重复激活）都消费一次「选中该 tab 并退出运行列表」。
+ * 面板内部同步（effectiveSelectedId → focusMiniAppInstance）不调用本函数，避免列表视图被状态更新关闭。
+ */
+export const requestMiniAppFocus = (instanceId: string | null | undefined): boolean => {
+  const ok = focusMiniAppInstance(instanceId)
+  if (ok) {
+    useMiniApp.setState((state) => ({ focusNonce: state.focusNonce + 1 }))
+  }
+  return ok
+}
+
 const syncLegacyToActive = (): void => {
   syncLegacyFromInstance(currentMirrorInstance())
 }
@@ -503,7 +523,7 @@ export const activateMiniAppSessionPanel = async (
     }
   }
   setMiniAppPanelOpen(true)
-  focusMiniAppInstance(instanceId)
+  requestMiniAppFocus(instanceId)
 }
 
 const pickFallbackFocused = (): string | null => {

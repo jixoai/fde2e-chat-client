@@ -93,7 +93,9 @@ const runErrorMessage = (
  *   （宽度状态 + localStorage 持久化，clamp 见 panelLayout.ts；槽位尺寸随面板宽度变化，
  *   frameHost 通过 ResizeObserver + syncFrameLayer 自动跟随）；
  * - 桌面端同一会话 ≥2 实例时可切换「并排」（tab 栏右侧按钮，持久化）：每实例一格 2 列网格，
- *   点击格子聚焦该实例（AI html_* 默认目标），宽度不足 560px 时自动单列堆叠；
+ *   点击格子标题栏的聚焦按钮切换激活实例（AI html_* 默认目标）；内容区由 frameHost 固定层的
+ *   iframe 覆盖（指针事件落在 iframe 上，不会冒泡到格子），因此不提供整格点击聚焦；
+ *   宽度不足 560px 时自动单列堆叠；
  * - 移动端：全屏 Shell（顶部栏「返回会话」+ 会话切换 + 运行实例 tab/列表入口），不提供 resize/并排，
  *   「返回会话」只隐藏面板（setMiniAppPanelOpen(false)），实例 iframe 由模块级保活层继续持有；
  * - 运行实例的 iframe 由 services/miniapp/frameHost.ts 永久持有（模块级固定层），
@@ -112,6 +114,7 @@ export const MiniAppPanel = () => {
   ) ?? EMPTY_INSTANCES
   const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null)
   const focusedInstanceId = useMiniApp((state) => state.focusedInstanceId)
+  const focusNonce = useMiniApp((state) => state.focusNonce)
   const [showList, setShowList] = useState(false)
   const [sessionPickerAnchor, setSessionPickerAnchor] = useState<{ top: number; left: number; width: number } | null>(null)
   const [splitView, setSplitView] = useState(() => readStoredSplit())
@@ -350,17 +353,27 @@ export const MiniAppPanel = () => {
     knownIdsRef.current = current
   }, [instances])
 
-  // 外部聚焦（AI 工具 miniapp_run 激活 / 通知卡点击）时自动切到对应 tab 并回到实例视图
+  // 外部「聚焦请求」（AI 工具 miniapp_run 激活 / 通知卡点击）按 focusNonce 消费一次：
+  // 只在 requestMiniAppFocus 自增 nonce 时切到目标 tab 并退出运行列表；instances 数组因
+  // ready/semantic 状态 patch 生成的引用变化不得再次触发（否则用户打开列表会被立刻关回；
+  // 同一实例重复激活也能因 nonce 变化重新选 tab/退出列表）。instances 只用来判断目标可用。
+  const lastHandledFocusNonceRef = useRef(0)
   useEffect(() => {
+    if (focusNonce === 0 || focusNonce === lastHandledFocusNonceRef.current) {
+      return
+    }
     if (!focusedInstanceId) {
+      lastHandledFocusNonceRef.current = focusNonce
       return
     }
     if (!instances.some((item) => item.instanceId === focusedInstanceId)) {
+      // 目标实例尚未出现在当前会话（如刚运行/切换会话的渲染间隙）：保留 nonce 等下一次渲染
       return
     }
+    lastHandledFocusNonceRef.current = focusNonce
     setSelectedInstanceId(focusedInstanceId)
     setShowList(false)
-  }, [focusedInstanceId, instances, activeSessionId])
+  }, [focusNonce, focusedInstanceId, instances])
 
   // 面板关闭/移动端返回会话时收起会话选择浮层（仅 UI 状态）
   useEffect(() => {
@@ -439,6 +452,9 @@ export const MiniAppPanel = () => {
       data-width={isMobile ? '' : String(panelWidth)}
       data-split={isSplitActive ? '1' : '0'}
       data-split-columns={String(splitColumns)}
+      data-show-list={showList ? '1' : '0'}
+      data-selected-id={effectiveSelectedId ?? ''}
+      data-instance-statuses={instances.map((item) => `${item.instanceId}:${item.status}:${item.title}:${item.actions.length}`).join(',')}
     >
       {!isMobile && panelOpen ? (
         <div
@@ -710,10 +726,6 @@ export const MiniAppPanel = () => {
                     data-testid="miniapp-split-cell"
                     data-instance-id={instance.instanceId}
                     data-active={active ? '1' : '0'}
-                    onPointerDown={() => {
-                      setSelectedInstanceId(instance.instanceId)
-                      focusMiniAppInstance(instance.instanceId)
-                    }}
                   >
                     <div className={styles.splitCellHeader}>
                       <button

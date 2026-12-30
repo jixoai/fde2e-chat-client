@@ -375,9 +375,14 @@ never restricted by the iframe whitelist):
   work, so it cannot replace SnapDOM for this cross-browser product. The bundled
   `@zumer/snapdom` 3.12.0 already **auto-detects** `drawElementImage` (`detectDrawApi`/
   `tryCanvasEngine`) and uses it when available for raster `toBlob`/`toPng` calls, falling
-  back to the SVG `foreignObject` engine otherwise; however its auto path is gated on
-  `__raster` with an element-size threshold (`cw = 1e6` px²) and it refuses `documentElement`/
-  `body` roots, so the host's `documentElement` capture currently stays on the SVG engine.
+  back to the SVG `foreignObject` engine otherwise. Its automatic native path is narrow:
+  it requires `__raster` (`toBlob`/`toPng` raster calls), no explicit `engine`, no render
+  plugins/local fonts, and an **embedded font-CSS payload length of at least `1e6` characters**
+  (`fw(): e.length < cw`), plus `tryCanvasEngine` itself refuses `documentElement`/`body`
+  roots, transformed/zoomed ancestors, clip mode, scroll offsets and explicit width/height
+  options. The host captures `documentElement` with no giant font CSS, so production
+  screenshots stay on the SVG engine. (The `1e6` gate is the font payload, not an element
+  area threshold.)
   Recommendation: keep the SVG/SnapDOM path as the baseline (it works in all target browsers and
   inside the sandboxed iframe), do not opt into `engine:'html-in-canvas'` until the candidate is
   a non-root drawable element and cross-browser support widens; revisit with an explicit
