@@ -33,7 +33,7 @@ export const TransferTab = () => {
   const amountValid = /^\d+$/.test(amount.trim()) && Number.isInteger(amountNumber) && amountNumber >= 1 && amountNumber <= 100000000
   const amountError =
     amount.trim() !== '' && !amountValid ? '金额需为整数且不少于 1 积分' : null
-  const canSubmit = Boolean(selected && selected.tradeReady && amountValid && !submitting)
+  const canSubmit = Boolean(selected && amountValid && !submitting)
 
   const doLookup = async () => {
     if (!trimmedQuery || lookupLoading) {
@@ -46,7 +46,8 @@ export const TransferTab = () => {
     try {
       const result = await lookupUser(trimmedQuery)
       setItems(result.items)
-      setSelected(result.items.find((item) => item.tradeReady) ?? null)
+      const me = useTradeStore.getState().account?.id ?? null
+      setSelected(result.items.find((item) => item.accountId !== me) ?? null)
       setLookupDone(true)
       if (result.items.length === 0) {
         setError(null)
@@ -151,7 +152,7 @@ export const TransferTab = () => {
         <div className={styles.lookupList} data-testid="trade-lookup-list">
           {items.map((item) => {
             const isSelf = meId !== null && item.accountId === meId
-            const disabled = !item.tradeReady || isSelf
+            const disabled = isSelf
             const active = selected?.accountId === item.accountId
             return (
               <button
@@ -169,20 +170,14 @@ export const TransferTab = () => {
               >
                 <div className={styles.itemHeader}>
                   <span className={styles.itemTitle}>{item.displayName || item.username}</span>
-                  <span
-                    className={`${styles.badge} ${item.tradeReady ? styles.badgeOnline : styles.badgeOffline}`}
-                  >
-                    {item.tradeReady ? '可交易' : '不可交易'}
+                  <span className={`${styles.badge} ${isSelf ? styles.badgeOffline : styles.badgeOnline}`}>
+                    {isSelf ? '我自己' : '可转账'}
                   </span>
                 </div>
                 <span className={styles.itemMeta}>
                   @{item.username} · 用户 ID：{item.accountId}
                 </span>
-                {!item.tradeReady ? (
-                  <span className={styles.itemMeta}>对方尚未设置交易密码，暂不可交易</span>
-                ) : isSelf ? (
-                  <span className={styles.itemMeta}>不能转账给自己</span>
-                ) : null}
+                {isSelf ? <span className={styles.itemMeta}>不能转账给自己</span> : null}
               </button>
             )
           })}

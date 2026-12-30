@@ -903,3 +903,38 @@
     width: calc(100vw - 24px);
   }
 }
+
+.pendingHandshakes {
+  margin: 0 12px 10px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-l2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pendingTitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.pendingItem {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 0;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+
+.pendingName {
+  font-size: 13px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.pendingActions {
+  display: flex;
+  gap: 8px;
+}

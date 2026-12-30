@@ -58,6 +58,7 @@ export const LedgerTab = () => {
                 <span className={styles.itemMeta}>
                   {entry.counterpartyAccountId ? `对方 ID：${entry.counterpartyAccountId} · ` : ''}
                   {entry.refId ? `refId：${entry.refId}` : 'refId：—'}
+                  {entry.memo ? ` · 备注：${entry.memo}` : ''}
                 </span>
               </div>
             )

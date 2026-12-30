@@ -12,7 +12,7 @@
  */
 type KeyPath = string
 type Store = Map<unknown, unknown>
-type Database = { stores: Map<string, Store>; keyPaths: Map<string, KeyPath> }
+type Database = { stores: Map<string, Store>; keyPaths: Map<string, KeyPath>; versions: Map<string, number> }
 
 const databases = new Map<string, Database>()
 
@@ -31,7 +31,7 @@ const getDatabase = (name: string, version: number): Database => {
   const key = dbKey(name, version)
   let db = databases.get(key)
   if (!db) {
-    db = { stores: new Map(), keyPaths: new Map() }
+    db = { stores: new Map(), keyPaths: new Map(), versions: new Map() }
     databases.set(key, db)
   }
   return db
@@ -60,6 +60,101 @@ const keyOf = (db: Database, storeName: string, value: unknown): unknown => {
   throw new Error(`idb-mock: missing key ${keyPath} for store ${storeName}`)
 }
 
+type CursorRecord = { value: unknown; key: unknown; primaryKey: unknown; continue: () => Promise<CursorRecord | null> }
+
+const storeHandle = (db: Database, storeName: string) => {
+  const s = () => storeFor(db, storeName)
+  return {
+    getAll: async () => [...s().values()].map((v) => structuredClone(v)),
+    getAllKeys: async () => [...s().keys()],
+    get: async (key: unknown) => {
+      if (!s().has(key)) {
+        return undefined
+      }
+      return structuredClone(s().get(key))
+    },
+    put: async (value: unknown) => {
+      s().set(keyOf(db, storeName, value), structuredClone(value))
+      return keyOf(db, storeName, value)
+    },
+    add: async (value: unknown) => {
+      const k = keyOf(db, storeName, value)
+      if (s().has(k)) {
+        throw new DOMException('ConstraintError', 'ConstraintError')
+      }
+      s().set(k, structuredClone(value))
+      return k
+    },
+    delete: async (key: unknown) => {
+      s().delete(key)
+    },
+    clear: async () => {
+      s().clear()
+    },
+    count: async () => s().size,
+    index: (indexName: string) => ({
+      getAll: async (query?: unknown) => {
+        const values = [...s().values()] as Array<Record<string, unknown>>
+        if (query === undefined) {
+          return values.map((v) => structuredClone(v))
+        }
+        return values
+          .filter((v) => {
+            const field = (v as { [k: string]: unknown })[indexName]
+            if (Array.isArray(field)) {
+              return field.includes(query)
+            }
+            return field === query
+          })
+          .map((v) => structuredClone(v))
+      },
+      getAllKeys: async (query?: unknown) => {
+        const values = [...s().values()] as Array<Record<string, unknown>>
+        return values
+          .filter((v) => query === undefined || (v as { [k: string]: unknown })[indexName] === query)
+          .map((v) => keyOf(db, storeName, v))
+      },
+      count: async (query?: unknown) => {
+        const values = [...s().values()] as Array<Record<string, unknown>>
+        return values.filter((v) => query === undefined || (v as { [k: string]: unknown })[indexName] === query).length
+      },
+      openCursor: async (range?: unknown) => {
+        const all = [...s().entries()] as Array<[unknown, unknown]>
+        let list = all
+        if (range !== undefined) {
+          // 兼容 IDBKeyRange.only / bound 的 downlevel 对象：{ lower, upper, only }
+          const r = range as { only?: unknown; lower?: unknown; upper?: unknown }
+          if (r && 'only' in r && r.only !== undefined) {
+            list = all.filter(([, v]) => (v as { [k: string]: unknown })[indexName] === r.only)
+          } else if (r && ('lower' in r || 'upper' in r)) {
+            list = all.filter(([, v]) => {
+              const val = (v as { [k: string]: unknown })[indexName] as string | number
+              if (r.lower !== undefined && val < (r.lower as string | number)) return false
+              if (r.upper !== undefined && val > (r.upper as string | number)) return false
+              return true
+            })
+          }
+        }
+        let idx = 0
+        const makeCursor = (): CursorRecord | null => {
+          if (idx >= list.length) {
+            return null
+          }
+          const [key, value] = list[idx] as [unknown, unknown]
+          idx += 1
+          return {
+            value: structuredClone(value),
+            key,
+            primaryKey: key,
+            continue: async () => makeCursor(),
+          }
+        }
+        return makeCursor()
+      },
+    }),
+  }
+}
+
 const createUpgradeDb = (db: Database) => ({
   objectStoreNames: { contains: (name: string) => db.stores.has(name) },
   createObjectStore: (name: string, options?: { keyPath?: string }) => {
@@ -73,37 +168,29 @@ const createUpgradeDb = (db: Database) => ({
   },
 })
 
-const storeHandle = (db: Database, storeName: string) => {
-  const s = () => storeFor(db, storeName)
-  return {
-    getAll: async () => [...s().values()].map((v) => structuredClone(v)),
-    get: async (key: unknown) => {
-      if (!s().has(key)) {
-        return undefined
-      }
-      return structuredClone(s().get(key))
-    },
-    put: async (value: unknown) => {
-      s().set(keyOf(db, storeName, value), structuredClone(value))
-      return keyOf(db, storeName, value)
-    },
-    delete: async (key: unknown) => {
-      s().delete(key)
-    },
-  }
-}
-
-const openDB = async (name: string, version: number, options?: { upgrade?: (db: unknown) => void }) => {
+const openDB = async (
+  name: string,
+  version: number,
+  options?: { upgrade?: (db: unknown, oldVersion: number, newVersion: number, tx: unknown) => void }
+) => {
   const db = getDatabase(name, version)
   const upgradeDb = createUpgradeDb(db)
+  // 记录首次打开的版本；重置/迁移场景可由 __resetVersion 模拟（探针用）
+  const previousVersion = db.versions.get('opened') ?? 0
   // Always run upgrade (idempotent: createObjectStore only sets if missing)
-  options?.upgrade?.(upgradeDb)
+  options?.upgrade?.(upgradeDb, previousVersion, version, {
+    objectStore: (storeName: string) => storeHandle(db, storeName),
+  })
+  db.versions.set('opened', version)
   const handle = (storeName: string) => storeHandle(db, storeName)
   return {
     getAll: async (storeName: string) => handle(storeName).getAll(),
     get: async (storeName: string, key: unknown) => handle(storeName).get(key),
     put: async (storeName: string, value: unknown) => handle(storeName).put(value),
+    add: async (storeName: string, value: unknown) => handle(storeName).add(value),
     delete: async (storeName: string, key: unknown) => handle(storeName).delete(key),
+    clear: async (storeName: string) => handle(storeName).clear(),
+    count: async (storeName: string) => handle(storeName).count(),
     objectStoreNames: { contains: (n: string) => db.stores.has(n) },
     transaction: (storeNames: string | string[], _mode?: string) => {
       const primary = Array.isArray(storeNames) ? storeNames[0] ?? '' : storeNames
@@ -115,6 +202,7 @@ const openDB = async (name: string, version: number, options?: { upgrade?: (db: 
           put: async (value: unknown) => sh.put(value),
           get: async (key: unknown) => sh.get(key),
           getAll: async () => sh.getAll(),
+          clear: async () => sh.clear(),
         },
         objectStore: (storeName: string) => handle(storeName),
         done: Promise.resolve(),

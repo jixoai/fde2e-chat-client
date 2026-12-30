@@ -118,16 +118,10 @@ const requiredTestIds = [
   'account-copy-id',
   'account-qr',
   'account-qr-svg',
-  'account-qr-not-registered',
-  'account-qr-offline-toggle',
-  'account-qr-offline',
-  'account-qr-frame',
-  'account-qr-frame-svg',
-  'account-qr-pager',
-  'account-qr-part',
-  'account-copy-fingerprint',
-  'account-copy-full-payload',
-  'account-key-fingerprint',
+  'account-qr-link',
+  'account-copy-link',
+  'account-qr-username',
+  'account-qr-hint',
 ]
 for (const id of requiredTestIds) {
   assert.ok(uiHaystack.includes(`"${id}"`), `UI 缺少 data-testid: ${id}`)
@@ -222,33 +216,38 @@ assert.ok(app.includes("from '../components/dm/MessagesPanel.js'"), 'App 应导�
 assert.ok(accountUi.includes('data-testid="account-my-qr"'), '账户弹窗应显示 account-my-qr')
 assert.ok(accountUi.includes('data-testid="account-copy-id"'), '账户弹窗应有 account-copy-id')
 assert.ok(accountDialog.includes('IdentityQrBlock'), 'HiveAccountDialog 应挂载 IdentityQrBlock')
+const panelSrcInitial = readDm('MessagesPanel.tsx')
 // qrcode-generator 被引用（本地渲染）
 assert.ok(readDm('contactQr.ts').includes("import qrcode from 'qrcode-generator'"), 'contactQr 应引用 qrcode-generator')
-// 紧凑二维码载荷（单张 QR）：fde2e-contact-link（仅 accountId/username/keyFingerprint，公钥由目录取回）
+// 二维码/名片只含账号链接 `<origin>/#/add?u=<username>`（不含公钥）
 assert.ok(
-  readDm('contactQr.ts').includes("COMPACT_CONTACT_LINK_KIND = 'fde2e-contact-link'"),
-  'contactQr 应定义紧凑载荷 kind=fde2e-contact-link'
+  readDm('contactQr.ts').includes("ACCOUNT_LINK_KIND = 'fde2e-contact-link'") &&
+    readDm('contactQr.ts').includes('encodeAccountLink') &&
+    readDm('contactQr.ts').includes('parseAccountLink'),
+  'contactQr 应提供账号链接 encode/parse（fde2e-contact-link）'
 )
 assert.ok(
-  readDm('contactQr.ts').includes('parseCompactContactLink') &&
-    readDm('contactQr.ts').includes('encodeCompactContactLink'),
-  'contactQr 应提供紧凑载荷 encode/parse'
+  readDm('contactQr.ts').includes('buildAccountAddLink') &&
+    !readDm('contactQr.ts').includes('publicKeyEnc') &&
+    !readDm('contactQr.ts').includes('keyFingerprint'),
+  'contactQr 不应包含公钥/指纹'
 )
 const identityQrSrc = readDm('IdentityQr.tsx')
-assert.ok(identityQrSrc.includes('encodeCompactContactLink'), '账户二维码应默认使用紧凑载荷')
-assert.ok(identityQrSrc.includes("renderQrSvg(compactPayload, 'M')"), '紧凑载荷应以高容错 M 级单张渲染')
-assert.ok(identityQrSrc.includes('data-qr-mode="compact"'), '默认单张二维码应标记 data-qr-mode=compact')
-assert.ok(identityQrSrc.includes('dmMyQrOfflineShow'), '完整载荷应折叠为离线兜底入口')
-// 加好友：紧凑载荷 → getMessageKey 取公钥 → 指纹校验 → 组装完整卡片再 addContact
+assert.ok(identityQrSrc.includes('card?.link') && identityQrSrc.includes('renderQrSvg(link'), '账户二维码使用账号链接单张渲染')
+assert.ok(identityQrSrc.includes('data-qr-mode="account-link"'), '二维码应标记 data-qr-mode=account-link')
+assert.ok(identityQrSrc.includes('account-qr-link') && identityQrSrc.includes('account-copy-link'), '账户弹窗展示可复制账号链接')
+assert.ok(identityQrSrc.includes('getOwnContactCard'), '账户二维码读取本人名片（仅账号链接）')
+assert.ok(!identityQrSrc.includes('account-qr-offline-toggle'), '旧离线完整载荷入口已删除')
+assert.ok(!identityQrSrc.includes('keyFingerprint'), '身份二维码不含公钥指纹')
+// 加好友：账号链接 → username → 在线握手 addContact({username})；旧公钥目录/紧凑载荷/分帧已删除
 const addDialogSrc = readDm('AddContactDialog.tsx')
-assert.ok(addDialogSrc.includes('getMessageKey'), '加好友应通过公钥目录取回公钥')
-assert.ok(
-  addDialogSrc.includes('entry.keyFingerprint !== link.keyFingerprint'),
-  '加好友应校验紧凑载荷指纹与目录公钥指纹一致'
-)
-assert.ok(addDialogSrc.includes('FingerprintMismatchError'), '指纹不一致应显式报错')
-assert.ok(addDialogSrc.includes('parseCompactContactLink'), '加好友应识别紧凑载荷')
-assert.ok(addDialogSrc.includes('assembleContactQrFrames'), '加好友应保留多段分帧兜底')
+assert.ok(addDialogSrc.includes('parseAccountLink'), '加好友应解析账号链接')
+assert.ok(addDialogSrc.includes('addContact({ username'), '加好友走 addContact(username) 在线握手')
+assert.ok(!addDialogSrc.includes('getMessageKey'), '加好友不应查旧公钥目录')
+assert.ok(!addDialogSrc.includes('FingerprintMismatchError'), '旧指纹不一致错误已删除')
+assert.ok(!addDialogSrc.includes('parseCompactContactLink') && !addDialogSrc.includes('assembleContactQrFrames'), '旧紧凑/分帧载荷已删除')
+// 待处理握手 UI（B 同意/拒绝）在 MessagesPanel
+assert.ok(panelSrcInitial.includes('dm-pending-handshakes') && panelSrcInitial.includes('acceptHandshake') && panelSrcInitial.includes('rejectHandshake'), '消息面板应有待处理握手同意/拒绝 UI')
 // 能力门：面板/组件不使用 accountType 身份枚举
 assert.ok(!/accountType\s*===/.test(allDmUi), 'UI 不应使用 accountType 身份枚举')
 // E2EE_LOCKED 自动打开解锁对话框
@@ -288,7 +287,6 @@ writeFileSync(
   bundleEntry,
   `export * as contactQr from '${root.replace(/\\/g, '/')}/src/components/dm/contactQr.ts'
 export * as e2ee from '${root.replace(/\\/g, '/')}/src/services/e2ee/index.ts'
-export * as dmContacts from '${root.replace(/\\/g, '/')}/src/services/dm/contacts.ts'
 `
 )
 const bundleDir = path.join(tmpRoot, 'bundle')
@@ -326,6 +324,8 @@ module.exports = {
         },
         type: 'javascript/auto',
       },
+      { test: /\.html$/, type: 'asset/source' },
+      { test: /\.wasm$/, type: 'asset/resource' },
     ],
   },
   plugins: [
@@ -341,106 +341,39 @@ execFileSync(path.join(root, 'node_modules', '.bin', 'rspack'), ['build', '-c', 
   stdio: 'pipe',
 })
 const requireProbe = createRequire(import.meta.url)
-const { contactQr, e2ee, dmContacts } = requireProbe(path.join(bundleDir, 'probe.cjs'))
+const { contactQr, e2ee } = requireProbe(path.join(bundleDir, 'probe.cjs'))
 
 const B_ID = '11111111-2222-3333-4444-555555555555'
 const C_ID = '22222222-3333-4444-5555-666666666666'
 const A_ID = '0ec0a7dc-edde-4197-8cf9-49b29a4aa819'
-const A_PASSWORD = 'trade-pass-123456'
-const B_PASSWORD = 'bob-pass-123456'
-const keyA = await e2ee.deriveE2EEKeys(A_ID, A_PASSWORD)
-const keyB = await e2ee.deriveE2EEKeys(B_ID, B_PASSWORD)
-const keyC = await e2ee.deriveE2EEKeys(C_ID, 'carol-pass-123456')
-assert.equal(keyA.publicKeyEnc, keyA.publicKeyEnc, 'key derived')
-const cardB = {
-  v: 1,
-  kind: 'fde2e-contact',
-  accountId: B_ID,
-  username: 'bob',
-  displayName: 'Bob',
-  publicKeyEnc: keyB.publicKeyEnc,
-  publicKeySign: keyB.publicKeySign,
-  keyFingerprint: keyB.keyFingerprint,
-}
-const payloadB = dmContacts.encodeContactQr(cardB)
-assert.ok(payloadB.length > 2900, `真实身份载荷应超过单 QR 容量（实际 ${payloadB.length} 字符）`)
-assert.equal(contactQr.canEncodeQr(payloadB), false, '完整载荷不可塞进单 QR')
-
-// 紧凑载荷（单张 QR）：仅 accountId/username/keyFingerprint
-const compactB = contactQr.encodeCompactContactLink({
-  accountId: B_ID,
-  username: 'bob',
-  keyFingerprint: keyB.keyFingerprint,
-})
-assert.ok(compactB.length < 250, `紧凑载荷应约 150 字符（实际 ${compactB.length}）`)
-assert.ok(contactQr.canEncodeQr(compactB), '紧凑载荷应可单张 QR 编码')
+// 账号链接（二维码唯一内容）：<origin>/#/add?u=<username>，不含任何公钥
+const linkB = contactQr.encodeAccountLink('bob', 'https://chat.fde2e.com')
+assert.equal(linkB, 'https://chat.fde2e.com/#/add?u=bob')
+assert.ok(linkB.length < 120, `账号链接应很短（实际 ${linkB.length}）`)
+assert.ok(contactQr.canEncodeQr(linkB), '账号链接可单张 QR 编码')
 for (const ec of ['L', 'M', 'Q', 'H']) {
-  const svg = contactQr.renderQrSvg(compactB, ec)
-  assert.ok(svg.startsWith('<svg') && svg.includes('<path d="M'), `紧凑载荷应可按 ${ec} 级渲染 SVG`)
+  const svg = contactQr.renderQrSvg(linkB, ec)
+  assert.ok(svg.startsWith('<svg') && svg.includes('<path d="M'), `账号链接应可按 ${ec} 级渲染 SVG`)
 }
-const compactParsed = contactQr.parseCompactContactLink(compactB)
-assert.ok(compactParsed, '紧凑载荷应可解析')
-assert.equal(compactParsed.accountId, B_ID)
-assert.equal(compactParsed.username, 'bob')
-assert.equal(compactParsed.keyFingerprint, keyB.keyFingerprint)
-assert.equal(compactParsed.kind, 'fde2e-contact-link')
-assert.equal(contactQr.parseCompactContactLink('{bad json'), null, '非法 JSON 紧凑载荷应拒绝')
-assert.equal(
-  contactQr.parseCompactContactLink({ ...compactParsed, keyFingerprint: 'short' }),
-  null,
-  '指纹长度非 22 的紧凑载荷应拒绝'
-)
-assert.equal(
-  contactQr.parseCompactContactLink({ ...compactParsed, kind: 'fde2e-contact' }),
-  null,
-  '非紧凑 kind 不应被 parseCompactContactLink 接受'
-)
-// 完整载荷仍保留多段分帧兜底
-const frames = contactQr.splitContactQrPayload(payloadB)
-assert.ok(frames.length >= 2, `应拆为多帧（实际 ${frames.length} 帧）`)
-for (const [index, frame] of frames.entries()) {
-  assert.ok(contactQr.canEncodeQr(frame), `第 ${index} 帧应可被 qrcode-generator 编码`)
-  const parsed = contactQr.parseContactQrFrame(frame)
-  assert.ok(parsed, `第 ${index} 帧应可解析`)
-  assert.equal(parsed.index, index)
-  assert.equal(parsed.total, frames.length)
-  assert.equal(parsed.keyFingerprint, keyB.keyFingerprint)
-}
-const reassembled = contactQr.assembleContactQrFrames(frames.map((f) => contactQr.parseContactQrFrame(f)))
-assert.equal(reassembled, payloadB, '分帧重组应与原载荷逐字节一致')
-assert.equal(dmContacts.parseContactQr(reassembled).accountId, B_ID, '重组载荷应通过 parseContactQr')
-// 帧乱序/缺段/篡改指纹拒绝
-const frameObjects = frames.map((f) => contactQr.parseContactQrFrame(f))
-assert.equal(contactQr.assembleContactQrFrames([frameObjects[0]]), null, '缺段应拒绝')
-assert.equal(
-  contactQr.assembleContactQrFrames(
-    frameObjects.map((f, i) => (i === 1 ? { ...frameObjects[0], data: f.data } : f))
-  ),
-  null,
-  '重复 index 应拒绝'
-)
-// 乱序输入仍应按 index 重组
-assert.equal(
-  contactQr.assembleContactQrFrames([frameObjects[1], frameObjects[0], ...frameObjects.slice(2)].filter(Boolean)),
-  payloadB,
-  '乱序帧应按 index 重组'
-)
-assert.equal(
-  contactQr.assembleContactQrFrames(
-    frameObjects.map((f, i) => (i === 0 ? { ...f, keyFingerprint: 'other' } : f))
-  ),
-  null,
-  '指纹不一致应拒绝'
-)
-// 单帧小载荷（如短卡）直接原文
-const smallPayload = JSON.stringify({ v: 1, kind: 'fde2e-contact', accountId: 'abc', username: 'x' })
-assert.deepEqual(contactQr.splitContactQrPayload(smallPayload), [smallPayload], '小载荷应单帧直传')
-assert.ok(contactQr.renderQrSvg(frames[0]).startsWith('<svg'), '应渲染 SVG')
-assert.ok(contactQr.renderQrSvg(frames[0]).includes('<path d="M'), 'SVG 应含二维码模块 path')
-console.log(`OK 2: QR frame split/assemble roundtrip (${payloadB.length} chars → ${frames.length} frames)`)
+assert.equal(contactQr.parseAccountLink(linkB), 'bob')
+assert.equal(contactQr.parseAccountLink({ kind: 'fde2e-contact-link', username: 'alice' }), 'alice')
+assert.equal(contactQr.parseAccountLink('{bad json'), null)
+assert.equal(contactQr.parseAccountLink('https://chat.fde2e.com/#/add'), null)
+assert.equal(contactQr.parseAccountLink({ v: 1, kind: 'fde2e-contact', accountId: B_ID, publicKeyEnc: 'x' }), null, '旧 contact card 载荷被拒')
+assert.equal(linkB.includes('publicKey'), false)
+assert.equal(linkB.includes('keyFingerprint'), false)
+// 本地随机密钥原语可用（二维码不再依赖任何公钥）
+const pair = e2ee.generateKeyPair()
+assert.ok(e2ee.validateKemPublicKey(pair.publicKeyEnc))
+assert.ok(e2ee.validateSignPublicKey(pair.publicKeySign))
+assert.equal(typeof e2ee.deriveE2EEKeys, 'undefined', '旧密码派生已删除')
+console.log(`OK 2: account-link QR encode/parse + SVG render (${linkB.length} chars)`)
 
 // ---------------------------------------------------------------------------
-// 3. 可选真实浏览器 E2E（mock Hive API + dist 静态服务 + Chrome CDP）
+// 3. 可选真实浏览器冒烟（mock Hive API + dist 静态服务 + Chrome CDP；零存储 v1）
+//    校验：侧栏入口 → 消息面板空态/锁定 → 账户身份二维码（仅账号链接、无公钥）→ 加好友离线提示
+//    「对方不在线，通道建立失败」→ 本地交易密码 verifier 预置后解锁 → 面板/输入可见。
+//    （在线握手/DM 端到端在 Node 探针 zero-storage-probe / dm-service-probe 覆盖。）
 // ---------------------------------------------------------------------------
 const chromePath = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 if (!existsSync(chromePath)) {
@@ -453,7 +386,6 @@ mkdirSync(shotDir, { recursive: true })
 const PORT = 13691
 const ORIGIN = `http://127.0.0.1:${PORT}`
 const distDir = path.join(root, 'dist')
-// 用 mock API 地址重新打包 dist（dist 为 gitignore 产物，不污染仓库）
 execFileSync(path.join(root, 'node_modules', '.bin', 'rspack'), ['build', '-c', 'rspack.config.ts'], {
   cwd: root,
   stdio: 'pipe',
@@ -463,116 +395,16 @@ execFileSync(path.join(root, 'node_modules', '.bin', 'rspack'), ['build', '-c', 
     API_ORIGIN: ORIGIN,
     CHAT_CONFIG_URL: `${ORIGIN}/api/chat/public-config`,
     HIVE_API_ORIGIN: ORIGIN,
+    COMM_ORIGIN: ORIGIN,
+    USER_HOST_TEMPLATE: 'http://{username}.user.chat.fde2e.localhost:18804',
   },
 })
 
 const A_ACCOUNT = { id: A_ID, username: 'alice', displayName: 'Alice' }
 const B_ACCOUNT = { id: B_ID, username: 'bob', displayName: 'Bob' }
-const C_ACCOUNT = { id: C_ID, username: 'carol', displayName: 'Carol' }
-const ME_TRADE = {
+const ME_POINTS = {
   account: A_ACCOUNT,
   points: { balanceCents: 1000, groupKey: 'normal', groupName: '普通组', concurrency: 4 },
-  trade: {
-    keyRegistered: true,
-    keyFingerprint: keyA.keyFingerprint,
-    publicKeyEnc: keyA.publicKeyEnc,
-    publicKeySign: keyA.publicKeySign,
-  },
-}
-const keyEntryOf = (id, account, key) => ({
-  accountId: id,
-  username: account.username,
-  displayName: account.displayName,
-  kemPublicKey: key.publicKeyEnc,
-  signPublicKey: key.publicKeySign,
-  keyFingerprint: key.keyFingerprint,
-  algorithm: 'MLKEM768-MLDSA65-SHA3-AES256GCM',
-  updatedAt: new Date().toISOString(),
-})
-
-/** mock Hive 服务状态：SSE 连接、relay 记录、失败开关 */
-const state = {
-  clients: new Set(),
-  relayDelivered: true,
-  relayLog: [],
-  pendingAcks: [],
-  lastAnchorByMessage: new Map(),
-}
-
-const sendSse = (event, data) => {
-  const text = `${event ? `event: ${event}\n` : ''}data: ${JSON.stringify(data)}\n\n`
-  for (const res of state.clients) {
-    res.write(text)
-  }
-}
-
-/** 收到 out 消息 anchor 后：若 delivered，则按顺序推 dm.ack(sent)（模拟对端 B） */
-const pushAckFor = (frame) => {
-  const messageId = frame.messageId
-  const anchor = frame.log
-  if (!anchor || anchor.seq !== 0) {
-    return
-  }
-  state.lastAnchorByMessage.set(messageId, anchor)
-  const sentLog = e2ee.createSignedLogRecord(keyB.signSecretKey, {
-    messageId,
-    seq: 1,
-    type: 'sent',
-    payload: { at: new Date().toISOString() },
-    prevHash: anchor.hash,
-    signerAccountId: B_ID,
-  })
-  sendSse('dm-relay', {
-    seq: 1000000001,
-    topic: 'dm',
-    from: `dm:${B_ID}`,
-    createdAt: new Date().toISOString(),
-    data: {
-      type: 'dm.relay',
-      fromAccountId: B_ID,
-      toAccountId: A_ID,
-      frame: {
-        v: 1,
-        type: 'dm.ack',
-        messageId,
-        fromAccountId: B_ID,
-        toAccountId: A_ID,
-        log: sentLog,
-      },
-    },
-  })
-  return sentLog
-}
-
-const pushReadFor = (messageId, prevHash, seq) => {
-  const readLog = e2ee.createSignedLogRecord(keyB.signSecretKey, {
-    messageId,
-    seq,
-    type: 'read',
-    payload: { at: new Date().toISOString() },
-    prevHash,
-    signerAccountId: B_ID,
-  })
-  sendSse('dm-relay', {
-    seq: 1000000002 + seq,
-    topic: 'dm',
-    from: `dm:${B_ID}`,
-    createdAt: new Date().toISOString(),
-    data: {
-      type: 'dm.relay',
-      fromAccountId: B_ID,
-      toAccountId: A_ID,
-      frame: {
-        v: 1,
-        type: 'dm.read',
-        messageId,
-        fromAccountId: B_ID,
-        toAccountId: A_ID,
-        log: readLog,
-      },
-    },
-  })
-  return readLog
 }
 
 const MIME = {
@@ -585,7 +417,6 @@ const MIME = {
   '.ttf': 'font/ttf',
   '.json': 'application/json; charset=utf-8',
 }
-
 const readJsonBody = (req) =>
   new Promise((resolve) => {
     let raw = ''
@@ -600,18 +431,15 @@ const readJsonBody = (req) =>
       }
     })
   })
-
 const json = (res, code, body) => {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' })
   res.end(JSON.stringify(body))
 }
-
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', ORIGIN)
   const pathname = url.pathname
   const method = req.method ?? 'GET'
   if (pathname.startsWith('/api/')) {
-    // ---- Hive mock ----
     if (pathname === '/api/chat/key/ensure' && method === 'POST') {
       return json(res, 200, {
         bound: true,
@@ -633,99 +461,18 @@ const server = createServer(async (req, res) => {
     if (pathname === '/api/chat/public-config') {
       return json(res, 200, { enabled: true, baseUrl: `${ORIGIN}/v1`, model: 'mock-model', models: ['mock-model'] })
     }
-    if (pathname === '/api/chat/trade/me') {
-      return json(res, 200, ME_TRADE)
+    if (pathname === '/api/chat/points/me') {
+      return json(res, 200, ME_POINTS)
     }
-    if (pathname === '/api/chat/trade/intents' || pathname === '/api/chat/trade/ledger') {
+    if (pathname === '/api/chat/points/intents' || pathname === '/api/chat/points/ledger') {
       return json(res, 200, { items: [], total: 0 })
     }
-    if (pathname === '/api/chat/trade/products' || pathname === '/api/chat/trade/orders') {
-      return json(res, 200, { items: [], total: 0 })
-    }
-    if (pathname === '/api/chat/events/subscriptions' && method === 'GET') {
-      return json(res, 200, { items: [] })
-    }
-    if (pathname === '/api/chat/events/subscriptions' && method === 'POST') {
-      const body = await readJsonBody(req)
-      return json(res, 200, {
-        subscription: {
-          subid: body.subid ?? 'sub-mock',
-          from: body.from ?? '',
-          topic: body.topic ?? '',
-          createdAt: new Date().toISOString(),
-        },
-      })
-    }
-    if (pathname === '/api/chat/events/stream' && method === 'GET') {
-      res.writeHead(200, {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache',
-        Connection: 'keep-alive',
-      })
-      res.write(': connected\n\n')
-      state.clients.add(res)
-      req.on('close', () => state.clients.delete(res))
-      return
-    }
-    if (pathname === '/api/chat/trade/lookup') {
+    if (pathname === '/api/chat/users') {
       const q = (url.searchParams.get('q') ?? '').toLowerCase()
-      const items = [A_ACCOUNT, B_ACCOUNT, C_ACCOUNT]
-        .filter((account) => account.username.toLowerCase().includes(q) || account.id.toLowerCase().includes(q))
-        .map((account) => ({
-          accountId: account.id,
-          username: account.username,
-          displayName: account.displayName,
-          tradeReady: true,
-        }))
+      const items = [A_ACCOUNT, B_ACCOUNT]
+        .filter((a) => a.username.toLowerCase().includes(q) || a.id.toLowerCase().includes(q))
+        .map((a) => ({ accountId: a.id, username: a.username, displayName: a.displayName }))
       return json(res, 200, { items, total: items.length })
-    }
-    if (pathname.startsWith('/api/chat/message-keys/') && method === 'GET') {
-      const id = decodeURIComponent(pathname.slice('/api/chat/message-keys/'.length))
-      if (id === A_ID) {
-        return json(res, 200, keyEntryOf(A_ID, A_ACCOUNT, keyA))
-      }
-      if (id === B_ID) {
-        return json(res, 200, keyEntryOf(B_ID, B_ACCOUNT, keyB))
-      }
-      if (id === C_ID) {
-        return json(res, 200, keyEntryOf(C_ID, C_ACCOUNT, keyC))
-      }
-      return json(res, 404, { code: 'E_KEY_NOT_REGISTERED', message: '未注册消息公钥' })
-    }
-    if (pathname === '/api/chat/message-keys' && (method === 'POST' || method === 'PUT')) {
-      const body = await readJsonBody(req)
-      return json(res, 200, {
-        accountId: A_ID,
-        kemPublicKey: body.kemPublicKey,
-        signPublicKey: body.signPublicKey,
-        keyFingerprint: body.keyFingerprint,
-        algorithm: 'MLKEM768-MLDSA65-SHA3-AES256GCM',
-        created: method === 'POST',
-        updatedAt: new Date().toISOString(),
-      })
-    }
-    if (pathname === '/api/chat/dm/online') {
-      const id = url.searchParams.get('accountId') ?? ''
-      return json(res, 200, { accountId: id, online: id !== C_ID })
-    }
-    if (pathname === '/api/chat/dm/relay' && method === 'POST') {
-      const body = await readJsonBody(req)
-      const frame = body.frame ?? {}
-      state.relayLog.push({ type: frame.type, messageId: frame.messageId, to: body.toAccountId })
-      if (!state.relayDelivered) {
-        return json(res, 200, { delivered: false, online: false, reason: 'OFFLINE' })
-      }
-      if (frame.type === 'dm.message' && body.toAccountId === B_ID) {
-        // 对端 B 在线：即时模拟 ack（sent）与后续 read
-        const sentLog = pushAckFor(frame)
-        if (sentLog) {
-          state.pendingAcks.push({ messageId: frame.messageId, sentLog })
-        }
-      }
-      return json(res, 200, { delivered: true, online: true })
-    }
-    if (pathname.startsWith('/api/chat/trade/')) {
-      return json(res, 200, {})
     }
     return json(res, 404, { code: 'NOT_FOUND', message: 'mock: not found' })
   }
@@ -735,7 +482,6 @@ const server = createServer(async (req, res) => {
   if (pathname.startsWith('/v1/')) {
     return json(res, 200, {})
   }
-  // ---- dist 静态文件 ----
   let filePath = path.join(distDir, pathname === '/' ? 'index.html' : pathname)
   if (!existsSync(filePath) || !filePath.startsWith(distDir)) {
     filePath = path.join(distDir, 'index.html')
@@ -749,12 +495,11 @@ const server = createServer(async (req, res) => {
     res.end('not found')
   }
 })
-
 await new Promise((resolve) => server.listen(PORT, '127.0.0.1', resolve))
 
-// ---------------------------------------------------------------------------
-// Chrome CDP 驱动
-// ---------------------------------------------------------------------------
+// 本地交易密码 verifier 预置（真实用户首次经设置对话框生成；此处直接写入 A 的 localStorage）
+const verifierA = await e2ee.createTradeVerifier(A_ID, 'trade-pass-123456')
+
 const chromeUserDir = path.join(tmpRoot, 'chrome-profile')
 const chrome = spawn(
   chromePath,
@@ -771,17 +516,11 @@ const chrome = spawn(
   ],
   { stdio: 'ignore' }
 )
-
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const cleanup = async () => {
   try {
     chrome.kill('SIGKILL')
   } catch {}
-  for (const res of state.clients) {
-    try {
-      res.end()
-    } catch {}
-  }
   await new Promise((resolve) => server.close(resolve))
   await sleep(150)
   rmSync(tmpRoot, { recursive: true, force: true })
@@ -798,11 +537,7 @@ const send = (method, params = {}) =>
     ws.send(JSON.stringify({ id, method, params }))
   })
 const evaluate = async (expression, awaitPromise = true) => {
-  const result = await send('Runtime.evaluate', {
-    expression,
-    awaitPromise,
-    returnByValue: true,
-  })
+  const result = await send('Runtime.evaluate', { expression, awaitPromise, returnByValue: true })
   if (result.exceptionDetails) {
     throw new Error(`evaluate failed: ${JSON.stringify(result.exceptionDetails.exception?.description ?? result.exceptionDetails)}`)
   }
@@ -816,9 +551,7 @@ const waitFor = async (expression, timeoutMs = 15_000, label = expression) => {
       if (value) {
         return
       }
-    } catch {
-      // 页面可能尚未加载
-    }
+    } catch {}
     if (Date.now() - start > timeoutMs) {
       throw new Error(`waitFor timeout: ${label}`)
     }
@@ -847,12 +580,8 @@ const setNativeValue = async (testid, value) => {
   })()`)
   assert.ok(ok, `set value ${testid} 失败`)
 }
-const screenshot = async (name, clip) => {
-  const params = { format: 'png' }
-  if (clip) {
-    params.clip = { ...clip, scale: 2 }
-  }
-  const result = await send('Page.captureScreenshot', params)
+const screenshot = async (name) => {
+  const result = await send('Page.captureScreenshot', { format: 'png' })
   const file = path.join(shotDir, `${name}.png`)
   writeFileSync(file, Buffer.from(result.data, 'base64'))
   return file
@@ -921,8 +650,8 @@ const assertDialogOverflowSafe = async (label) => {
   return m
 }
 
-/** 打开侧栏账户弹窗并展开离线完整载荷（分页） */
-const openAccountDialogWithOfflinePayload = async () => {
+/** 打开侧栏账户弹窗（身份二维码仅账号链接） */
+const openAccountDialog = async () => {
   const accountClicked = await evaluate(`(() => {
     const buttons = [...document.querySelectorAll('aside button, div button')];
     const target = buttons.find((el) => el.textContent && el.textContent.includes('Alice'));
@@ -933,17 +662,16 @@ const openAccountDialogWithOfflinePayload = async () => {
   assert.ok(accountClicked, '应能点击侧栏账户按钮')
   await waitFor(`document.querySelector('[data-testid="account-my-qr"]')`, 8_000, 'account-my-qr')
   await waitFor(`document.querySelector('[data-testid="account-qr-svg"] svg')`, 8_000, 'account-qr-svg rendered')
-  await clickTestId('account-qr-offline-toggle')
-  await waitFor(`document.querySelector('[data-testid="account-qr-frame-svg"] svg')`, 6_000, 'offline frame svg')
 }
 
-const closeTopDialog = async () => {
+/** 关闭最上层 dialog；等待 waitGoneTestId 消失 */
+const closeTopDialog = async (waitGoneTestId = 'account-my-qr') => {
   await evaluate(`(() => {
     const dialogs = [...document.querySelectorAll('[role="dialog"]')];
-    const close = dialogs.at(-1)?.querySelector('button[aria-label="关闭"]');
+    const close = dialogs.at(-1)?.querySelector('button[aria-label="关闭"], button[aria-label="Close"]');
     if (close) close.click();
   })()`)
-  await waitFor(`!document.querySelector('[data-testid="account-my-qr"]')`, 4_000, 'account dialog closed')
+  await waitFor(`!document.querySelector('[data-testid="${waitGoneTestId}"]')`, 4_000, 'dialog closed')
 }
 
 try {
@@ -988,7 +716,6 @@ try {
     }
     if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
       const text = (msg.params.args ?? []).map((arg) => arg.value ?? arg.description ?? '').join(' ')
-      // 忽略 mock 未实现的非关键端点错误
       if (text) {
         pageErrors.push(text)
       }
@@ -1002,12 +729,13 @@ try {
     deviceScaleFactor: 1,
     mobile: false,
   })
-  // 预置 Hive 登录态与中文界面
+  // 预置 Hive 登录态、中文界面、浅色主题与本地交易密码 verifier（首次加载前写入 localStorage）
   await send('Page.addScriptToEvaluateOnNewDocument', {
     source: `(() => {
       try {
         localStorage.setItem('chat-demo:hive-token', 'mock-token');
         localStorage.setItem('chat-demo:hive-account', JSON.stringify(${JSON.stringify(A_ACCOUNT)}));
+        localStorage.setItem('chat-demo:trade-verifier', ${JSON.stringify(JSON.stringify({ [A_ID]: verifierA }))});
         localStorage.setItem('chat-demo:locale', 'zh-CN');
         localStorage.setItem('chat-demo:sider-collapsed', 'false');
         localStorage.setItem('chat-demo:theme-preference', 'light');
@@ -1015,8 +743,6 @@ try {
     })()`,
   })
   await send('Page.navigate', { url: `${ORIGIN}/` })
-
-  // 1) 侧栏入口 → 面板 → 空态 + 锁定横幅
   await waitFor(`document.querySelector('[data-testid="open-messages-panel"]')`, 20_000, 'sider messages entry')
 
   // 1a) 会话状态点运行时 computed 断言（P1-1 reduced-motion 特异性 + P1-2 亮/暗对比度 ≥3:1）
@@ -1170,391 +896,59 @@ try {
     `OK 1a: status dot runtime computed (light/dark contrast >=3:1; breathing min opacity ${minOpacity}; reduced-motion animationName=none)`
   )
 
+  // 1) 打开消息面板：空态 + 锁定提示
   await clickTestId('open-messages-panel')
   await waitFor(`document.querySelector('[data-testid="dm-panel"]')`, 8_000, 'dm-panel')
   await waitFor(`document.querySelector('[data-testid="dm-empty"]')`, 8_000, 'dm-empty')
   await waitFor(`document.querySelector('[data-testid="dm-locked"]')`, 8_000, 'dm-locked')
-  shotFiles.push(await screenshot('01-desktop-empty-locked'))
+  shotFiles.push(await screenshot('01-desktop-dm-empty-locked'))
 
-  // 2) 紧凑二维码（单张 QR）粘贴加好友：查公钥目录 + 指纹校验后添加（B）
+  // 2) 加好友（账号链接粘贴 → 离线：对方不在线/通道建立失败）
   await clickTestId('dm-add-contact')
   await waitFor(`document.querySelector('[data-testid="dm-add-qr-input"]')`, 6_000, 'add qr input')
-  await setNativeValue('dm-add-qr-input', compactB)
+  const addLinkB = contactQr.encodeAccountLink('bob', ORIGIN)
+  await setNativeValue('dm-add-qr-input', addLinkB)
   await clickTestId('dm-add-qr-submit')
-  await waitFor(
-    `document.querySelector('[data-testid="dm-thread-item"][data-contact-id="${B_ID}"]')`,
-    8_000,
-    'B thread item after compact QR add'
+  await waitFor(`document.querySelector('[data-testid="dm-add-error"]')`, 10_000, 'offline add error')
+  const offlineErr = await evaluate(`document.querySelector('[data-testid="dm-add-error"]').textContent`)
+  assert.ok(
+    offlineErr.includes('对方不在线') || offlineErr.includes('通道建立失败') || offlineErr.includes('offline') || offlineErr.includes('secure channel'),
+    `离线加好友应提示对方不在线/通道建立失败（实际: ${offlineErr}）`
   )
+  // 非法二维码 → 提示不是合法账号链接
+  await setNativeValue('dm-add-qr-input', JSON.stringify({ v: 1, kind: 'fde2e-contact', accountId: B_ID }))
+  await clickTestId('dm-add-qr-submit')
+  await waitFor(`document.querySelector('[data-testid="dm-add-error"]') && (document.querySelector('[data-testid="dm-add-error"]').textContent.includes('账号链接') || document.querySelector('[data-testid="dm-add-error"]').textContent.includes('account link'))`, 6_000, 'invalid link error')
+  await clickTestId('dm-add-cancel')
   await waitFor(`!document.querySelector('[data-testid="dm-add-qr-input"]')`, 4_000, 'add dialog closed')
-  // 2b) 紧凑载荷指纹不匹配 → 显式报错（不静默）；随后仍可用离线分帧兜底添加
-  const badCompactC = contactQr.encodeCompactContactLink({
-    accountId: C_ID,
-    username: 'carol',
-    keyFingerprint: 'AAAAAAAAAAAAAAAAAAAAAA',
-  })
-  await clickTestId('dm-add-contact')
-  await waitFor(`document.querySelector('[data-testid="dm-add-qr-input"]')`, 6_000, 'add qr input mismatch')
-  await setNativeValue('dm-add-qr-input', badCompactC)
-  await clickTestId('dm-add-qr-submit')
-  await waitFor(`document.querySelector('[data-testid="dm-add-error"]')`, 6_000, 'fingerprint mismatch error')
-  const mismatchText = await evaluate(
-    `document.querySelector('[data-testid="dm-add-error"]').textContent`
-  )
-  assert.ok(
-    mismatchText.includes('指纹') && mismatchText.includes('不一致'),
-    `指纹不一致应显示错误（实际: ${mismatchText}）`
-  )
-  assert.ok(
-    await evaluate(`Boolean(document.querySelector('[data-testid="dm-add-qr-input"]'))`),
-    '指纹不一致时不应关闭弹窗'
-  )
-  await clickTestId('dm-add-cancel')
-  await waitFor(`!document.querySelector('[data-testid="dm-add-qr-input"]')`, 4_000, 'add dialog closed mismatch')
 
-  // 3) ID / 用户名加好友（C）
-  await clickTestId('dm-add-contact')
-  await waitFor(`document.querySelector('[data-testid="dm-add-tab-id"]')`, 4_000, 'add id tab')
-  await clickTestId('dm-add-tab-id')
-  await waitFor(`document.querySelector('[data-testid="dm-add-id-input"]')`, 4_000, 'add id input')
-  await setNativeValue('dm-add-id-input', 'carol')
-  await clickTestId('dm-add-id-submit')
-  await waitFor(
-    `document.querySelector('[data-testid="dm-thread-item"][data-contact-id="${C_ID}"]')`,
-    8_000,
-    'C thread item after ID add'
-  )
-
-  // 3b) KEY_NOT_REGISTERED 可读错误（未注册消息公钥的账号）
-  await clickTestId('dm-add-contact')
-  await waitFor(`document.querySelector('[data-testid="dm-add-tab-id"]')`, 4_000, 'add id tab 2')
-  await clickTestId('dm-add-tab-id')
-  await waitFor(`document.querySelector('[data-testid="dm-add-id-input"]')`, 4_000, 'add id input 2')
-  await setNativeValue('dm-add-id-input', '99999999-8888-4777-8666-555555555555')
-  await clickTestId('dm-add-id-submit')
-  await waitFor(`document.querySelector('[data-testid="dm-add-error"]')`, 6_000, 'dm-add-error')
-  const addErrorText = await evaluate(`document.querySelector('[data-testid="dm-add-error"]').textContent`)
-  assert.ok(
-    addErrorText.includes('尚未注册消息公钥'),
-    `KEY_NOT_REGISTERED 应展示可读错误（实际: ${addErrorText}）`
-  )
-  await clickTestId('dm-add-cancel')
-  await waitFor(`!document.querySelector('[data-testid="dm-add-id-input"]')`, 4_000, 'add dialog closed 2')
-
-  // 4) 打开 B 线程（未解锁 → 锁定提示）
-  await clickTestId('dm-thread-item')
-  await waitFor(`document.querySelector('[data-testid="dm-thread"]')`, 6_000, 'dm-thread')
-  await waitFor(`document.querySelector('[data-testid="dm-thread-locked"]')`, 4_000, 'dm-thread-locked')
-  shotFiles.push(await screenshot('02-desktop-thread-locked'))
-
-  // 5) 解锁交易密码
+  // 3) 解锁交易密码（本地 verifier 校验，无服务端注册）
   await clickTestId('dm-unlock')
   await waitFor(`document.querySelector('[data-testid="trade-password-dialog"]')`, 6_000, 'password dialog')
-  await setNativeValue('trade-password-input', A_PASSWORD)
+  await setNativeValue('trade-password-input', 'trade-pass-123456')
   await clickTestId('trade-password-submit')
   await waitFor(`!document.querySelector('[data-testid="trade-password-dialog"]')`, 15_000, 'password dialog closed')
-  await waitFor(`!document.querySelector('[data-testid="dm-thread-locked"]')`, 6_000, 'thread unlocked')
+  await waitFor(`!document.querySelector('[data-testid="dm-locked"]')`, 6_000, 'unlocked banner gone')
+  shotFiles.push(await screenshot('02-desktop-unlocked'))
 
-  // 6) 发送文本 → sending → sent（dm.ack）→ read（dm.read）
-  await setNativeValue('dm-composer-input', 'hello e2ee')
-  await clickTestId('dm-composer-send')
-  await waitFor(
-    `document.querySelector('[data-testid="dm-message"][data-direction="out"]')`,
-    8_000,
-    'out message appeared'
-  )
-  await waitFor(
-    `document.querySelector('[data-testid="dm-message"][data-direction="out"][data-state="sent"]')`,
-    8_000,
-    'out message sent (ack)'
-  )
-  const sentMsgId = await evaluate(
-    `document.querySelector('[data-testid="dm-message"][data-direction="out"][data-state="sent"]').getAttribute('data-message-id')`
-  )
-  const ack = state.pendingAcks.find((item) => item.messageId === sentMsgId)
-  assert.ok(ack, 'mock 应收到发送的 anchor 帧并生成 ack')
-  pushReadFor(sentMsgId, ack.sentLog.hash, 2)
-  await waitFor(
-    `document.querySelector('[data-testid="dm-message"][data-message-id="${sentMsgId}"][data-state="read"]')`,
-    8_000,
-    'out message read'
-  )
-  assert.ok(
-    await evaluate(`Boolean(document.querySelector('[data-testid="dm-message-read-icon"]'))`),
-    'read 状态应有双对勾图标'
-  )
-
-  // 7) 收到 B 的加密消息（SSE dm-relay dm.message）→ 解密展示 + 自动 dm.read
-  const incomingId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
-  const createdAt = new Date().toISOString()
-  const incomingEnvelope = await e2ee.encryptEnvelope('dm', keyA.publicKeyEnc, { kind: 'text', text: 'hi from bob' })
-  const incomingAnchor = e2ee.createSignedLogRecord(keyB.signSecretKey, {
-    messageId: incomingId,
-    seq: 0,
-    type: 'anchor',
-    payload: {
-      messageId: incomingId,
-      fromAccountId: B_ID,
-      toAccountId: A_ID,
-      messageType: 'text',
-      createdAt,
-      envelopeHash: e2ee.computeEnvelopeHash(incomingEnvelope),
-    },
-    prevHash: '',
-    signerAccountId: B_ID,
-  })
-  const relayBefore = state.relayLog.length
-  sendSse('dm-relay', {
-    seq: 1000000003,
-    topic: 'dm',
-    from: `dm:${B_ID}`,
-    createdAt,
-    data: {
-      type: 'dm.relay',
-      fromAccountId: B_ID,
-      toAccountId: A_ID,
-      frame: {
-        v: 1,
-        type: 'dm.message',
-        messageId: incomingId,
-        fromAccountId: B_ID,
-        toAccountId: A_ID,
-        createdAt,
-        envelope: incomingEnvelope,
-        log: incomingAnchor,
-      },
-    },
-  })
-  await waitFor(
-    `document.querySelector('[data-testid="dm-message"][data-message-id="${incomingId}"][data-direction="in"]')`,
-    10_000,
-    'incoming message rendered'
-  )
-  await waitFor(
-    `document.querySelector('[data-testid="dm-message"][data-message-id="${incomingId}"]').textContent.includes('hi from bob')`,
-    5_000,
-    'incoming message text decrypted'
-  )
-  // 打开线程时自动 markThreadRead → 应回 dm.read 帧
-  const startReadWait = Date.now()
-  for (;;) {
-    const readRelayed = state.relayLog
-      .slice(relayBefore)
-      .some((entry) => entry.type === 'dm.read' && entry.messageId === incomingId)
-    if (readRelayed) {
-      break
-    }
-    if (Date.now() - startReadWait > 10_000) {
-      throw new Error('未能自动回 dm.read（markThreadRead）')
-    }
-    await sleep(120)
-  }
-  shotFiles.push(await screenshot('03-desktop-thread-messages'))
-
-  // 8) 离线失败 + 重试（delivered:false → failed → 重试 → sent）
-  state.relayDelivered = false
-  await setNativeValue('dm-composer-input', 'offline msg')
-  await clickTestId('dm-composer-send')
-  await waitFor(
-    `document.querySelector('[data-testid="dm-message"][data-direction="out"][data-state="failed"]')`,
-    8_000,
-    'out message failed offline'
-  )
-  await waitFor(`document.querySelector('[data-testid="dm-message-retry"]')`, 4_000, 'retry button')
-  const failedReason = await evaluate(
-    `document.querySelector('[data-testid="dm-message"][data-state="failed"] [data-testid="dm-message-failed-reason"]')?.textContent ?? ''`
-  )
-  assert.ok(failedReason.includes('不在线'), `失败气泡应显示可读原因（实际: ${failedReason}）`)
-  shotFiles.push(await screenshot('04-desktop-failed'))
-  state.relayDelivered = true
-  await clickTestId('dm-message-retry')
-  await waitFor(
-    `document.querySelector('[data-testid="dm-message"][data-direction="out"][data-state="sent"]')`,
-    10_000,
-    'retried message sent'
-  )
-
-  // 9) 编辑 / 删除 / 撤回（对本人消息）
-  const outMessages = await evaluate(
-    `[...document.querySelectorAll('[data-testid="dm-message"][data-direction="out"]')].map((el) => el.getAttribute('data-message-id'))`
-  )
-  const editTarget = sentMsgId
-  const editClicked = await evaluate(`(() => {
-    const btn = document.querySelector('[data-testid="dm-message"][data-message-id="${editTarget}"] [data-testid="dm-message-edit"]');
-    if (!btn) return false;
-    btn.click();
-    return true;
-  })()`)
-  assert.ok(editClicked, '目标消息应有编辑按钮')
-  await waitFor(`document.querySelector('[data-testid="dm-message-edit-input"]')`, 4_000, 'edit input')
-  await setNativeValue('dm-message-edit-input', 'hello e2ee (edited)')
-  await clickTestId('dm-message-edit-save')
-  await waitFor(
-    `document.querySelector('[data-testid="dm-message"][data-message-id="${editTarget}"]').textContent.includes('hello e2ee (edited)')`,
-    6_000,
-    'edited text shown'
-  )
-  const editWait = Date.now()
-  while (
-    !state.relayLog.some(
-      (entry) =>
-        entry.type === 'dm.edit' && entry.messageId === editTarget
-    )
-  ) {
-    if (Date.now() - editWait > 5_000) {
-      throw new Error(`编辑应经中继发出 dm.edit（relayLog=${JSON.stringify(state.relayLog.slice(-6))}）`)
-    }
-    await sleep(120)
-  }
-  const retriedId = await evaluate(
-    `(() => {
-      const els = [...document.querySelectorAll('[data-testid="dm-message"][data-direction="out"]')];
-      const target = els.find((el) => el.getAttribute('data-message-id') !== ${JSON.stringify(editTarget)});
-      return target ? target.getAttribute('data-message-id') : null;
-    })()`
-  )
-  assert.ok(retriedId && outMessages.includes(retriedId), '应存在第二条 out 消息')
-  const deleteTarget = retriedId
-  await evaluate(`(() => {
-    const el = document.querySelector('[data-testid="dm-message"][data-message-id="${deleteTarget}"] [data-testid="dm-message-delete"]');
-    el.click();
-  })()`)
-  await waitFor(
-    `document.querySelector('[data-testid="dm-message"][data-message-id="${deleteTarget}"][data-state="deleted"]')`,
-    6_000,
-    'message deleted'
-  )
-  await waitFor(
-    `document.querySelector('[data-testid="dm-message"][data-message-id="${deleteTarget}"]').textContent.includes('消息已删除')`,
-    4_000,
-    'deleted placeholder'
-  )
-  // 撤回：再发一条并撤回（等待新消息出现，避免拿到旧消息 id）
-  const outCountBefore = await evaluate(
-    `document.querySelectorAll('[data-testid="dm-message"][data-direction="out"]').length`
-  )
-  await setNativeValue('dm-composer-input', 'to recall')
-  await clickTestId('dm-composer-send')
-  await waitFor(
-    `document.querySelectorAll('[data-testid="dm-message"][data-direction="out"]').length > ${outCountBefore}`,
-    10_000,
-    'third out message'
-  )
-  await waitFor(
-    `(() => { const els = [...document.querySelectorAll('[data-testid="dm-message"][data-direction="out"]')]; const last = els[els.length - 1]; const id = last.getAttribute('data-message-id'); return id && document.querySelector('[data-testid="dm-message"][data-message-id="' + id + '"] [data-testid="dm-message-recall"]'); })()`,
-    6_000,
-    'recall button for new message'
-  )
-  const recallTarget = await evaluate(`(() => {
-    const els = [...document.querySelectorAll('[data-testid="dm-message"][data-direction="out"]')];
-    const last = els[els.length - 1];
-    return last.getAttribute('data-message-id');
-  })()`)
-  await evaluate(`(() => {
-    const el = document.querySelector('[data-testid="dm-message"][data-message-id="${recallTarget}"] [data-testid="dm-message-recall"]');
-    if (!el) throw new Error('recall button missing for ' + ${JSON.stringify('x')} + '${recallTarget}');
-    el.click();
-  })()`)
-  await waitFor(
-    `document.querySelector('[data-testid="dm-message"][data-message-id="${recallTarget}"][data-state="recalled"]')`,
-    6_000,
-    'message recalled'
-  )
-  await waitFor(
-    `document.querySelector('[data-testid="dm-message"][data-message-id="${recallTarget}"]').textContent.includes('消息已撤回')`,
-    4_000,
-    'recalled placeholder'
-  )
-
-  // 10) 发送小程序选择器（空列表态）
-  await clickTestId('dm-composer-miniapp')
-  await waitFor(`document.querySelector('[data-testid="dm-miniapp-picker-empty"], [data-testid="dm-miniapp-picker-list"]')`, 5_000, 'miniapp picker')
-  // 关闭选择器（最上层 dialog 的标题栏关闭按钮：Modal 的 aria-label=关闭）
-  await evaluate(`(() => {
-    const dialog = [...document.querySelectorAll('[role="dialog"]')].at(-1);
-    const close = dialog && dialog.querySelector('button[aria-label="关闭"]');
-    if (close) { close.click(); }
-  })()`)
-  await waitFor(`!document.querySelector('[data-testid="dm-miniapp-picker-empty"], [data-testid="dm-miniapp-picker-list"]')`, 4_000, 'miniapp picker closed')
-
-  // 11) 账户弹窗：我的身份二维码（多段 + SVG + Vision 解码）
+  // 4) 账户弹窗：身份二维码仅含账号链接（无公钥/指纹）
   await clickTestId('dm-panel-close')
   await waitFor(`!document.querySelector('[data-testid="dm-panel"]')`, 4_000, 'dm panel closed')
-  // Sider 底部账户按钮（含 Alice 文本）
-  const accountClicked = await evaluate(`(() => {
-    const buttons = [...document.querySelectorAll('aside button, div button')];
-    const target = buttons.find((el) => el.textContent && el.textContent.includes('Alice'));
-    if (!target) return false;
-    target.click();
-    return true;
-  })()`)
-  assert.ok(accountClicked, '应能点击侧栏账户按钮')
-  await waitFor(`document.querySelector('[data-testid="account-my-qr"]')`, 8_000, 'account-my-qr')
-  await waitFor(`document.querySelector('[data-testid="account-qr-svg"] svg')`, 8_000, 'account-qr-svg rendered')
-  const accountIdText = await evaluate(`document.querySelector('[data-testid="account-id"]').textContent`)
-  assert.equal(accountIdText, A_ID, '账户 ID 应展示当前账号')
-  // 默认：单张紧凑二维码（无分页大图）
-  const qrMode = await evaluate(
-    `document.querySelector('[data-testid="account-qr-svg"]').getAttribute('data-qr-mode')`
-  )
-  assert.equal(qrMode, 'compact', '账户二维码默认应为单张紧凑模式')
-  assert.ok(
-    !(await evaluate(`Boolean(document.querySelector('[data-testid="account-qr-pager"]'))`)),
-    '默认单张二维码不应展示分页器'
-  )
-  const expectedCompactA = contactQr.encodeCompactContactLink({
-    accountId: A_ID,
-    username: 'alice',
-    keyFingerprint: keyA.keyFingerprint,
-  })
-  const payloadLen = Number(
-    await evaluate(`document.querySelector('[data-testid="account-qr-svg"]').getAttribute('data-payload-length')`)
-  )
-  assert.equal(payloadLen, expectedCompactA.length, '紧凑载荷长度应与本地生成一致')
-  assert.ok(payloadLen < 250, `紧凑载荷应约 150 字符（实际 ${payloadLen}）`)
-  assert.equal(
-    await evaluate(`document.querySelector('[data-testid="account-key-fingerprint"]').textContent`),
-    keyA.keyFingerprint,
-    '二维码下方应显示公钥指纹'
-  )
-  assert.ok(
-    await evaluate(`Boolean(document.querySelector('[data-testid="account-copy-fingerprint"]'))`),
-    '应有复制指纹按钮'
-  )
-  shotFiles.push(await screenshot('05-desktop-account-qr'))
-  // 截取二维码区域（用于 Vision 解码校验）
-  const qrRect = await evaluate(`(() => {
-    const box = document.querySelector('[data-testid="account-qr"]');
-    const r = box.getBoundingClientRect();
-    return { x: r.x, y: r.y, width: r.width, height: r.height };
-  })()`)
-  const qrShot = await screenshot('06-account-qr-crop', {
-    x: Math.max(0, qrRect.x - 4),
-    y: Math.max(0, qrRect.y - 4),
-    width: qrRect.width + 8,
-    height: qrRect.height + 8,
-  })
-  // 离线兜底：展开完整载荷（多段分帧仍保留）
-  await clickTestId('account-qr-offline-toggle')
-  await waitFor(`document.querySelector('[data-testid="account-qr-frame-svg"] svg')`, 6_000, 'offline frame svg')
-  const partTotal = Number(
-    await evaluate(`document.querySelector('[data-testid="account-qr-frame-svg"]').getAttribute('data-part-total')`)
-  )
-  assert.ok(partTotal >= 2, `离线完整载荷应分多段展示（实际 ${partTotal} 段）`)
-  await clickTestId('account-qr-next')
-  await waitFor(
-    `document.querySelector('[data-testid="account-qr-part"]').textContent.includes('2/${partTotal}')`,
-    4_000,
-    'qr pager next'
-  )
-  shotFiles.push(await screenshot('09-account-offline-payload'))
-  // 溢出修复断言（1440×900）：展开离线完整载荷后，弹窗完整在视口内、main 可滚动、footer 按钮可达
-  const desktopOverflow = await assertDialogOverflowSafe('desktop 1440×900 账户弹窗（离线展开）')
+  await openAccountDialog()
+  const linkText = await evaluate(`document.querySelector('[data-testid="account-qr-link"]').textContent`)
+  assert.equal(linkText, `${ORIGIN}/#/add?u=alice`, '账号链接应使用当前 origin + username')
+  const qrMode = await evaluate(`document.querySelector('[data-testid="account-qr-svg"]').getAttribute('data-qr-mode')`)
+  assert.equal(qrMode, 'account-link', '二维码模式应为 account-link')
+  assert.equal(await evaluate(`Boolean(document.querySelector('[data-testid="account-key-fingerprint"]'))`), false, '不应展示公钥指纹')
+  assert.equal(await evaluate(`Boolean(document.querySelector('[data-testid="account-qr-offline-toggle"]'))`), false, '不应有离线完整载荷入口')
+  shotFiles.push(await screenshot('03-desktop-identity-qr-link'))
+  // 4a) 溢出修复断言（1440×900）：账户弹窗完整在视口内、main 可滚动、footer 按钮可达
+  const desktopOverflow = await assertDialogOverflowSafe('desktop 1440×900 账户弹窗')
   console.log(
     `OVERFLOW desktop 1440×900: dialog top=${desktopOverflow.top.toFixed(1)} bottom=${desktopOverflow.bottom.toFixed(1)} ` +
       `main=${desktopOverflow.mainClientHeight}/${desktopOverflow.mainScrollHeight} footerButtons=${desktopOverflow.footerButtons}`
   )
-  // 矮视口（1440×560）：重开弹窗并展开离线载荷，仍应完整在视口内且可滚到底部按钮
+  // 4b) 矮视口（1440×560）：重开账户弹窗，仍应完整在视口内且 main 可滚到底部按钮
   await closeTopDialog()
   await send('Emulation.setDeviceMetricsOverride', {
     width: 1440,
@@ -1563,13 +957,14 @@ try {
     mobile: false,
   })
   await sleep(250)
-  await openAccountDialogWithOfflinePayload()
-  const shortOverflow = await assertDialogOverflowSafe('short viewport 1440×560 账户弹窗（离线展开）')
+  await openAccountDialog()
+  const shortOverflow = await assertDialogOverflowSafe('short viewport 1440×560 账户弹窗')
   console.log(
     `OVERFLOW short 1440×560: dialog top=${shortOverflow.top.toFixed(1)} bottom=${shortOverflow.bottom.toFixed(1)} ` +
       `main=${shortOverflow.mainClientHeight}/${shortOverflow.mainScrollHeight} footerButtons=${shortOverflow.footerButtons}`
   )
-  shotFiles.push(await screenshot('10-short-viewport-account-offline'))
+  shotFiles.push(await screenshot('10-short-viewport-account-dialog'))
+  await closeTopDialog()
   await send('Emulation.setDeviceMetricsOverride', {
     width: 1440,
     height: 900,
@@ -1577,67 +972,8 @@ try {
     mobile: false,
   })
   await sleep(250)
-  await clickTestId('account-qr-offline-toggle')
-  await waitFor(`!document.querySelector('[data-testid="account-qr-frame-svg"]')`, 4_000, 'offline payload collapsed')
-  // 二维码内容解码校验（可选：本机 Swift + Vision；不可用则跳过）
-  let decodedQr = null
-  if (existsSync('/usr/bin/swift')) {
-    const swiftFile = path.join(tmpRoot, 'decode.swift')
-    writeFileSync(
-      swiftFile,
-      `import Foundation
-import Vision
-import AppKit
-let url = URL(fileURLWithPath: CommandLine.arguments[1])
-guard let image = NSImage(contentsOf: url), let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-  print("NO_IMAGE")
-  exit(2)
-}
-let request = VNDetectBarcodesRequest()
-let handler = VNImageRequestHandler(cgImage: cg, options: [:])
-try handler.perform([request])
-for obs in request.results ?? [] {
-  if let payload = obs.payloadStringValue {
-    print(payload)
-    exit(0)
-  }
-}
-print("NO_QR")
-exit(3)
-`
-    )
-    try {
-      const decoded = execFileSync('/usr/bin/swift', [swiftFile, qrShot], {
-        encoding: 'utf8',
-        timeout: 30_000,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }).trim()
-      if (decoded.startsWith('{')) {
-        decodedQr = decoded
-      }
-    } catch {
-      decodedQr = null
-    }
-  }
-  if (decodedQr) {
-    const compact = contactQr.parseCompactContactLink(decodedQr)
-    assert.ok(compact, `截图二维码应可解码为紧凑载荷（实际: ${decodedQr.slice(0, 120)}）`)
-    assert.equal(compact.kind, 'fde2e-contact-link')
-    assert.equal(compact.accountId, A_ID, '解码内容应含当前账号 ID')
-    assert.equal(compact.username, 'alice', '解码内容应含用户名')
-    assert.equal(compact.keyFingerprint, keyA.keyFingerprint, '解码内容应含当前账号指纹')
-  } else {
-    console.log('WARN: Vision 二维码解码不可用，跳过截图解码校验')
-  }
-  // 关闭账户弹窗
-  await evaluate(`(() => {
-    const dialogs = [...document.querySelectorAll('[role="dialog"]')];
-    const close = dialogs.at(-1)?.querySelector('button[aria-label="关闭"]');
-    if (close) close.click();
-  })()`)
-  await waitFor(`!document.querySelector('[data-testid="account-my-qr"]')`, 4_000, 'account dialog closed')
 
-  // 11b) 设置弹窗（自带 dialogMain/内部 .content 滚动）不被 Modal 通用滚动改动破坏
+  // 4c) 设置弹窗（自带 dialogMain/内部 .content 滚动）不被 Modal 通用滚动改动破坏
   const settingsClicked = await evaluate(`(() => {
     const buttons = [...document.querySelectorAll('button')];
     const target = buttons.find((el) => el.textContent && el.textContent.trim() === '设置');
@@ -1667,52 +1003,14 @@ exit(3)
     `设置弹窗应在视口内（top=${settingsRect.top}, bottom=${settingsRect.bottom}, innerHeight=${settingsRect.viewportHeight}）`
   )
   assert.ok(settingsRect.panelScrollable, '设置弹窗内容区在内容超出时应可纵向滚动')
-  await closeTopDialog()
+  await evaluate(`(() => {
+    const dialogs = [...document.querySelectorAll('[role="dialog"]')];
+    const close = dialogs.at(-1)?.querySelector('button[aria-label="关闭"], button[aria-label="Close"]');
+    if (close) close.click();
+  })()`)
+  await waitFor(`!document.querySelector('[role="dialog"]')`, 4_000, 'settings dialog closed')
 
-  // 12) 移动端 390×844：全屏面板 + 输入不被遮挡
-  await send('Emulation.setDeviceMetricsOverride', {
-    width: 390,
-    height: 844,
-    deviceScaleFactor: 2,
-    mobile: true,
-  })
-  await sleep(300)
-  // 通过移动端抽屉入口打开面板（验证 closeMobileSider）
-  const menuClicked = await evaluate(`(() => {
-    const btn = document.querySelector('button[aria-label="打开边栏"]');
-    if (!btn) return false;
-    btn.click();
-    return true;
-  })()`)
-  assert.ok(menuClicked, '移动端应显示菜单按钮')
-  await waitFor(`document.querySelector('[data-testid="open-messages-panel"]')`, 5_000, 'mobile sider messages entry')
-  await clickTestId('open-messages-panel')
-  await waitFor(`document.querySelector('[data-testid="dm-panel"]')`, 6_000, 'mobile dm-panel')
-  const mobilePanelWidth = await evaluate(`(() => {
-    const panel = document.querySelector('[data-testid="dm-panel"]');
-    return { panel: panel.getBoundingClientRect().width, inner: window.innerWidth };
-  })()`)
-  assert.equal(Math.round(mobilePanelWidth.panel), Math.round(mobilePanelWidth.inner), '移动端消息面板应全屏宽')
-  shotFiles.push(await screenshot('07-mobile-panel'))
-  // 移动端沿用上次选中联系人：若已在消息窗则直接检查；否则点联系人进入
-  if (!(await evaluate(`Boolean(document.querySelector('[data-testid="dm-thread"]'))`))) {
-    await clickTestId('dm-thread-item')
-    await waitFor(`document.querySelector('[data-testid="dm-thread"]')`, 6_000, 'mobile dm-thread')
-  }
-  const composerVisible = await evaluate(`(() => {
-    const input = document.querySelector('[data-testid="dm-composer-input"]');
-    const send = document.querySelector('[data-testid="dm-composer-send"]');
-    if (!input || !send) return false;
-    const r = input.getBoundingClientRect();
-    const s = send.getBoundingClientRect();
-    return r.bottom <= window.innerHeight + 1 && s.bottom <= window.innerHeight + 1 && r.top >= 0 && r.height >= 30;
-  })()`)
-  assert.ok(composerVisible, '移动端消息输入与发送按钮应完整位于视口内')
-  shotFiles.push(await screenshot('08-mobile-thread'))
-
-  // 12b) 移动端矮视口 390×640：打开账户弹窗并展开离线完整载荷，弹窗仍完整在视口内且 main 可滚
-  await clickTestId('dm-panel-close')
-  await waitFor(`!document.querySelector('[data-testid="dm-panel"]')`, 4_000, 'mobile dm panel closed')
+  // 4d) 移动端矮视口 390×640：打开账户弹窗，弹窗仍完整在视口内且 main 可滚、footer 可达
   await send('Emulation.setDeviceMetricsOverride', {
     width: 390,
     height: 640,
@@ -1728,29 +1026,19 @@ exit(3)
   })()`)
   assert.ok(mobileMenuClicked, '移动端矮视口应显示菜单按钮')
   await sleep(200)
-  await openAccountDialogWithOfflinePayload()
-  const mobileOverflow = await assertDialogOverflowSafe('mobile 390×640 账户弹窗（离线展开）')
+  await openAccountDialog()
+  const mobileOverflow = await assertDialogOverflowSafe('mobile 390×640 账户弹窗')
   console.log(
     `OVERFLOW mobile 390×640: dialog top=${mobileOverflow.top.toFixed(1)} bottom=${mobileOverflow.bottom.toFixed(1)} ` +
       `main=${mobileOverflow.mainClientHeight}/${mobileOverflow.mainScrollHeight} footerButtons=${mobileOverflow.footerButtons}`
   )
-  shotFiles.push(await screenshot('11-mobile-account-offline'))
+  shotFiles.push(await screenshot('11-mobile-account-dialog'))
   await closeTopDialog()
 
-  // 页面不应有致命脚本错误（忽略 mock 未实现的回合/聊天请求）
-  const fatal = pageErrors.filter((text) => !/mock: not found|Failed to load resource|401|404/.test(text))
+  // 5) 没有未预期页面错误（404/网络类忽略）
+  const fatal = pageErrors.filter((text) => !/404|Failed to load resource|NetworkError|WebSocket|ECONNREFUSED|mock: not found/i.test(text))
   assert.deepEqual(fatal, [], `页面不应出现未预期错误: ${fatal.join(' | ')}`)
-
-  console.log(
-    `OK 3: browser smoke pass (desktop 1440×900 + mobile 390×844); screenshots = ${shotFiles.length}; QR decoded = ${decodedQr ? 'yes' : 'skipped'}`
-  )
-  console.log('screenshots:', shotFiles.join(', '))
+  console.log(`PROBE PASS: messages UI static + account-link QR + offline add error + local verifier unlock + overflow (${shotFiles.length} shots)`)
 } finally {
-  try {
-    ws?.close()
-  } catch {}
   await cleanup()
-  rmSync(distDir, { recursive: true, force: true })
 }
-
-console.log('PROBE PASS: messages UI static + QR payload + browser smoke')

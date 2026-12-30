@@ -1,88 +1,156 @@
 /**
- * trade-points-p2p 状态层（zustand）：账户/积分/密钥状态、交易密码会话（仅内存）、
- * 意图/流水/商品/订单/订阅管理、全局确认图层与密码对话框状态。
+ * trade-points-p2p 状态层（zustand，零存储通讯 v1）：
+ * 账户/积分（/api/chat/points/me）、交易密码（本地 verifier + 内存 KEK）、
+ * 意图/流水（新 points API）、本地商品（IndexedDB products）、本地订单（IndexedDB orders）、
+ * 全局确认图层与密码对话框状态。
  *
  * 安全边界：
- * - 交易密码只在设置/解锁/确认那一刻用于派生密钥，绝不写入 localStorage/IndexedDB/日志；
- * - 派生后的 ML-KEM-768 / ML-DSA-65 私钥只存在内存（unlocked + 共享 keyring），锁定/切账号/登出即丢弃；
- * - 交易与消息共用同一身份/公钥对：设置/解锁/轮换交易密码时同步注册/覆盖 /api/chat/message-keys；
- * - UI 只通过本 store 的状态与 actions 交互（确认图层、密码对话框由 UI 子代理渲染）。
+ * - 交易密码只用于派生本地 verifier（PBKDF2-HMAC-SHA256，存 `chat-demo:trade-verifier`）、
+ *   KEK（PBKDF2 600k，内存）与包裹本地私钥；绝不写入日志/上传；
+ * - 包裹私钥（联系人配对私钥、商户口令私钥、订单临时私钥）只在解锁期间可由 KEK 解开；锁定/切账号即丢弃 KEK；
+ * - 无服务端密钥注册/无交易签名：确认交易时输入交易密码校验本地 verifier；
+ * - 商品/订单/交付只存本地 `chat-demo` IndexedDB；商品子域 REST 由 hostGateway 应答。
  */
 import { create } from 'zustand'
 import { getHiveToken, useHiveSession } from '../hive.js'
-import { setUnlockedE2eeKeys } from '../e2ee/keySession.js'
 import {
-  getMessageKey,
-  registerMessageKey,
-  rotateMessageKey,
-  isKeyNotRegisteredError,
-  type MessageKeyEntry,
-} from '../dm/api.js'
+  createTradeVerifier,
+  deriveLocalVaultKek,
+  verifyTradeVerifier,
+  validateKeyPair,
+  wrapSecret,
+  generateKeyPair,
+  type TradeVerifier,
+} from '../e2ee/index.js'
+import {
+  encryptEnvelope,
+  decryptEnvelope,
+  parseEnvelope,
+  validatePublicKey as validateKemPublicKey,
+} from './crypto.js'
+import { setUnlockedVault } from '../e2ee/vaultSession.js'
+import { sendRelay, addRelayListener, isCommOnline } from '../comm/index.js'
 import {
   TradeApiError,
   cancelTradeIntent,
   confirmTradeIntent,
-  createTradeOrder,
-  createTradeProduct,
   createTradeTransfer,
-  deliverTradeOrder,
   fetchTradeMe,
-  getTradeOrder,
-  getTradeOrderDelivery,
-  getTradeProduct,
-  getTradeIntent,
   listTradeLedger,
   listTradeIntents,
-  listTradeOrders,
-  listTradeProducts,
   lookupTradeUsers,
-  patchTradeProduct,
-  registerTradeKey,
-  rotateTradeKey,
   type TradeIntentFull,
   type TradeIntentSummary,
   type TradeLedgerEntry,
   type TradeLookupItem,
   type TradeMeResponse,
-  type TradeOrderDTO,
-  type TradeProductDTO,
-  type TradeProductCreateRequest,
-  type TradeProductPatchRequest,
-  type TradeSubscription,
+  type TradePoints,
 } from './api.js'
+import type { LocalOrderRecord, LocalProductRecord } from '../chat/schema.js'
 import {
-  decryptEnvelope,
-  deriveTradeKeys,
-  encryptEnvelope,
-  parseEnvelope,
-  signCanonical,
-  signRotate,
-  validatePublicKey,
-  type Envelope,
-} from './crypto.js'
+  localGetGoodsKey,
+  localGetOrder,
+  localGetProduct,
+  localListOrders,
+  localListProducts,
+  localPutDelivery,
+  localPutGoodsKey,
+  localPutOrder,
+  localPutProduct,
+  newGoodsKeyPair,
+  newId,
+} from './tradeDb.js'
+import { ensureGoodsHostHandlers, userHostUrl } from './hostGateway.js'
+import { onLocalOrder } from './localEvents.js'
 
-/** 仅内存保存的解锁私钥（刷新/锁定/登出即丢弃，绝不持久化） */
-export type { TradeIntentFull, TradeIntentSummary, TradeLedgerEntry, TradeLookupItem, TradeMeResponse, TradeOrderDTO, TradeProductDTO, TradeSubscription, TradeIntentKind, TradeIntentStatus, TradeOrderStatus, TradeKeyInfo, TradePoints, TradeAccountRef } from './api.js'
+/** 仅内存保存的 KEK（刷新/锁定/登出即丢弃，绝不持久化） */
+export type { TradeIntentFull, TradeIntentSummary, TradeLedgerEntry, TradeLookupItem, TradeMeResponse, TradePoints, TradeAccountRef, TradeIntentKind, TradeIntentStatus } from './api.js'
+
+/** 面向 UI 的商品视图（sellerOnline 由 comm 在线 + 子域探活推断；本地商品恒为 true） */
+export type TradeProductDTO = {
+  id: string
+  sellerAccountId: string
+  sellerUsername: string
+  sellerDisplayName: string
+  name: string
+  description: string
+  priceCents: number
+  inputSchema: unknown
+  publicKeyEnc: string
+  sellerOnline: boolean
+  status: 'active' | 'unlisted'
+  createdAt: string
+  updatedAt?: string
+  /** 'local' = 本机商品；'remote' = 浏览到的他人子域商品 */
+  source?: 'local' | 'remote'
+}
+
+export type TradeOrderStatus = 'pending_payment' | 'paid' | 'delivered' | 'completed' | 'cancelled'
+
+export type TradeOrderDTO = {
+  id: string
+  productId: string
+  productName: string
+  sellerAccountId: string
+  sellerUsername: string
+  sellerDisplayName: string
+  buyerAccountId: string
+  buyerUsername: string
+  buyerDisplayName: string
+  priceCents: number
+  status: TradeOrderStatus
+  role: 'buyer' | 'seller'
+  refIntentId: string | null
+  buyerKemPub?: string
+  buyerInputCipher?: unknown
+  buyerPublicKeyEnc?: string
+  deliveryCipher?: unknown
+  deliveryData?: unknown
+  createdAt: string
+  paidAt?: string | null
+  deliveredAt?: string | null
+}
+
+export type TradeSubscription = {
+  subid: string
+  from: string
+  topic: string
+  createdAt: string
+}
+
+export type TradeProductCreateRequest = {
+  name: string
+  description?: string
+  priceCents: number
+  inputSchema?: Record<string, unknown>
+}
+
+export type TradeProductPatchRequest = {
+  name?: string
+  description?: string
+  priceCents?: number
+  inputSchema?: Record<string, unknown>
+  status?: 'active' | 'unlisted'
+}
 
 export type TradeUnlockedKeys = {
   accountId: string
-  /** ML-KEM-768 私钥（2400B；仅内存） */
-  kemSecretKey: Uint8Array
-  /** ML-DSA-65 私钥（4032B；仅内存） */
-  signSecretKey: Uint8Array
-  publicKeyEnc: string
-  publicKeySign: string
-  keyFingerprint: string
+  /** @deprecated 零存储：本地不再持有全局交易密钥对；保留字段兼容（值为 undefined） */
+  kemSecretKey?: Uint8Array
+  signSecretKey?: Uint8Array
+  publicKeyEnc?: string
+  publicKeySign?: string
+  keyFingerprint?: string
 }
 
 export type ConfirmDialogState = {
-  /** pending 意图 id；用于确认图层展示并签名确认 */
+  /** pending 意图 id；用于确认图层展示并输入交易密码确认 */
   intentId: string
-  /** 完整意图（含 canonicalString / confirmNonce / 金额/对象）；来自发起接口或列表 */
+  /** 完整意图（含金额/对象）；来自发起接口或列表 */
   intent: TradeIntentFull | null
   /** 展示摘要文本（发起方可读说明，如「向 @alice 转账 100 积分」） */
   summary?: string
-  /** 发起来源：工具 / 面板 / 小程序（用于 UI 展示与埋点） */
+  /** 发起来源：工具 / 面板 / 小程序 */
   source?: 'tool' | 'ui' | 'miniapp'
   /** 订单支付时关联订单 id（payment 意图） */
   orderId?: string
@@ -90,43 +158,29 @@ export type ConfirmDialogState = {
 
 export type PasswordDialogState = {
   mode: 'set' | 'unlock' | 'confirm' | 'rotate'
-  /** 触发来源/目的说明 */
   reason?: string
-  /** confirm 模式下待确认的意图（若有） */
   intentId?: string
-  /** 是否在提交成功后续接确认动作 */
   pendingAction?: 'confirm_intent' | 'decrypt_order' | 'deliver_order' | 'read_delivery'
-  /** 关联订单 */
   orderId?: string
   error?: string | null
 }
 
 export type TradeDialogState = {
-  /** 全局确认图层（覆盖全屏） */
   confirmDialog: ConfirmDialogState | null
-  /** 交易密码设置/解锁/确认/轮换对话框 */
   passwordDialog: PasswordDialogState | null
-}
-
-export type TradePayableOrder = {
-  order: TradeOrderDTO
-  intent: TradeIntentFull | null
-  counterpartyPublicKeyEnc: string
-  summary?: string
 }
 
 type TradeState = {
   loading: boolean
   lastError: string | null
-  /** /api/chat/trade/me 结果 */
+  /** /api/chat/points/me 结果 */
   account: TradeMeResponse['account'] | null
-  points: TradeMeResponse['points'] | null
-  trade: TradeMeResponse['trade'] | null
-  /** 会话是否已解锁（仅内存私钥） */
+  points: TradePoints | null
+  /** 本地交易密码 verifier 是否已设置（存 localStorage `chat-demo:trade-verifier`，按账号） */
+  trade: { keyRegistered: boolean; keyFingerprint: string | null } | null
+  /** 会话是否已解锁（仅内存 KEK） */
   unlocked: boolean
-  /** 解锁状态对应的账号 id（切换账号自动失效） */
   unlockedAccountId: string | null
-  /** 本地公开信息（来自 /me，或已解锁时派生） */
   keyFingerprint: string | null
   publicKeyEnc: string | null
   publicKeySign: string | null
@@ -134,15 +188,18 @@ type TradeState = {
   intentsTotal: number
   ledger: TradeLedgerEntry[]
   ledgerTotal: number
+  /** 本机商品（全部状态） */
   products: TradeProductDTO[]
   myProducts: TradeProductDTO[]
+  /** 浏览到的他人子域商品（按 seller username 搜索） */
+  marketProducts: TradeProductDTO[]
   orders: TradeOrderDTO[]
   subscriptions: TradeSubscription[]
-  /** 全局对话框状态 */
   confirmDialog: ConfirmDialogState | null
   passwordDialog: PasswordDialogState | null
-  /** 最近一次确认成功的结果（供 UI 展示/刷新） */
   lastConfirm: TradeIntentSummary | null
+  /** 本地通知（如卖家收到新订单 / 买家收到交付） */
+  notices: Array<{ id: string; kind: 'order' | 'delivery'; text: string; orderId?: string; at: number }>
 }
 
 const INITIAL_STATE: TradeState = {
@@ -162,16 +219,18 @@ const INITIAL_STATE: TradeState = {
   ledgerTotal: 0,
   products: [],
   myProducts: [],
+  marketProducts: [],
   orders: [],
   subscriptions: [],
   confirmDialog: null,
   passwordDialog: null,
   lastConfirm: null,
+  notices: [],
 }
 
-/** 仅内存的解锁私钥（不进 store 持久化，只存模块变量；store 只暴露 unlocked 布尔与公钥信息） */
-let unlockedKeys: TradeUnlockedKeys | null = null
-/** 本会话内已知的完整 pending intent（含 canonicalString/confirmNonce；服务端列表接口不含） */
+/** 仅内存的 KEK（不进 store 持久化；store 只暴露 unlocked 布尔） */
+let unlockedKek: { accountId: string; kek: Uint8Array } | null = null
+/** 本会话内已知的待确认意图（用于确认图层/工具） */
 const knownIntents = new Map<string, TradeIntentFull>()
 
 export const rememberIntent = (intent: TradeIntentFull): void => {
@@ -188,18 +247,22 @@ export const TRADE_ERROR_MESSAGES: Record<string, string> = {
   E_INSUFFICIENT_POINTS: '积分不足',
   TRADE_LOCKED: '交易密码未解锁，请先解锁',
   E_TRADE_KEY_NOT_SET: '尚未设置交易密码，请先设置交易密码',
-  E_TRADE_KEY_EXISTS: '该账号已注册过交易公钥；如需更换请使用轮换',
-  E_TRADE_SIGNATURE_INVALID: '签名校验失败，请确认交易密码是否正确',
+  E_TRADE_PASSWORD_INVALID: '交易密码不正确',
   E_TRADE_INTENT_EXPIRED: '交易已过期，请重新发起',
   E_TRADE_INVALID_STATE: '交易状态已变化，请刷新后重试',
   E_POINTS_CAP_EXCEEDED: '对方积分已达上限',
   E_SELLER_OFFLINE: '商家不在线',
   E_ORDER_INVALID_STATE: '订单状态不允许该操作',
+  E_ORDER_NOT_FOUND: '订单不存在',
+  E_PRODUCT_NOT_FOUND: '商品不存在',
+  E_PRODUCT_UNAVAILABLE: '商品已下架',
+  E_CONNECT_OFFLINE: '对方不在线，通道建立失败',
   E_SUBSCRIPTION_EXISTS: '订阅标识已存在但来源不同',
   E_TOPIC_FORBIDDEN: '无权发布该主题',
   E_VALIDATION: '参数不合法',
   UNAUTHENTICATED: '请先登录 FDE2E 账号',
   E_NETWORK: '网络异常，请检查网络后重试',
+  E_USER_NOT_FOUND: '未找到该用户',
 }
 
 export const tradeErrorMessage = (error: unknown, fallback = '操作失败，请重试'): string => {
@@ -224,10 +287,10 @@ export const tradeErrorMessage = (error: unknown, fallback = '操作失败，请
 /** 错误是否代表锁定（未解锁/未设密码） */
 export const isTradeLockedError = (error: unknown): boolean =>
   error instanceof TradeApiError
-    ? error.code === 'E_TRADE_KEY_NOT_SET' || error.code === 'E_TRADE_SIGNATURE_INVALID'
+    ? error.code === 'E_TRADE_KEY_NOT_SET'
     : tradeErrorMessage(error) === TRADE_ERROR_MESSAGES.TRADE_LOCKED
 
-/** 当前登录账号 id（用于派生 salt/公钥比对）；未登录返回 null */
+/** 当前登录账号 id；未登录返回 null */
 export const currentTradeAccountId = (): string | null => {
   if (!getHiveToken()) {
     return null
@@ -236,111 +299,39 @@ export const currentTradeAccountId = (): string | null => {
 }
 
 export const isTradeUnlocked = (): boolean =>
-  getTrade().unlocked && unlockedKeys !== null && unlockedKeys.accountId === getTrade().account?.id
+  getTrade().unlocked && unlockedKek !== null && unlockedKek.accountId === getTrade().account?.id
 
-/** 已解锁的 ML-KEM-768 私钥（仅解密/解密发货用）；未解锁返回 null */
-export const getUnlockedEncScalar = (): Uint8Array | null =>
-  isTradeUnlocked() ? (unlockedKeys?.kemSecretKey ?? null) : null
+/** 当前解锁的 KEK（仅本地私钥解包用）；未解锁返回 null */
+export const getUnlockedVaultKek = (): Uint8Array | null =>
+  isTradeUnlocked() ? (unlockedKek?.kek ?? null) : null
 
-/** 已解锁的 ML-DSA-65 私钥；未解锁返回 null */
-export const getUnlockedSignScalar = (): Uint8Array | null =>
-  isTradeUnlocked() ? (unlockedKeys?.signSecretKey ?? null) : null
-
-/** 新命名别名（语义清晰；旧名保留以兼容既有调用方） */
-export const getUnlockedKemSecretKey = getUnlockedEncScalar
-export const getUnlockedSignSecretKey = getUnlockedSignScalar
-
-const setUnlocked = (keys: TradeUnlockedKeys | null) => {
-  unlockedKeys = keys
-  // 同步共享内存 keyring（DM 服务据此拿私钥；锁定/切账号/登出时清空）
-  setUnlockedE2eeKeys(keys)
+const setUnlockedKek = (kek: { accountId: string; kek: Uint8Array } | null) => {
+  unlockedKek = kek
+  // 同步共享内存保险库会话（DM 服务/联系人工具据此解包联系人私钥；锁定/切账号时清空）
+  setUnlockedVault(kek)
   setTrade({
-    unlocked: keys !== null,
-    unlockedAccountId: keys?.accountId ?? null,
-    ...(keys
-      ? {
-          keyFingerprint: keys.keyFingerprint,
-          publicKeyEnc: keys.publicKeyEnc,
-          publicKeySign: keys.publicKeySign,
-        }
-      : {}),
+    unlocked: kek !== null,
+    unlockedAccountId: kek?.accountId ?? null,
   })
 }
 
-/** 锁定：丢弃内存私钥（保留已从 /me 拿到的公钥信息） */
+/** 锁定：丢弃内存 KEK */
 export const lockTrade = () => {
-  setUnlocked(null)
+  setUnlockedKek(null)
 }
 
-/** 登出/切换账号：清空所有交易状态与内存私钥 */
+/** 登出/切换账号：清空所有交易状态与内存 KEK */
 export const resetTradeStore = () => {
-  unlockedKeys = null
-  setUnlockedE2eeKeys(null)
+  unlockedKek = null
+  setUnlockedVault(null)
   knownIntents.clear()
   setTrade({ ...INITIAL_STATE })
-}
-
-/**
- * 确保消息公钥目录与当前派生的公钥一致（trade 与消息共用同一身份）：
- * - 语义：GET /api/chat/message-keys/{own}；未注册（404 E_KEY_NOT_REGISTERED）→ PUT 补齐；
- *   已注册但指纹/公钥不一致（如轮换后）→ PUT 覆盖。PUT 无旧签要求（chat Bearer 即本人）。
- * - 用于 unlockTrade（限定：仅当未注册或指纹不一致才写）与 set/rotate 之后的强制覆盖。
- * 返回 `{ ok, entry? }`；网络/接口错误不抛，调用方决定是否阻断。
- */
-const ensureOwnMessageKey = async (
-  accountId: string,
-  keys: { publicKeyEnc: string; publicKeySign: string; keyFingerprint: string }
-): Promise<{ ok: boolean; synced: boolean; entry?: MessageKeyEntry; error?: string }> => {
-  try {
-    let existing: MessageKeyEntry | null = null
-    try {
-      existing = await getMessageKey(accountId)
-    } catch (error) {
-      if (!isKeyNotRegisteredError(error)) {
-        return { ok: false, synced: false, error: tradeErrorMessage(error) }
-      }
-    }
-    if (
-      existing &&
-      existing.kemPublicKey === keys.publicKeyEnc &&
-      existing.signPublicKey === keys.publicKeySign &&
-      existing.keyFingerprint === keys.keyFingerprint
-    ) {
-      return { ok: true, synced: false, entry: existing }
-    }
-    await rotateMessageKey({
-      kemPublicKey: keys.publicKeyEnc,
-      signPublicKey: keys.publicKeySign,
-      keyFingerprint: keys.keyFingerprint,
-    })
-    return { ok: true, synced: true }
-  } catch (error) {
-    return { ok: false, synced: false, error: tradeErrorMessage(error) }
-  }
-}
-
-/** 强制以当前派生公钥覆盖 message-keys（set/rotate 成功后必须一致）。 */
-const overwriteOwnMessageKey = async (keys: {
-  publicKeyEnc: string
-  publicKeySign: string
-  keyFingerprint: string
-}): Promise<{ ok: boolean; error?: string }> => {
-  try {
-    await rotateMessageKey({
-      kemPublicKey: keys.publicKeyEnc,
-      signPublicKey: keys.publicKeySign,
-      keyFingerprint: keys.keyFingerprint,
-    })
-    return { ok: true }
-  } catch (error) {
-    return { ok: false, error: tradeErrorMessage(error) }
-  }
 }
 
 /** 对齐当前登录账号：账号变化时锁定并清状态；登出时重置 */
 export const syncTradeAccount = (accountId: string | null) => {
   if (!accountId) {
-    if (unlockedKeys || getTrade().account) {
+    if (unlockedKek || getTrade().account) {
       resetTradeStore()
     }
     return
@@ -351,10 +342,55 @@ export const syncTradeAccount = (accountId: string | null) => {
 }
 
 // ---------------------------------------------------------------------------
+// 本地 verifier 存储（localStorage `chat-demo:trade-verifier`，按账号）
+// ---------------------------------------------------------------------------
+
+export const TRADE_VERIFIER_STORAGE_KEY = 'chat-demo:trade-verifier'
+
+type VerifierStore = Record<string, TradeVerifier>
+
+const readVerifierStore = (): VerifierStore => {
+  try {
+    const raw = globalThis.localStorage?.getItem(TRADE_VERIFIER_STORAGE_KEY)
+    if (!raw) {
+      return {}
+    }
+    const parsed = JSON.parse(raw) as unknown
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as VerifierStore
+    }
+    return {}
+  } catch {
+    return {}
+  }
+}
+
+export const getLocalTradeVerifier = (accountId: string): TradeVerifier | null => {
+  const store = readVerifierStore()
+  const entry = store[accountId]
+  if (entry && entry.v === 1 && typeof entry.hash === 'string' && entry.hash.length > 0) {
+    return entry
+  }
+  return null
+}
+
+export const hasLocalTradePassword = (accountId: string): boolean => getLocalTradeVerifier(accountId) !== null
+
+const writeLocalTradeVerifier = (accountId: string, verifier: TradeVerifier): void => {
+  try {
+    const store = readVerifierStore()
+    store[accountId] = verifier
+    globalThis.localStorage?.setItem(TRADE_VERIFIER_STORAGE_KEY, JSON.stringify(store))
+  } catch {
+    // localStorage 不可用（隐私模式/探针）：仅本次会话仍可通过内存 KEK 解锁；verifier 写入失败由调用方提示
+    throw new Error('无法保存交易密码校验信息，请检查浏览器存储权限')
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 对话框 actions（UI 与工具共用）
 // ---------------------------------------------------------------------------
 
-/** 打开全局确认图层（发起转账/支付后调用；不完成确认） */
 export const openConfirm = (
   intent: TradeIntentFull,
   options: { summary?: string; source?: ConfirmDialogState['source']; orderId?: string } = {}
@@ -370,7 +406,6 @@ export const openConfirm = (
   })
 }
 
-/** 仅已知 intentId/摘要时打开确认图层（如从交易列表点击确认）；完整 canonical 需再拉取 */
 export const openConfirmById = async (intentId: string) => {
   const known = knownIntents.get(intentId)
   if (known && known.status === 'pending') {
@@ -385,19 +420,21 @@ export const openConfirmById = async (intentId: string) => {
     return
   }
   try {
-    const detail = await getTradeIntent(intentId)
-    // 列表接口不含 canonicalString/confirmNonce；若服务端包含则可用，否则打开为摘要态
-    const intent = detail.intent as TradeIntentSummary & Partial<TradeIntentFull>
-    setTrade({
-      confirmDialog: {
-        intentId,
-        intent: intent.canonicalString && intent.confirmNonce
-          ? (intent as TradeIntentFull)
-          : null,
-        summary: `确认交易 ${intentId}`,
-        source: 'ui',
-      },
-    })
+    const list = await listTradeIntents({ limit: 100 })
+    const found = list.items.find((item) => item.id === intentId && item.status === 'pending')
+    if (found) {
+      rememberIntent(found)
+      setTrade({
+        confirmDialog: {
+          intentId,
+          intent: found,
+          summary: `确认交易 ${intentId}`,
+          source: 'ui',
+        },
+      })
+      return
+    }
+    setTrade({ lastError: TRADE_ERROR_MESSAGES.E_TRADE_INVALID_STATE })
   } catch (error) {
     setTrade({ lastError: tradeErrorMessage(error) })
   }
@@ -466,68 +503,115 @@ export const setPasswordDialogError = (error: string | null) =>
     passwordDialog: state.passwordDialog ? { ...state.passwordDialog, error } : null,
   }))
 
-/** 关闭确认图层（取消按钮未取消意图时）与对话框 */
 export const dismissDialogs = closeDialogs
 
+export const pushLocalNotice = (notice: { kind: 'order' | 'delivery'; text: string; orderId?: string }) => {
+  setTrade((state) => ({
+    notices: [
+      { id: newId('notice'), at: Date.now(), ...notice },
+      ...state.notices.slice(0, 19),
+    ],
+  }))
+}
+
 // ---------------------------------------------------------------------------
-// 数据刷新
+// 本地记录映射
 // ---------------------------------------------------------------------------
 
-const upsertOrder = (order: TradeOrderDTO) => {
+const toProductDto = (product: LocalProductRecord, options: { sellerOnline?: boolean; source?: 'local' | 'remote' } = {}): TradeProductDTO => ({
+  id: product.id,
+  sellerAccountId: product.sellerAccountId,
+  sellerUsername: product.sellerUsername,
+  sellerDisplayName: product.sellerDisplayName,
+  name: product.name,
+  description: product.description,
+  priceCents: product.priceCents,
+  inputSchema: product.inputSchema,
+  publicKeyEnc: product.kemPub,
+  sellerOnline: options.sellerOnline ?? true,
+  status: product.status,
+  createdAt: product.createdAt,
+  updatedAt: product.updatedAt,
+  ...(options.source ? { source: options.source } : {}),
+})
+
+const toOrderDto = (order: LocalOrderRecord): TradeOrderDTO => ({
+  id: order.id,
+  productId: order.productId,
+  productName: order.productName,
+  sellerAccountId: order.sellerAccountId,
+  sellerUsername: order.sellerUsername,
+  sellerDisplayName: order.sellerDisplayName,
+  buyerAccountId: order.buyerAccountId,
+  buyerUsername: order.buyerUsername,
+  buyerDisplayName: order.buyerDisplayName,
+  priceCents: order.priceCents,
+  status: order.role === 'buyer' && order.status === 'delivered' ? 'completed' : order.status,
+  role: order.role,
+  refIntentId: order.refIntentId ?? null,
+  ...(order.buyerKemPub ? { buyerKemPub: order.buyerKemPub, buyerPublicKeyEnc: order.buyerKemPub } : {}),
+  ...(order.buyerInputCipher !== undefined ? { buyerInputCipher: order.buyerInputCipher } : {}),
+  ...(order.deliveryCipher !== undefined ? { deliveryCipher: order.deliveryCipher } : {}),
+  ...(order.deliveryData !== undefined ? { deliveryData: order.deliveryData } : {}),
+  createdAt: order.createdAt,
+  paidAt: order.paidAt ?? null,
+  deliveredAt: order.deliveredAt ?? null,
+})
+
+const upsertOrderState = (order: LocalOrderRecord) => {
+  const dto = toOrderDto(order)
   setTrade((state) => {
-    const exists = state.orders.some((item) => item.id === order.id)
+    const exists = state.orders.some((item) => item.id === dto.id)
     return {
       orders: exists
-        ? state.orders.map((item) => (item.id === order.id ? order : item))
-        : [order, ...state.orders],
+        ? state.orders.map((item) => (item.id === dto.id ? dto : item))
+        : [dto, ...state.orders],
     }
   })
 }
 
-/** 刷新 me/intents/ledger/products/orders/subscriptions（任一失败不阻塞其余，错误可读） */
+const refreshLocalTradeData = async (accountId: string | null) => {
+  const [products, orders] = await Promise.all([localListProducts(), localListOrders()])
+  const myProducts = accountId ? products.filter((item) => item.sellerAccountId === accountId) : []
+  const visibleProducts = accountId
+    ? products.filter((item) => item.sellerAccountId === accountId)
+    : products
+  const visibleOrders = accountId
+    ? orders.filter((item) => item.buyerAccountId === accountId || item.sellerAccountId === accountId)
+    : orders
+  setTrade({
+    products: visibleProducts.map((item) => toProductDto(item, { sellerOnline: true, source: 'local' })),
+    myProducts: myProducts.map((item) => toProductDto(item, { sellerOnline: true, source: 'local' })),
+    orders: visibleOrders.map((item) => toOrderDto(item)),
+  })
+}
+
+/** 刷新 me/intents/ledger/本地商品/本地订单（任一失败不阻塞其余，错误可读） */
 export const refreshTrade = async (): Promise<{ ok: boolean; error?: string }> => {
   setTrade({ loading: true, lastError: null })
   try {
     const me = await fetchTradeMe()
     syncTradeAccount(me.account.id)
+    const verifier = getLocalTradeVerifier(me.account.id)
     setTrade({
       account: me.account,
       points: me.points,
-      trade: me.trade,
-      keyFingerprint: me.trade.keyFingerprint ?? getTrade().keyFingerprint,
-      publicKeyEnc: me.trade.publicKeyEnc ?? getTrade().publicKeyEnc,
-      publicKeySign: me.trade.publicKeySign ?? getTrade().publicKeySign,
+      trade: { keyRegistered: verifier !== null, keyFingerprint: null },
     })
-    // 若解锁的账号与 /me 不一致，强制锁定
-    if (unlockedKeys && unlockedKeys.accountId !== me.account.id) {
-      setUnlocked(null)
+    if (unlockedKek && unlockedKek.accountId !== me.account.id) {
+      setUnlockedKek(null)
     }
     const results = await Promise.allSettled([
       listTradeIntents({ limit: 50 }),
       listTradeLedger({ limit: 50 }),
-      listTradeProducts({ includeMine: true }),
-      listTradeOrders(),
-      listSubscriptionsSafe(),
+      refreshLocalTradeData(me.account.id),
     ])
-    const [intentsRes, ledgerRes, productsRes, ordersRes, subsRes] = results
+    const [intentsRes, ledgerRes] = results
     if (intentsRes.status === 'fulfilled') {
-      setTrade({ intents: intentsRes.value.items, intentsTotal: intentsRes.value.total })
+      setTrade({ intents: intentsRes.value.items, intentsTotal: intentsRes.value.items.length })
     }
     if (ledgerRes.status === 'fulfilled') {
       setTrade({ ledger: ledgerRes.value.items, ledgerTotal: ledgerRes.value.total })
-    }
-    if (productsRes.status === 'fulfilled') {
-      const items = productsRes.value.items
-      setTrade({
-        products: items,
-        myProducts: items.filter((item) => item.sellerAccountId === me.account.id),
-      })
-    }
-    if (ordersRes.status === 'fulfilled') {
-      setTrade({ orders: ordersRes.value.items })
-    }
-    if (subsRes.status === 'fulfilled') {
-      setTrade({ subscriptions: subsRes.value })
     }
     const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
     return failed
@@ -542,133 +626,16 @@ export const refreshTrade = async (): Promise<{ ok: boolean; error?: string }> =
   }
 }
 
-// ---------------------------------------------------------------------------
-// SSE 事件驱动刷新：收到订单/账户/商品相关事件后自动刷新订单与交易数据
-// ---------------------------------------------------------------------------
-
-const EVENT_REFRESH_DEBOUNCE_MS = 200
-const EVENT_REFRESH_TOPIC_PREFIXES = ['order:', 'account:', 'product:']
-const EVENT_REFRESH_DATA_TYPES = new Set([
-  'trade.transfer.completed',
-  'trade.payment.completed',
-  'order.paid',
-  'order.delivered',
-  'points.recharged',
-])
-
-let eventRefreshTimer: ReturnType<typeof setTimeout> | null = null
-let eventRefreshInFlight = false
-let eventRefreshPending = false
-let eventRefreshSubscribed = false
-let eventRefreshUnsubscribe: (() => void) | null = null
-
-const eventNeedsRefresh = (event: { topic?: unknown; data?: unknown }): boolean => {
-  const topic = typeof event.topic === 'string' ? event.topic : ''
-  if (EVENT_REFRESH_TOPIC_PREFIXES.some((prefix) => topic.startsWith(prefix))) {
-    return true
-  }
-  const data = event.data
-  if (data !== null && typeof data === 'object') {
-    const type = (data as { type?: unknown }).type
-    if (typeof type === 'string' && EVENT_REFRESH_DATA_TYPES.has(type)) {
-      return true
-    }
-  }
-  return false
-}
-
-const runEventRefresh = async (): Promise<void> => {
-  if (eventRefreshInFlight) {
-    eventRefreshPending = true
-    return
-  }
-  // 未登录/无令牌时直接跳过（SSE 断开期间的事件不应触发请求）
-  if (!getHiveToken() || !getTrade().account) {
-    return
-  }
-  eventRefreshInFlight = true
-  try {
-    await refreshOrders()
-    await refreshTrade()
-  } catch {
-    // 刷新失败不打断事件流；错误已落到 lastError 或忽略
-  } finally {
-    eventRefreshInFlight = false
-    if (eventRefreshPending) {
-      eventRefreshPending = false
-      scheduleEventRefresh()
-    }
-  }
-}
-
-const scheduleEventRefresh = () => {
-  if (typeof setTimeout !== 'function') {
-    void runEventRefresh()
-    return
-  }
-  if (eventRefreshTimer !== null) {
-    clearTimeout(eventRefreshTimer)
-  }
-  eventRefreshTimer = setTimeout(() => {
-    eventRefreshTimer = null
-    void runEventRefresh()
-  }, EVENT_REFRESH_DEBOUNCE_MS)
-}
-
-/**
- * 挂一次 SSE 事件订阅（动态导入 events 服务避免循环依赖；幂等，未登录/无 SSE 时静默）。
- * someevents 的 SSE 在模块加载即 startEventsBridge()；这里订阅其分发出来的事件，
- * 只要当前已登录且已有账号数据才触发刷新。
- */
-export const ensureEventRefreshSubscription = (): void => {
-  if (eventRefreshSubscribed) {
-    return
-  }
-  eventRefreshSubscribed = true
-  void import('../events/someevents.js')
-    .then((mod) => {
-      const unsubscribe = mod.subscribeEvents((event) => {
-        try {
-          if (!getHiveToken() || !getTrade().account) {
-            return
-          }
-          if (eventNeedsRefresh(event)) {
-            scheduleEventRefresh()
-          }
-        } catch {
-          // 订阅回调异常不影响 SSE
-        }
-      })
-      // 仅保留一个订阅（防模块重载/测试重复挂载）
-      if (eventRefreshUnsubscribe) {
-        eventRefreshUnsubscribe()
-      }
-      eventRefreshUnsubscribe = unsubscribe
-    })
-    .catch(() => {
-      // events 服务不可用（如 SSR/无窗环境）：允许后续重试
-      eventRefreshSubscribed = false
-    })
-}
-
-const listSubscriptionsSafe = async (): Promise<TradeSubscription[]> => {
-  // events 服务负责订阅缓存；此处动态导入避免循环依赖
-  const mod = await import('../events/someevents.js')
-  const items = await mod.someevents.querySub({})
-  return items
-}
-
+/* zero-storage: SSE event refresh removed; local order events handled via onLocalOrder/handleOrderRelayFrame */
 export const refreshMe = async (): Promise<TradeMeResponse | null> => {
   try {
     const me = await fetchTradeMe()
     syncTradeAccount(me.account.id)
+    const verifier = getLocalTradeVerifier(me.account.id)
     setTrade({
       account: me.account,
       points: me.points,
-      trade: me.trade,
-      keyFingerprint: me.trade.keyFingerprint ?? getTrade().keyFingerprint,
-      publicKeyEnc: me.trade.publicKeyEnc ?? getTrade().publicKeyEnc,
-      publicKeySign: me.trade.publicKeySign ?? getTrade().publicKeySign,
+      trade: { keyRegistered: verifier !== null, keyFingerprint: null },
     })
     return me
   } catch (error) {
@@ -678,7 +645,7 @@ export const refreshMe = async (): Promise<TradeMeResponse | null> => {
 }
 
 // ---------------------------------------------------------------------------
-// 交易密码：设置 / 解锁 / 确认签名 / 轮换
+// 交易密码：设置 / 解锁 / 确认 / 修改（本地 verifier + KEK，无服务端注册/无签名）
 // ---------------------------------------------------------------------------
 
 /** 校验交易密码强度：至少 6 位（符合常见支付密码习惯；上限 128 防滥用） */
@@ -693,20 +660,18 @@ export const validateTradePassword = (password: string): string | null => {
 }
 
 export type PasswordActionOptions = {
-  /** 设置/解锁后是否关闭密码对话框 */
   closeDialog?: boolean
-  /** 轮换：新密码 */
   newPassword?: string
 }
 
 /**
- * 设置交易密码：派生密钥 → POST /api/chat/trade/key 注册公钥 → 内存解锁。
- * 交易密码不发服务端。
+ * 设置交易密码：本地生成 verifier（PBKDF2-HMAC-SHA256，存 localStorage `chat-demo:trade-verifier`）
+ * 与 KEK（PBKDF2 600k，仅内存）→ 解锁。无服务端请求、无密钥注册。
  */
 export const setTradePassword = async (
   password: string,
   options: PasswordActionOptions = {}
-): Promise<{ ok: boolean; error?: string; keys?: TradeUnlockedKeys }> => {
+): Promise<{ ok: boolean; error?: string }> => {
   const problem = validateTradePassword(password)
   if (problem) {
     return { ok: false, error: problem }
@@ -715,69 +680,40 @@ export const setTradePassword = async (
   if (!accountId) {
     return { ok: false, error: TRADE_ERROR_MESSAGES.UNAUTHENTICATED }
   }
+  const existing = getLocalTradeVerifier(accountId)
+  if (existing) {
+    // 已有本地密码：设置模式不允许覆盖（用修改交易密码轮换）；但若尚未解锁，先校验旧密码
+    const verified = await verifyTradeVerifier(accountId, password, existing)
+    if (verified) {
+      const kek = await deriveLocalVaultKek(accountId, password)
+      setUnlockedKek({ accountId, kek })
+      setTrade({
+        trade: { keyRegistered: true, keyFingerprint: null },
+        passwordDialog: options.closeDialog === false ? getTrade().passwordDialog : null,
+      })
+      return { ok: true }
+    }
+    return { ok: false, error: '该账号已设置过交易密码；如需更换请使用「修改交易密码」，或输入原密码解锁' }
+  }
   try {
-    const keys = await deriveTradeKeys(accountId, password)
-    const res = await registerTradeKey({
-      publicKeyEnc: keys.publicKeyEnc,
-      publicKeySign: keys.publicKeySign,
-    })
-    // 交易与消息共用同一身份：消息公钥目录同步到本次派生公钥。
-    // POST 首次 201/幂等 200；409 E_MESSAGE_KEY_EXISTS（消息公钥是旧密码派生）→ PUT 覆盖。
-    try {
-      await registerMessageKey({
-        kemPublicKey: keys.publicKeyEnc,
-        signPublicKey: keys.publicKeySign,
-        keyFingerprint: keys.keyFingerprint,
-      })
-    } catch (error) {
-      const code = (error as { code?: unknown })?.code
-      if (code !== 'E_MESSAGE_KEY_EXISTS') {
-        throw error
-      }
-      const overwritten = await overwriteOwnMessageKey({
-        publicKeyEnc: keys.publicKeyEnc,
-        publicKeySign: keys.publicKeySign,
-        keyFingerprint: keys.keyFingerprint,
-      })
-      if (!overwritten.ok) {
-        throw new Error(overwritten.error ?? '消息公钥同步失败')
-      }
-    }
-    const unlocked: TradeUnlockedKeys = {
-      accountId,
-      kemSecretKey: keys.kemSecretKey,
-      signSecretKey: keys.signSecretKey,
-      publicKeyEnc: res.publicKeyEnc,
-      publicKeySign: res.publicKeySign,
-      keyFingerprint: res.keyFingerprint,
-    }
-    setUnlocked(unlocked)
+    const verifier = await createTradeVerifier(accountId, password)
+    writeLocalTradeVerifier(accountId, verifier)
+    const kek = await deriveLocalVaultKek(accountId, password)
+    setUnlockedKek({ accountId, kek })
+    // 首次解锁后，若商家尚未生成 goods 密钥对，惰性生成（上架商品时也会生成）
+    void ensureGoodsKeyPair(accountId).catch(() => {})
     setTrade({
-      trade: {
-        keyRegistered: true,
-        keyFingerprint: res.keyFingerprint,
-        publicKeyEnc: res.publicKeyEnc,
-        publicKeySign: res.publicKeySign,
-      },
-      keyFingerprint: res.keyFingerprint,
-      publicKeyEnc: res.publicKeyEnc,
-      publicKeySign: res.publicKeySign,
+      trade: { keyRegistered: true, keyFingerprint: null },
       passwordDialog: options.closeDialog === false ? getTrade().passwordDialog : null,
     })
-    return { ok: true, keys: unlocked }
+    return { ok: true }
   } catch (error) {
-    // 409 E_TRADE_KEY_EXISTS：已注册过公钥，说明账号此前有密码，引导解锁/轮换
-    if (error instanceof TradeApiError && error.code === 'E_TRADE_KEY_EXISTS') {
-      return { ok: false, error: TRADE_ERROR_MESSAGES.E_TRADE_KEY_EXISTS }
-    }
     return { ok: false, error: tradeErrorMessage(error) }
   }
 }
 
 /**
- * 解锁交易密码：派生密钥并与已注册公钥比对（/me 或本地公开信息），一致即仅内存解锁。
- * 交易与消息共用同一身份：解锁成功后若消息公钥未注册或指纹不一致，PUT 补齐（无旧签要求）。
- * 错误密码给出可读错误。
+ * 解锁交易密码：校验本地 verifier → 派生 KEK（仅内存）→ 解锁。
  */
 export const unlockTrade = async (
   password: string,
@@ -794,36 +730,19 @@ export const unlockTrade = async (
   if (!accountId) {
     return { ok: false, error: TRADE_ERROR_MESSAGES.UNAUTHENTICATED }
   }
-  const registered = getTrade().trade
-  if (!registered?.keyRegistered) {
-    // 未注册公钥：直接按设置密码流程？解锁模式不应注册；提示先设置
+  const verifier = getLocalTradeVerifier(accountId)
+  if (!verifier) {
     return { ok: false, error: TRADE_ERROR_MESSAGES.E_TRADE_KEY_NOT_SET }
   }
   try {
-    const keys = await deriveTradeKeys(accountId, password)
-    if (
-      registered.publicKeyEnc &&
-      (keys.publicKeyEnc !== registered.publicKeyEnc ||
-        (registered.publicKeySign && keys.publicKeySign !== registered.publicKeySign))
-    ) {
-      return { ok: false, error: TRADE_ERROR_MESSAGES.E_TRADE_SIGNATURE_INVALID }
+    const verified = await verifyTradeVerifier(accountId, password, verifier)
+    if (!verified) {
+      return { ok: false, error: TRADE_ERROR_MESSAGES.E_TRADE_PASSWORD_INVALID }
     }
-    // 最佳努力补齐消息公钥目录（不阻塞解锁；网络失败可稍后解锁时再补）
-    await ensureOwnMessageKey(accountId, {
-      publicKeyEnc: keys.publicKeyEnc,
-      publicKeySign: keys.publicKeySign,
-      keyFingerprint: keys.keyFingerprint,
-    })
-    const unlocked: TradeUnlockedKeys = {
-      accountId,
-      kemSecretKey: keys.kemSecretKey,
-      signSecretKey: keys.signSecretKey,
-      publicKeyEnc: keys.publicKeyEnc,
-      publicKeySign: keys.publicKeySign,
-      keyFingerprint: keys.keyFingerprint,
-    }
-    setUnlocked(unlocked)
+    const kek = await deriveLocalVaultKek(accountId, password)
+    setUnlockedKek({ accountId, kek })
     setTrade({
+      trade: { keyRegistered: true, keyFingerprint: null },
       passwordDialog: options.closeDialog === false ? getTrade().passwordDialog : null,
     })
     return { ok: true }
@@ -833,8 +752,8 @@ export const unlockTrade = async (
 }
 
 /**
- * 轮换交易密码：旧密码派生旧密钥 → 新密码派生新密钥 → 旧 sign 私钥签轮换规范串
- * → PUT /api/chat/trade/key → 内存切换为新密钥。
+ * 修改交易密码（本地轮换）：校验旧密码 verifier → 写新 verifier → 以旧 KEK 解包/以新 KEK 重新包裹
+ * 所有本地包裹私钥（联系人配对私钥、商户口令私钥、订单临时私钥）。
  */
 export const rotateTradePassword = async (
   oldPassword: string,
@@ -856,69 +775,95 @@ export const rotateTradePassword = async (
   if (!accountId) {
     return { ok: false, error: TRADE_ERROR_MESSAGES.UNAUTHENTICATED }
   }
+  const verifier = getLocalTradeVerifier(accountId)
+  if (!verifier) {
+    return { ok: false, error: TRADE_ERROR_MESSAGES.E_TRADE_KEY_NOT_SET }
+  }
   try {
-    const oldKeys = await deriveTradeKeys(accountId, oldPassword)
-    // 先与已注册公钥比对：旧密码错误时派生出的公钥不匹配，直接可读报错，不发轮换请求
-    let registered = getTrade().trade
-    if (!registered?.publicKeyEnc || !registered?.publicKeySign) {
-      const me = await refreshMe()
-      registered = me?.trade ?? getTrade().trade
-    }
-    if (
-      registered?.publicKeyEnc &&
-      (oldKeys.publicKeyEnc !== registered.publicKeyEnc ||
-        (registered.publicKeySign && oldKeys.publicKeySign !== registered.publicKeySign))
-    ) {
+    const verified = await verifyTradeVerifier(accountId, oldPassword, verifier)
+    if (!verified) {
       return { ok: false, error: '交易密码不正确' }
     }
-    const newKeys = await deriveTradeKeys(accountId, newPassword)
-    const previousSignature = signRotate(oldKeys.signSecretKey, {
-      accountId,
-      newPublicKeyEnc: newKeys.publicKeyEnc,
-      newPublicKeySign: newKeys.publicKeySign,
-    })
-    const res = await rotateTradeKey({
-      publicKeyEnc: newKeys.publicKeyEnc,
-      publicKeySign: newKeys.publicKeySign,
-      previousSignature,
-    })
-    // 轮换后消息公钥必须与交易公钥一致：PUT 覆盖 /api/chat/message-keys
-    const synced = await overwriteOwnMessageKey({
-      publicKeyEnc: res.publicKeyEnc,
-      publicKeySign: res.publicKeySign,
-      keyFingerprint: res.keyFingerprint,
-    })
-    if (!synced.ok) {
-      return { ok: false, error: synced.error ?? '消息公钥同步失败' }
-    }
-    const unlocked: TradeUnlockedKeys = {
-      accountId,
-      kemSecretKey: newKeys.kemSecretKey,
-      signSecretKey: newKeys.signSecretKey,
-      publicKeyEnc: res.publicKeyEnc,
-      publicKeySign: res.publicKeySign,
-      keyFingerprint: res.keyFingerprint,
-    }
-    setUnlocked(unlocked)
+    const oldKek = await deriveLocalVaultKek(accountId, oldPassword)
+    const newKek = await deriveLocalVaultKek(accountId, newPassword)
+    await rewrapLocalSecrets(accountId, oldKek, newKek)
+    const newVerifier = await createTradeVerifier(accountId, newPassword)
+    writeLocalTradeVerifier(accountId, newVerifier)
+    setUnlockedKek({ accountId, kek: newKek })
     setTrade({
-      trade: {
-        keyRegistered: true,
-        keyFingerprint: res.keyFingerprint,
-        publicKeyEnc: res.publicKeyEnc,
-        publicKeySign: res.publicKeySign,
-      },
-      keyFingerprint: res.keyFingerprint,
-      publicKeyEnc: res.publicKeyEnc,
-      publicKeySign: res.publicKeySign,
+      trade: { keyRegistered: true, keyFingerprint: null },
       passwordDialog: options.closeDialog === false ? getTrade().passwordDialog : null,
     })
     return { ok: true }
   } catch (error) {
-    if (error instanceof TradeApiError && error.code === 'E_TRADE_SIGNATURE_INVALID') {
-      return { ok: false, error: '交易密码不正确' }
-    }
     return { ok: false, error: tradeErrorMessage(error) }
   }
+}
+
+/** 以旧 KEK 解包、新 KEK 重新包裹：goodsKeys / 联系人凭证 / 订单临时私钥 */
+const rewrapLocalSecrets = async (
+  accountId: string,
+  oldKek: Uint8Array,
+  newKek: Uint8Array
+): Promise<void> => {
+  const { unwrapSecret } = await import('../e2ee/index.js')
+  // 1) 商户口令私钥
+  const goodsKey = await localGetGoodsKey(accountId)
+  if (goodsKey) {
+    const raw = await unwrapSecret(oldKek, goodsKey.wrappedKemSecretKey)
+    const wrappedKemSecretKey = await wrapSecret(newKek, raw)
+    await localPutGoodsKey({ ...goodsKey, wrappedKemSecretKey, updatedAt: Date.now() })
+  }
+  // 2) 联系人配对私钥（当前账号 DB）
+  try {
+    const dmDbMod = await import('../dm/dmDb.js')
+    const dmDb = await dmDbMod.getDmDB()
+    const contacts = (await dmDb.getAll('contacts')) as Array<{
+      accountId: string
+      wrappedKemSecretKey: string
+      wrappedSignSecretKey: string
+    }>
+    for (const contact of contacts) {
+      const kemRaw = await unwrapSecret(oldKek, contact.wrappedKemSecretKey)
+      const signRaw = await unwrapSecret(oldKek, contact.wrappedSignSecretKey)
+      await dmDb.put('contacts', {
+        ...(contact as Record<string, unknown>),
+        wrappedKemSecretKey: await wrapSecret(newKek, kemRaw),
+        wrappedSignSecretKey: await wrapSecret(newKek, signRaw),
+      } as never)
+    }
+  } catch {
+    // 无联系人 DB（未初始化/探针）：忽略
+  }
+  // 3) 订单临时私钥
+  const orders = await localListOrders()
+  for (const order of orders) {
+    if (order.role === 'buyer' && order.wrappedBuyerKemSecretKey) {
+      const raw = await unwrapSecret(oldKek, order.wrappedBuyerKemSecretKey)
+      await localPutOrder({
+        ...order,
+        wrappedBuyerKemSecretKey: await wrapSecret(newKek, raw),
+        updatedAt: new Date().toISOString(),
+      })
+    }
+  }
+}
+
+/** 校验输入的交易密码（本地 verifier）；错误返回可读错误 */
+export const verifyTradePassword = async (password: string): Promise<{ ok: boolean; error?: string }> => {
+  let accountId = getTrade().account?.id ?? null
+  if (!accountId) {
+    accountId = (await refreshMe())?.account.id ?? null
+  }
+  if (!accountId) {
+    return { ok: false, error: TRADE_ERROR_MESSAGES.UNAUTHENTICATED }
+  }
+  const verifier = getLocalTradeVerifier(accountId)
+  if (!verifier) {
+    return { ok: false, error: TRADE_ERROR_MESSAGES.E_TRADE_KEY_NOT_SET }
+  }
+  const ok = await verifyTradeVerifier(accountId, password, verifier)
+  return ok ? { ok: true } : { ok: false, error: '交易密码不正确' }
 }
 
 // ---------------------------------------------------------------------------
@@ -938,25 +883,17 @@ export const lookupUser = async (q: string): Promise<{ items: TradeLookupItem[];
   }
 }
 
-/**
- * 获取某个用户的可交易信息：仅精确匹配 username 或 accountId 才命中（避免前缀查询误把
- * 第一个候选当作目标用户）；未命中返回 null。
- */
+/** 获取某个用户：仅精确匹配 username 或 accountId 才命中（避免前缀查询误把第一个候选当目标） */
 export const getUser = async (q: string): Promise<TradeLookupItem | null> => {
   const result = await lookupUser(q)
   const trimmed = q.trim()
-  return (
-    result.items.find(
-      (item) => item.username === trimmed || item.accountId === trimmed
-    ) ?? null
-  )
+  return result.items.find((item) => item.username === trimmed || item.accountId === trimmed) ?? null
 }
 
 // ---------------------------------------------------------------------------
-// 发起 / 确认 / 取消
+// 发起 / 确认 / 取消（新 points API，无钥匙/无签名；确认输入本地交易密码校验 verifier）
 // ---------------------------------------------------------------------------
 
-/** 生成幂等键（当前会话内唯一；重试使用同一键） */
 export const createIdempotencyKey = (): string => {
   const bytes = new Uint8Array(16)
   crypto.getRandomValues(bytes)
@@ -968,9 +905,10 @@ export type InitiateTransferInput = {
   toAccountId: string
   amountCents: number
   memo?: string
+  kind?: 'transfer' | 'payment'
+  refId?: string
   idempotencyKey?: string
   source?: ConfirmDialogState['source']
-  /** 是否打开全局确认图层（默认 true） */
   openDialog?: boolean
 }
 
@@ -979,7 +917,6 @@ export type InitiateTransferResult =
       ok: true
       intent: TradeIntentFull
       summary: string
-      /** 确认图层是否打开 */
       needsConfirmation: true
       existing?: false
     }
@@ -987,15 +924,18 @@ export type InitiateTransferResult =
       ok: false
       error: string
       code?: string
-      /** 409 E_TRADE_ACTIVE_PENDING 时的既有 pending 意图 id */
       existingIntentId?: string
       existingIntent?: unknown
     }
 
 const describeTransferSummary = (
-  intent: Pick<TradeIntentFull, 'amountCents' | 'toDisplayName' | 'toUsername' | 'memo'>
-): string =>
-  `向 ${intent.toDisplayName || intent.toUsername || '对方'} 转账 ${intent.amountCents} 积分${intent.memo ? `（备注：${intent.memo}）` : ''}`
+  intent: Pick<TradeIntentFull, 'amountCents' | 'toDisplayName' | 'toUsername' | 'memo' | 'kind'>
+): string => {
+  const amount = `${intent.amountCents} 积分`
+  const target = intent.toDisplayName || intent.toUsername || '对方'
+  const action = intent.kind === 'payment' ? '支付' : '转账'
+  return `向 ${target} ${action} ${amount}${intent.memo ? `（备注：${intent.memo}）` : ''}`
+}
 
 export const initiateTransfer = async (
   input: InitiateTransferInput
@@ -1005,13 +945,15 @@ export const initiateTransfer = async (
       toAccountId: input.toAccountId,
       amountCents: input.amountCents,
       ...(input.memo ? { memo: input.memo } : {}),
+      ...(input.kind ? { kind: input.kind } : {}),
+      ...(input.refId ? { refId: input.refId } : {}),
       idempotencyKey: input.idempotencyKey ?? createIdempotencyKey(),
     })
     rememberIntent(res.intent)
     const summary = describeTransferSummary(res.intent)
     const source = input.source ?? 'ui'
     if (input.openDialog !== false) {
-      openConfirm(res.intent, { summary, source })
+      openConfirm(res.intent, { summary, source, ...(input.refId ? { orderId: input.refId } : {}) })
     }
     return { ok: true, intent: res.intent, summary, needsConfirmation: true }
   } catch (error) {
@@ -1038,13 +980,25 @@ export const initiateTransfer = async (
   }
 }
 
-/** 确认一笔 pending 意图：未解锁则打开密码对话框返回 TRADE_LOCKED，不提交；已解锁直接签名提交 */
+export type ConfirmIntentResult = {
+  ok: boolean
+  error?: string
+  locked?: boolean
+  result?: { intent: TradeIntentSummary; points: { balanceCents: number }; ledger: TradeLedgerEntry[] }
+}
+
+/**
+ * 确认一笔 pending 意图：
+ * - 未解锁且未给密码 → 打开解锁/确认密码对话框返回 TRADE_LOCKED；
+ * - 密码校验本地 verifier → POST /api/chat/points/transfers/{id}/confirm（无签名）；
+ * - 支付意图（kind=payment, refId=orderId）确认成功后经 relay 发 `order.paid` 给卖家并标记本地订单 paid。
+ */
 export const confirmIntent = async (
   intent: TradeIntentFull,
   password?: string
-): Promise<{ ok: boolean; error?: string; locked?: boolean; result?: unknown }> => {
-  let signScalar = getUnlockedSignScalar()
-  if (!signScalar) {
+): Promise<ConfirmIntentResult> => {
+  // 未解锁需输入密码校验
+  if (!isTradeUnlocked()) {
     if (password === undefined || password === null || password === '') {
       const trade = getTrade()
       if (trade.trade && trade.trade.keyRegistered === false) {
@@ -1061,46 +1015,93 @@ export const confirmIntent = async (
       }
       return { ok: false, error: 'TRADE_LOCKED', locked: true }
     }
-    const unlocked = await unlockTrade(password)
+    // 校验本地 verifier 并用该密码解锁（派生 KEK）
+    const unlocked = await unlockTrade(password, { closeDialog: true })
     if (!unlocked.ok) {
-      return { ok: false, error: unlocked.error ?? '交易密码不正确' }
+      return { ok: false, error: unlocked.error ?? '交易密码不正确', locked: true }
     }
-    signScalar = getUnlockedSignScalar()
   }
-  if (!signScalar) {
-    return { ok: false, error: 'TRADE_LOCKED', locked: true }
-  }
-  if (!intent.canonicalString) {
-    return { ok: false, error: '缺少待签名规范串，请刷新后重试' }
+  const check = password ? await verifyTradePassword(password) : { ok: true }
+  if (!check.ok) {
+    setTrade({
+      passwordDialog: {
+        mode: 'confirm',
+        intentId: intent.id,
+        pendingAction: 'confirm_intent',
+        error: '交易密码不正确，请重新输入',
+      },
+    })
+    return { ok: false, error: '交易密码不正确', locked: true }
   }
   try {
-    const signature = signCanonical(signScalar, intent.canonicalString)
-    const result = await confirmTradeIntent(intent.id, signature)
+    const result = await confirmTradeIntent(intent.id)
     setTrade((state) => ({
       confirmDialog: null,
       passwordDialog: null,
       lastConfirm: result.intent,
-      points: { ...(state.points ?? { groupKey: 'normal', groupName: '普通组', concurrency: 4 }), balanceCents: result.points.balanceCents },
+      intents: state.intents.map((item) => (item.id === intent.id ? result.intent : item)),
+      points: {
+        ...(state.points ?? { groupKey: 'normal', groupName: '普通组', concurrency: 4, balanceCents: 0 }),
+        balanceCents: result.points.balanceCents,
+      },
+      ledger: result.ledger.length > 0 ? [...result.ledger, ...state.ledger].slice(0, 200) : state.ledger,
     }))
-    // 刷新列表/流水/订单（不阻塞确认结果返回）
+    if (intent.kind === 'payment' && intent.refId) {
+      await notifySellerOrderPaid(intent)
+      await markLocalOrderPaid(intent)
+    }
     void refreshTrade()
     return { ok: true, result }
   } catch (error) {
-    if (error instanceof TradeApiError && error.code === 'E_TRADE_SIGNATURE_INVALID') {
-      // 服务端验签失败：当前内存私钥可能已过期/账号密钥已轮换 → 锁定并重新要求输入交易密码
-      lockTrade()
-      setTrade({
-        passwordDialog: {
-          mode: 'confirm',
-          intentId: intent.id,
-          pendingAction: 'confirm_intent',
-          error: '交易密码不正确，请重新输入',
-        },
-      })
-      return { ok: false, error: TRADE_ERROR_MESSAGES.E_TRADE_SIGNATURE_INVALID, locked: true }
+    if (error instanceof TradeApiError && error.code === 'E_INSUFFICIENT_POINTS') {
+      return { ok: false, error: TRADE_ERROR_MESSAGES.E_INSUFFICIENT_POINTS }
     }
     return { ok: false, error: tradeErrorMessage(error) }
   }
+}
+
+/** 支付确认成功后：买家经 relay 发 order.paid 给卖家（本地已有订单记录） */
+const notifySellerOrderPaid = async (intent: TradeIntentFull): Promise<void> => {
+  const orderId = intent.refId ?? ''
+  if (!orderId) {
+    return
+  }
+  const order = await localGetOrder(orderId)
+  if (!order || order.role !== 'buyer') {
+    return
+  }
+  if (!isCommOnline()) {
+    return
+  }
+  await sendRelay(intent.toAccountId, {
+    type: 'order.paid',
+    orderId,
+    productId: order.productId,
+    buyer: { accountId: order.buyerAccountId, username: order.buyerUsername },
+    buyerKemPub: order.buyerKemPub ?? '',
+    priceCents: order.priceCents,
+  }).catch(() => {})
+}
+
+const markLocalOrderPaid = async (intent: TradeIntentFull): Promise<void> => {
+  const orderId = intent.refId ?? ''
+  if (!orderId) {
+    return
+  }
+  const order = await localGetOrder(orderId)
+  if (!order) {
+    return
+  }
+  const updated: LocalOrderRecord = {
+    ...order,
+    status: 'paid',
+    refIntentId: intent.id,
+    paidAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  }
+  await localPutOrder(updated)
+  upsertOrderState(updated)
+  pushLocalNotice({ kind: 'order', text: `已支付订单「${updated.productName}」`, orderId: updated.id })
 }
 
 /** 取消 pending 意图（仅发起方）；成功后刷新列表 */
@@ -1123,21 +1124,44 @@ export const cancelIntent = async (
 }
 
 // ---------------------------------------------------------------------------
-// 商品 CRUD
+// 本地商品 CRUD（IndexedDB products；商户口令密钥 kemPub）
 // ---------------------------------------------------------------------------
 
-export const refreshProducts = async (
-  params: { q?: string; includeMine?: boolean } = {}
-): Promise<{ ok: boolean; error?: string }> => {
+/**
+ * 确保本账号的商户口令密钥对（随机 ML-KEM-768，私钥交易密码 KEK 包裹存 goodsKeys）；
+ * 未解锁抛 E2EE_LOCKED。返回 kemPub。
+ */
+export const ensureGoodsKeyPair = async (accountId?: string): Promise<{ kemPub: string }> => {
+  const me = accountId ?? getTrade().account?.id ?? null
+  if (!me) {
+    throw new Error(TRADE_ERROR_MESSAGES.UNAUTHENTICATED)
+  }
+  const kek = getUnlockedVaultKek()
+  if (!kek) {
+    throw Object.assign(new Error(TRADE_ERROR_MESSAGES.TRADE_LOCKED), { code: 'E2EE_LOCKED' })
+  }
+  const existing = await localGetGoodsKey(me)
+  if (existing) {
+    return { kemPub: existing.kemPub }
+  }
+  const pair = newGoodsKeyPair()
+  if (!validateKeyPair(pair.publicKeyEnc, pair.publicKeySign)) {
+    throw new Error('商户口令密钥生成失败')
+  }
+  const wrappedKemSecretKey = await wrapSecret(kek, pair.kemSecretKey)
+  await localPutGoodsKey({
+    accountId: me,
+    kemPub: pair.publicKeyEnc,
+    wrappedKemSecretKey,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  })
+  return { kemPub: pair.publicKeyEnc }
+}
+
+export const refreshProducts = async (): Promise<{ ok: boolean; error?: string }> => {
   try {
-    const res = await listTradeProducts({ includeMine: true, ...params })
-    const accountId = getTrade().account?.id
-    setTrade({
-      products: res.items,
-      ...(accountId
-        ? { myProducts: res.items.filter((item) => item.sellerAccountId === accountId) }
-        : {}),
-    })
+    await refreshLocalTradeData(getTrade().account?.id ?? null)
     return { ok: true }
   } catch (error) {
     return { ok: false, error: tradeErrorMessage(error) }
@@ -1146,8 +1170,11 @@ export const refreshProducts = async (
 
 export const getProduct = async (productId: string): Promise<TradeProductDTO | null> => {
   try {
-    const res = await getTradeProduct(productId)
-    return res.product
+    const record = await localGetProduct(productId)
+    if (record) {
+      return toProductDto(record, { sellerOnline: true, source: 'local' })
+    }
+    return getTrade().marketProducts.find((item) => item.id === productId) ?? null
   } catch (error) {
     setTrade({ lastError: tradeErrorMessage(error) })
     return null
@@ -1159,28 +1186,36 @@ export const createProduct = async (
 ): Promise<{ ok: boolean; product?: TradeProductDTO; error?: string }> => {
   try {
     const me = getTrade()
-    if (!me.trade?.keyRegistered) {
-      return { ok: false, error: TRADE_ERROR_MESSAGES.E_TRADE_KEY_NOT_SET }
+    const account = me.account ?? (await refreshMe())?.account ?? null
+    if (!account) {
+      return { ok: false, error: TRADE_ERROR_MESSAGES.UNAUTHENTICATED }
     }
-    const body: TradeProductCreateRequest = {
+    if (!isTradeUnlocked()) {
+      return { ok: false, error: TRADE_ERROR_MESSAGES.TRADE_LOCKED }
+    }
+    const { kemPub } = await ensureGoodsKeyPair(account.id)
+    const now = new Date().toISOString()
+    const record: LocalProductRecord = {
+      id: newId('product'),
+      sellerAccountId: account.id,
+      sellerUsername: account.username,
+      sellerDisplayName: account.displayName || account.username,
       name: input.name,
+      description: input.description ?? '',
       priceCents: input.priceCents,
-      ...(input.description ? { description: input.description } : {}),
-      ...(input.inputSchema ? { inputSchema: input.inputSchema } : {}),
-      publicKeyEnc: input.publicKeyEnc ?? me.trade.publicKeyEnc ?? undefined,
+      inputSchema: input.inputSchema ?? null,
+      status: 'active',
+      kemPub,
+      createdAt: now,
+      updatedAt: now,
     }
-    if (!body.publicKeyEnc) {
-      return { ok: false, error: TRADE_ERROR_MESSAGES.E_TRADE_KEY_NOT_SET }
-    }
-    if (!validatePublicKey(body.publicKeyEnc)) {
-      return { ok: false, error: '卖家加密公钥不合法' }
-    }
-    const res = await createTradeProduct(body)
+    await localPutProduct(record)
+    const dto = toProductDto(record, { sellerOnline: true, source: 'local' })
     setTrade((state) => ({
-      products: [res.product, ...state.products.filter((item) => item.id !== res.product.id)],
-      myProducts: [res.product, ...state.myProducts.filter((item) => item.id !== res.product.id)],
+      products: [dto, ...state.products.filter((item) => item.id !== record.id)],
+      myProducts: [dto, ...state.myProducts.filter((item) => item.id !== record.id)],
     }))
-    return { ok: true, product: res.product }
+    return { ok: true, product: dto }
   } catch (error) {
     return { ok: false, error: tradeErrorMessage(error) }
   }
@@ -1191,17 +1226,31 @@ export const updateProduct = async (
   patch: TradeProductPatchRequest
 ): Promise<{ ok: boolean; product?: TradeProductDTO; error?: string }> => {
   try {
-    const res = await patchTradeProduct(productId, patch)
-    const replace = (list: TradeProductDTO[]) =>
-      list.map((item) => (item.id === productId ? res.product : item))
+    const me = getTrade().account?.id
+    const record = await localGetProduct(productId)
+    if (!record || (me && record.sellerAccountId !== me)) {
+      return { ok: false, error: TRADE_ERROR_MESSAGES.E_PRODUCT_NOT_FOUND }
+    }
+    const updated: LocalProductRecord = {
+      ...record,
+      ...(patch.name !== undefined ? { name: patch.name } : {}),
+      ...(patch.description !== undefined ? { description: patch.description } : {}),
+      ...(patch.priceCents !== undefined ? { priceCents: patch.priceCents } : {}),
+      ...(patch.inputSchema !== undefined ? { inputSchema: patch.inputSchema } : {}),
+      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      updatedAt: new Date().toISOString(),
+    }
+    await localPutProduct(updated)
+    const dto = toProductDto(updated, { sellerOnline: true, source: 'local' })
+    const replace = (list: TradeProductDTO[]) => list.map((item) => (item.id === productId ? dto : item))
     setTrade((state) => ({
       products:
-        res.product.status === 'active'
+        updated.status === 'active'
           ? replace(state.products)
           : state.products.filter((item) => item.id !== productId),
       myProducts: replace(state.myProducts),
     }))
-    return { ok: true, product: res.product }
+    return { ok: true, product: dto }
   } catch (error) {
     return { ok: false, error: tradeErrorMessage(error) }
   }
@@ -1220,8 +1269,111 @@ export const relistProduct = async (
   updateProduct(productId, { status: 'active' })
 
 // ---------------------------------------------------------------------------
-// 订单：创建（买家）/ 读取 / 解密 / 发货
+// 浏览任意卖家子域 `GET {USER_HOST_TEMPLATE}/goods/`
 // ---------------------------------------------------------------------------
+
+export type MarketProduct = LocalProductRecord & {
+  sellerUsername: string
+  sellerDisplayName: string
+  sellerAccountId: string
+  kemPub: string
+}
+
+export type BrowseMarketResult =
+  | { ok: true; username: string; items: TradeProductDTO[]; sellerOnline: boolean }
+  | { ok: false; error: string; code?: string }
+
+/**
+ * 浏览任意卖家的子域商品（浏览器直接 fetch `{seller}.user.chat.fde2e.com/goods/`，CORS `*`）：
+ * - 成功 200：解析 `{items,total}` 合并进 store.marketProducts（本地 id 去重；商城商品带 sellerUsername 等）；
+ * - 503（卖家不在线/子域网关 OFFLINE）/网络错误：返回 `E_SELLER_OFFLINE`（「商家不在线」）。
+ */
+export const browseSellerProducts = async (username: string): Promise<BrowseMarketResult> => {
+  const normalized = username.trim().replace(/^@/, '').toLowerCase()
+  if (!normalized) {
+    return { ok: false, error: '请输入卖家用户名', code: 'E_VALIDATION' }
+  }
+  let url: string
+  try {
+    url = userHostUrl(normalized, '/goods/')
+  } catch {
+    return { ok: false, error: '卖家用户名不合法', code: 'E_VALIDATION' }
+  }
+  let response: Response
+  try {
+    response = await fetch(url, { method: 'GET', headers: { Accept: 'application/json' } })
+  } catch {
+    return { ok: false, error: TRADE_ERROR_MESSAGES.E_SELLER_OFFLINE, code: 'E_SELLER_OFFLINE' }
+  }
+  if (response.status === 404) {
+    return { ok: false, error: '卖家不存在', code: 'E_SELLER_NOT_FOUND' }
+  }
+  if (response.status === 503 || response.status === 502 || response.status === 504) {
+    return { ok: false, error: TRADE_ERROR_MESSAGES.E_SELLER_OFFLINE, code: 'E_SELLER_OFFLINE' }
+  }
+  if (!response.ok) {
+    return {
+      ok: false,
+      error: `浏览商品失败（${response.status}）`,
+      code: `HTTP_${response.status}`,
+    }
+  }
+  let body: unknown
+  try {
+    body = await response.json()
+  } catch {
+    return { ok: false, error: '商品响应不是合法 JSON', code: 'E_PROTOCOL' }
+  }
+  const record = body !== null && typeof body === 'object' ? (body as Record<string, unknown>) : {}
+  const rawItems = Array.isArray(record.items) ? (record.items as Array<Record<string, unknown>>) : []
+  const sellerAccountId =
+    typeof rawItems[0]?.sellerAccountId === 'string' ? (rawItems[0].sellerAccountId as string) : ''
+  const sellerDisplayName =
+    typeof rawItems[0]?.sellerDisplayName === 'string' && rawItems[0].sellerDisplayName
+      ? (rawItems[0].sellerDisplayName as string)
+      : normalized
+  const now = new Date().toISOString()
+  const products: TradeProductDTO[] = rawItems
+    .filter((item) => typeof item?.id === 'string' && typeof item?.name === 'string')
+    .map((item) => ({
+      id: String(item.id),
+      sellerAccountId: typeof item.sellerAccountId === 'string' ? item.sellerAccountId : sellerAccountId,
+      sellerUsername: normalized,
+      sellerDisplayName: typeof item.sellerDisplayName === 'string' ? item.sellerDisplayName : sellerDisplayName,
+      name: String(item.name),
+      description: typeof item.description === 'string' ? item.description : '',
+      priceCents: typeof item.priceCents === 'number' ? item.priceCents : 0,
+      inputSchema: item.inputSchema ?? null,
+      publicKeyEnc: typeof item.publicKeyEnc === 'string' ? item.publicKeyEnc : '',
+      sellerOnline: true,
+      status: 'active',
+      createdAt: typeof item.createdAt === 'string' ? item.createdAt : now,
+      source: 'remote',
+    }))
+  setTrade((state) => {
+    const others = state.marketProducts.filter((item) => item.sellerUsername !== normalized)
+    return { marketProducts: [...products, ...others] }
+  })
+  return { ok: true, username: normalized, items: products, sellerOnline: true }
+}
+
+// ---------------------------------------------------------------------------
+// 订单：创建（买家：加密 → POST 卖家子域 → 发起 payment 意图 → 确认图层）
+// ---------------------------------------------------------------------------
+
+export type CreateOrderOptions = {
+  idempotencyKey?: string
+  source?: ConfirmDialogState['source']
+  openDialog?: boolean
+  summary?: string
+  /** 可选：已加密好的买家输入信封 */
+  buyerInputCipher?: unknown
+  /** 可选：订单中的买家临时公钥/私钥（若调用方已生成；否则内部生成） */
+  buyerKemPub?: string
+  buyerKemSecretKey?: Uint8Array
+  buyerKemSecretKeyWrapped?: string
+  orderId?: string
+}
 
 export type CreateOrderResult =
   | {
@@ -1239,67 +1391,131 @@ export type CreateOrderResult =
     }
 
 /**
- * 针对商品发起购买：用卖家 publicKeyEnc 加密买家输入（明文字段），创建 pending_payment 订单与
- * payment intent，并打开全局确认图层；确认支付由 confirmIntent 完成。
- */
-export type CreateOrderOptions = {
-  /** 幂等键（同一订单重试复用）；缺省自动生成 */
-  idempotencyKey?: string
-  /** 可选：直接传已加密好的信封（工具/小程序预加密） */
-  buyerInputCipher?: Envelope
-  source?: ConfirmDialogState['source']
-  openDialog?: boolean
-  summary?: string
-}
-
-const isEnvelopeLike = (value: unknown): value is Envelope =>
-  value !== null &&
-  typeof value === 'object' &&
-  'v' in value &&
-  'alg' in value &&
-  'kemCt' in value &&
-  'iv' in value &&
-  'ct' in value
-
-/**
- * 针对商品发起购买。支持两种调用形态：
- *   createOrder(product, buyerPayload, options?)
- *   createOrder(product, buyerPayload, buyerInputCipher?, idempotencyKey?)
+ * 买家下单：
+ * 1) 生成订单 id + 买家临时 ML-KEM-768 密钥对（KEK 包裹私钥存本地订单）；
+ * 2) 用卖家商品 `publicKeyEnc`（goods kemPub）加密买家输入；
+ * 3) `POST https://{seller}.user.chat.fde2e.com/goods/{productId}/orders`（跨源 fetch）；卖家不在线/503 → E_SELLER_OFFLINE；
+ * 4) 写本地 orders（role='buyer', status='pending_payment'）；
+ * 5) 发起 `points/transfers`（kind='payment', refId=orderId, amount=priceCents, to=seller）→ 打开确认图层。
  */
 export const createOrder = async (
   product: TradeProductDTO,
   buyerPayload: unknown,
-  third?: Envelope | CreateOrderOptions,
-  fourth?: string
+  options: CreateOrderOptions = {}
 ): Promise<CreateOrderResult> => {
-  const options: CreateOrderOptions = isEnvelopeLike(third)
-    ? { buyerInputCipher: third, ...(fourth ? { idempotencyKey: fourth } : {}) }
-    : (third ?? {})
   try {
-    let buyerInputCipher = options.buyerInputCipher
-    if (!buyerInputCipher) {
-      if (!validatePublicKey(product.publicKeyEnc)) {
-        return { ok: false, error: '商家加密公钥不合法，无法下单' }
-      }
-      buyerInputCipher = await encryptEnvelope(product.publicKeyEnc, buyerPayload ?? {})
+    const me = getTrade().account ?? (await refreshMe())?.account ?? null
+    if (!me) {
+      return { ok: false, error: TRADE_ERROR_MESSAGES.UNAUTHENTICATED, code: 'UNAUTHENTICATED' }
     }
-    const res = await createTradeOrder({
+    if (product.status !== 'active') {
+      return { ok: false, error: TRADE_ERROR_MESSAGES.E_PRODUCT_UNAVAILABLE, code: 'E_PRODUCT_UNAVAILABLE' }
+    }
+    if (!validateKemPublicKey(product.publicKeyEnc)) {
+      return { ok: false, error: '商家加密公钥不合法，无法下单', code: 'E_INVALID_SELLER_KEY' }
+    }
+    const kek = getUnlockedVaultKek()
+    if (!kek) {
+      return { ok: false, error: TRADE_ERROR_MESSAGES.TRADE_LOCKED, code: 'E2EE_LOCKED' }
+    }
+    // 求卖家 accountId：商品需包含 sellerAccountId（来自子域响应或本地）；否则通过用户名查
+    let sellerAccountId = product.sellerAccountId
+    if (!sellerAccountId && product.sellerUsername) {
+      const looked = await getUser(product.sellerUsername)
+      sellerAccountId = looked?.accountId ?? ''
+    }
+    if (!sellerAccountId) {
+      return { ok: false, error: '无法确定卖家账号 ID', code: 'E_SELLER_UNKNOWN' }
+    }
+    const orderId = options.orderId ?? newId('order')
+    const pair = generateKeyPair()
+    const buyerKemPub = options.buyerKemPub ?? pair.publicKeyEnc
+    const buyerKemSecretKey = options.buyerKemSecretKey ?? pair.kemSecretKey
+    const wrappedBuyerKemSecretKey =
+      options.buyerKemSecretKeyWrapped ?? (await wrapSecret(kek, buyerKemSecretKey))
+    const buyerInputCipher =
+      options.buyerInputCipher ?? (await encryptEnvelope(product.publicKeyEnc, buyerPayload ?? {}))
+    // POST 卖家子域 /goods/{id}/orders（CORS *）
+    let orderUrl: string
+    try {
+      orderUrl = userHostUrl(product.sellerUsername, `/goods/${encodeURIComponent(product.id)}/orders`)
+    } catch {
+      return { ok: false, error: '卖家用户名不合法', code: 'E_VALIDATION' }
+    }
+    let response: Response
+    try {
+      response = await fetch(orderUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          orderId,
+          productId: product.id,
+          buyer: { accountId: me.id, username: me.username },
+          buyerKemPub,
+          buyerInputCipher,
+          priceCents: product.priceCents,
+        }),
+      })
+    } catch {
+      return { ok: false, error: TRADE_ERROR_MESSAGES.E_SELLER_OFFLINE, code: 'E_SELLER_OFFLINE' }
+    }
+    if (response.status === 503 || response.status === 502 || response.status === 504) {
+      return { ok: false, error: TRADE_ERROR_MESSAGES.E_SELLER_OFFLINE, code: 'E_SELLER_OFFLINE' }
+    }
+    if (!response.ok) {
+      return {
+        ok: false,
+        error: response.status === 404 ? TRADE_ERROR_MESSAGES.E_PRODUCT_NOT_FOUND : `下单失败（${response.status}）`,
+        code: response.status === 404 ? 'E_PRODUCT_NOT_FOUND' : `HTTP_${response.status}`,
+      }
+    }
+    const now = new Date().toISOString()
+    const order: LocalOrderRecord = {
+      id: orderId,
       productId: product.id,
+      productName: product.name,
+      sellerAccountId,
+      sellerUsername: product.sellerUsername,
+      sellerDisplayName: product.sellerDisplayName || product.sellerUsername,
+      buyerAccountId: me.id,
+      buyerUsername: me.username,
+      buyerDisplayName: me.displayName || me.username,
+      priceCents: product.priceCents,
+      status: 'pending_payment',
+      role: 'buyer',
+      buyerKemPub,
       buyerInputCipher,
+      wrappedBuyerKemSecretKey,
+      createdAt: now,
+      paidAt: null,
+      deliveredAt: null,
+      updatedAt: now,
+    }
+    await localPutOrder(order)
+    upsertOrderState(order)
+    // 发起 payment 意图（points/transfers）→ 打开确认图层
+    const intentResult = await createTradeTransfer({
+      toAccountId: sellerAccountId,
+      amountCents: product.priceCents,
+      kind: 'payment',
+      refId: orderId,
+      memo: `订单 ${orderId}`,
       idempotencyKey: options.idempotencyKey ?? createIdempotencyKey(),
     })
-    upsertOrder(res.order)
-    rememberIntent(res.intent)
+    const intent = intentResult.intent
+    rememberIntent(intent)
+    order.refIntentId = intent.id
+    await localPutOrder(order)
+    upsertOrderState(order)
     const summary =
-      options.summary ??
-      `购买「${res.order.productName}」，支付 ${res.order.priceCents} 积分给 ${res.order.sellerDisplayName || res.order.sellerUsername}`
+      options.summary ?? `购买「${product.name}」，支付 ${product.priceCents} 积分给 ${product.sellerDisplayName || product.sellerUsername}`
     if (options.openDialog !== false) {
-      openConfirm(res.intent, { summary, source: options.source ?? 'ui', orderId: res.order.id })
+      openConfirm(intent, { summary, source: options.source ?? 'ui', orderId })
     }
     return {
       ok: true,
-      order: res.order,
-      intent: res.intent,
+      order: toOrderDto(order),
+      intent,
       summary,
       needsConfirmation: true,
     }
@@ -1323,8 +1539,21 @@ export const refreshOrders = async (
   role: 'all' | 'buyer' | 'seller' = 'all'
 ): Promise<{ ok: boolean; error?: string }> => {
   try {
-    const res = await listTradeOrders({ role })
-    setTrade({ orders: res.items })
+    const me = getTrade().account?.id ?? null
+    const orders = await localListOrders()
+    const visible = orders.filter((item) => {
+      if (!me) {
+        return true
+      }
+      if (role === 'buyer') {
+        return item.role === 'buyer' && item.buyerAccountId === me
+      }
+      if (role === 'seller') {
+        return item.role === 'seller' && item.sellerAccountId === me
+      }
+      return item.buyerAccountId === me || item.sellerAccountId === me
+    })
+    setTrade({ orders: visible.map((item) => toOrderDto(item)) })
     return { ok: true }
   } catch (error) {
     return { ok: false, error: tradeErrorMessage(error) }
@@ -1333,9 +1562,13 @@ export const refreshOrders = async (
 
 export const getOrder = async (orderId: string): Promise<TradeOrderDTO | null> => {
   try {
-    const res = await getTradeOrder(orderId)
-    upsertOrder(res.order)
-    return res.order
+    const record = await localGetOrder(orderId)
+    if (record) {
+      const dto = toOrderDto(record)
+      upsertOrderState(record)
+      return dto
+    }
+    return getTrade().orders.find((item) => item.id === orderId) ?? null
   } catch (error) {
     setTrade({ lastError: tradeErrorMessage(error) })
     return null
@@ -1343,28 +1576,16 @@ export const getOrder = async (orderId: string): Promise<TradeOrderDTO | null> =
 }
 
 /** 解密信封的通用内部辅助：未解锁返回 TRADE_LOCKED 并打开解锁对话框（若 openDialog） */
-const decryptWithUnlocked = async (
-  envelope: Envelope | unknown,
-  options: { openDialog?: boolean; orderId?: string; pendingAction?: PasswordDialogState['pendingAction'] } = {}
+const decryptWithKemSecret = async (
+  kemSecretKey: Uint8Array,
+  envelope: unknown
 ): Promise<{ ok: true; data: unknown } | { ok: false; error: string; locked?: boolean }> => {
-  // 未解锁优先返回 TRADE_LOCKED（并打开解锁对话框）：契约要求未解锁时稳定返回该错误码
-  const scalar = getUnlockedEncScalar()
-  if (!scalar) {
-    if (options.openDialog !== false) {
-      openUnlock({
-        reason: '解密交易内容需要输入交易密码',
-        ...(options.pendingAction ? { pendingAction: options.pendingAction } : {}),
-        ...(options.orderId ? { orderId: options.orderId } : {}),
-      })
-    }
-    return { ok: false, error: 'TRADE_LOCKED', locked: true }
-  }
   const parsed = parseEnvelope(envelope)
   if (!parsed) {
     return { ok: false, error: 'INVALID_ENVELOPE' }
   }
   try {
-    const data = await decryptEnvelope(scalar, parsed)
+    const data = await decryptEnvelope(kemSecretKey, parsed)
     return { ok: true, data }
   } catch (error) {
     return { ok: false, error: tradeErrorMessage(error) }
@@ -1372,14 +1593,14 @@ const decryptWithUnlocked = async (
 }
 
 /**
- * 卖家解密订单的买家输入（buyerInputCipher）；未解锁时打开解锁对话框并返回 TRADE_LOCKED。
- * 解密前会确认当前账号是卖家（否则服务端已保证仅参与方可见密文）。
+ * 卖家解密订单的买家输入（buyerInputCipher）：
+ * 用交易密码 KEK 解包 goodsKeys 的私钥 → decryptEnvelope；未解锁返回 TRADE_LOCKED 并打开解锁对话框。
  */
 export const decryptOrderInput = async (
   order: TradeOrderDTO,
   options: { openDialog?: boolean } = {}
 ): Promise<{ ok: true; data: unknown; orderId: string } | { ok: false; error: string; locked?: boolean }> => {
-  const me = getTrade().account?.id
+  const me = getTrade().account?.id ?? null
   if (me && order.sellerAccountId !== me) {
     return { ok: false, error: '只有卖家可以解密买家输入' }
   }
@@ -1387,95 +1608,255 @@ export const decryptOrderInput = async (
   if (!cipher) {
     return { ok: false, error: '订单尚无买家输入密文' }
   }
-  const result = await decryptWithUnlocked(cipher, {
-    openDialog: options.openDialog,
-    orderId: order.id,
-    pendingAction: 'decrypt_order',
-  })
-  if (!result.ok) {
-    return result
-  }
-  return { ok: true, data: result.data, orderId: order.id }
-}
-
-/**
- * 买家读取并解密交付内容：GET /orders/{id}/delivery → decryptEnvelope。
- * 未解锁时打开解锁对话框并返回 TRADE_LOCKED。
- */
-export const readOrderDelivery = async (
-  orderId: string,
-  options: { openDialog?: boolean } = {}
-): Promise<{ ok: true; data: unknown; orderId: string } | { ok: false; error: string; locked?: boolean }> => {
-  try {
-    const delivery = await getTradeOrderDelivery(orderId)
-    const result = await decryptWithUnlocked(delivery.deliveryCipher, {
-      openDialog: options.openDialog,
-      orderId,
-      pendingAction: 'read_delivery',
-    })
-    if (!result.ok) {
-      return result
-    }
-    // 重新拉取订单列表：卖家交付后买家侧订单应从 paid 更新为 delivered
-    try {
-      await refreshOrders()
-    } catch {
-      // 状态刷新失败不阻塞交付内容展示
-    }
-    return { ok: true, data: result.data, orderId }
-  } catch (error) {
-    if (error instanceof TradeApiError && error.status === 409) {
-      return { ok: false, error: '订单尚未交付' }
-    }
-    return { ok: false, error: tradeErrorMessage(error) }
-  }
-}
-
-/**
- * 卖家发单：用 buyerPublicKeyEnc 加密 deliveryPayload 并提交 deliver。
- * 未解锁返回 TRADE_LOCKED（打开解锁对话框）；order 必须 paid。
- */
-export const deliverOrder = async (
-  order: TradeOrderDTO,
-  deliveryPayload: unknown,
-  options: { idempotencyKey?: string; openDialog?: boolean } = {}
-): Promise<{ ok: true; order: TradeOrderDTO } | { ok: false; error: string; locked?: boolean }> => {
-  const me = getTrade().account?.id
-  if (me && order.sellerAccountId !== me) {
-    return { ok: false, error: '只有卖家可以发货' }
-  }
-  if (!isTradeUnlocked()) {
+  const kek = getUnlockedVaultKek()
+  if (!kek) {
     if (options.openDialog !== false) {
       openUnlock({
-        reason: '发货需要输入交易密码加密交付内容',
-        pendingAction: 'deliver_order',
+        reason: '解密订单内容需要输入交易密码',
+        pendingAction: 'decrypt_order',
         orderId: order.id,
       })
     }
     return { ok: false, error: 'TRADE_LOCKED', locked: true }
   }
-  const buyerPub = order.buyerPublicKeyEnc
-  if (!validatePublicKey(buyerPub, 'kem')) {
-    return { ok: false, error: '买家加密公钥不合法' }
+  try {
+    const { unwrapSecret } = await import('../e2ee/index.js')
+    const goodsKey = me ? await localGetGoodsKey(me) : undefined
+    if (!goodsKey) {
+      return { ok: false, error: '尚未生成本地商户口令密钥' }
+    }
+    const kemSecret = await unwrapSecret(kek, goodsKey.wrappedKemSecretKey)
+    const result = await decryptWithKemSecret(kemSecret, cipher)
+    if (!result.ok) {
+      return result
+    }
+    return { ok: true, data: result.data, orderId: order.id }
+  } catch (error) {
+    return { ok: false, error: tradeErrorMessage(error) }
   }
-  if (order.status !== 'paid') {
+}
+
+/**
+ * 卖家发货：用订单里的 `buyerKemPub`（买家临时公钥）加密 deliveryPayload → 经 relay 发 `order.deliver`
+ * 给买家 → 本地订单标 delivered；买家不在线时 relay 返回 OFFLINE，本地订单保持 paid 但标记 deliveredAt（可重发）。
+ */
+export const deliverOrder = async (
+  order: TradeOrderDTO,
+  deliveryPayload: unknown
+): Promise<{ ok: true; order: TradeOrderDTO } | { ok: false; error: string; locked?: boolean; offline?: boolean }> => {
+  const me = getTrade().account?.id ?? null
+  if (me && order.sellerAccountId !== me) {
+    return { ok: false, error: '只有卖家可以发货' }
+  }
+  if (!isTradeUnlocked()) {
+    openUnlock({
+      reason: '发货需要输入交易密码解锁',
+      pendingAction: 'deliver_order',
+      orderId: order.id,
+    })
+    return { ok: false, error: 'TRADE_LOCKED', locked: true }
+  }
+  if (order.status !== 'paid' && order.status !== 'delivered') {
     return { ok: false, error: TRADE_ERROR_MESSAGES.E_ORDER_INVALID_STATE }
   }
+  const buyerPub = order.buyerKemPub ?? order.buyerPublicKeyEnc ?? ''
+  if (!validateKemPublicKey(buyerPub)) {
+    return { ok: false, error: '买家加密公钥不合法' }
+  }
   try {
+    const record = await localGetOrder(order.id)
+    if (!record) {
+      return { ok: false, error: TRADE_ERROR_MESSAGES.E_ORDER_NOT_FOUND }
+    }
     const deliveryCipher = await encryptEnvelope(buyerPub, deliveryPayload ?? {})
-    const res = await deliverTradeOrder(order.id, {
+    const deliveredAt = new Date().toISOString()
+    const updated: LocalOrderRecord = {
+      ...record,
+      status: 'delivered',
       deliveryCipher,
-      ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
-    })
-    upsertOrder(res.order)
-    return { ok: true, order: res.order }
+      deliveredAt,
+      updatedAt: deliveredAt,
+    }
+    await localPutOrder(updated)
+    upsertOrderState(updated)
+    // 经 relay 发 order.deliver 给买家（离线：本地保留 delivered 状态，买家上线后可由 order.paid/re-request 触发重发）
+    const relayed = await sendRelay(record.buyerAccountId, {
+      type: 'order.deliver',
+      orderId: record.id,
+      productId: record.productId,
+      buyerAccountId: record.buyerAccountId,
+      buyerKemPub: buyerPub,
+      deliveryCipher,
+    }).catch(() => ({ delivered: false, online: false, reason: 'E_COMM_OFFLINE' }))
+    if (!relayed.delivered) {
+      pushLocalNotice({
+        kind: 'order',
+        text: `买家不在线，发货内容已加密保存，待买家上线后重发（订单 ${record.id}）`,
+        orderId: record.id,
+      })
+      return { ok: true, order: toOrderDto(updated) }
+    }
+    return { ok: true, order: toOrderDto(updated) }
+  } catch (error) {
+    return { ok: false, error: tradeErrorMessage(error) }
+  }
+}
+
+/** 买家读取并解密交付内容（本地订单的 deliveryCipher + KEK 解包临时私钥；或已收到 deliveryData） */
+export const readOrderDelivery = async (
+  orderId: string,
+  options: { openDialog?: boolean } = {}
+): Promise<{ ok: true; data: unknown; orderId: string } | { ok: false; error: string; locked?: boolean }> => {
+  const record = await localGetOrder(orderId)
+  if (!record) {
+    return { ok: false, error: '订单不存在' }
+  }
+  if (record.deliveryData !== undefined && record.deliveryData !== null) {
+    return { ok: true, data: record.deliveryData, orderId }
+  }
+  if (!record.deliveryCipher) {
+    return { ok: false, error: '订单尚未交付' }
+  }
+  const kek = getUnlockedVaultKek()
+  if (!kek) {
+    if (options.openDialog !== false) {
+      openUnlock({
+        reason: '读取交付内容需要输入交易密码',
+        pendingAction: 'read_delivery',
+        orderId,
+      })
+    }
+    return { ok: false, error: 'TRADE_LOCKED', locked: true }
+  }
+  try {
+    const { unwrapSecret } = await import('../e2ee/index.js')
+    if (!record.wrappedBuyerKemSecretKey) {
+      return { ok: false, error: '订单缺少临时解密密钥' }
+    }
+    const kemSecret = await unwrapSecret(kek, record.wrappedBuyerKemSecretKey)
+    const result = await decryptWithKemSecret(kemSecret, record.deliveryCipher)
+    if (!result.ok) {
+      return result
+    }
+    const updated: LocalOrderRecord = {
+      ...record,
+      status: 'delivered',
+      deliveryData: result.data,
+      deliveredAt: record.deliveredAt ?? new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }
+    await localPutOrder(updated)
+    await localPutDelivery({ orderId, data: result.data, receivedAt: Date.now() })
+    upsertOrderState(updated)
+    return { ok: true, data: result.data, orderId }
   } catch (error) {
     return { ok: false, error: tradeErrorMessage(error) }
   }
 }
 
 // ---------------------------------------------------------------------------
-// 订阅与发布（委托 events 服务，保持 store 作为 UI 唯一入口）
+// relay 入站处理：order.paid（卖家收到订单通知）/ order.deliver（买家收到交付）
+// ---------------------------------------------------------------------------
+
+/**
+ * 处理 relay 帧的 order.paid / order.deliver；返回是否已处理。
+ * - 卖家收 order.paid：更新本地订单 status='paid'（若本地没有则创建 seller 侧订单）；
+ * - 买家收 order.deliver：写入本地订单的 deliveryCipher（解密由 readOrderDelivery 完成，UI 可提示）。
+ */
+export const handleOrderRelayFrame = async (
+  fromAccountId: string,
+  frame: Record<string, unknown>
+): Promise<boolean> => {
+  const type = frame.type
+  if (type === 'order.paid') {
+    const orderId = typeof frame.orderId === 'string' ? frame.orderId : ''
+    if (!orderId) {
+      return true
+    }
+    const me = getTrade().account?.id ?? null
+    let record = await localGetOrder(orderId)
+    const now = new Date().toISOString()
+    const buyerRec = frame.buyer !== null && typeof frame.buyer === 'object' && !Array.isArray(frame.buyer)
+      ? (frame.buyer as Record<string, unknown>)
+      : {}
+    const buyerAccountId = typeof buyerRec.accountId === 'string' ? buyerRec.accountId : fromAccountId
+    const buyerUsername = typeof buyerRec.username === 'string' ? buyerRec.username : buyerAccountId
+    if (!record) {
+      // 卖家侧本地尚未有订单（如 host 请求未落盘/重发）：补建 seller 侧订单
+      const productId = typeof frame.productId === 'string' ? frame.productId : ''
+      const product = productId ? await localGetProduct(productId) : undefined
+      record = {
+        id: orderId,
+        productId,
+        productName: product?.name ?? productId,
+        sellerAccountId: me ?? '',
+        sellerUsername: product?.sellerUsername ?? '',
+        sellerDisplayName: product?.sellerDisplayName ?? '',
+        buyerAccountId,
+        buyerUsername,
+        buyerDisplayName: buyerUsername,
+        priceCents: typeof frame.priceCents === 'number' ? frame.priceCents : product?.priceCents ?? 0,
+        status: 'paid',
+        role: 'seller',
+        buyerKemPub: typeof frame.buyerKemPub === 'string' ? frame.buyerKemPub : undefined,
+        createdAt: now,
+        paidAt: now,
+        deliveredAt: null,
+        updatedAt: now,
+      }
+    } else {
+      record = {
+        ...record,
+        status: record.status === 'delivered' ? 'delivered' : 'paid',
+        buyerKemPub: record.buyerKemPub ?? (typeof frame.buyerKemPub === 'string' ? frame.buyerKemPub : undefined),
+        paidAt: record.paidAt ?? now,
+        updatedAt: now,
+      }
+    }
+    await localPutOrder(record)
+    upsertOrderState(record)
+    pushLocalNotice({
+      kind: 'order',
+      text: `收到买家 @${buyerUsername} 的付款，订单「${record.productName}」待发货`,
+      orderId,
+    })
+    return true
+  }
+  if (type === 'order.deliver') {
+    const orderId = typeof frame.orderId === 'string' ? frame.orderId : ''
+    if (!orderId) {
+      return true
+    }
+    const record = await localGetOrder(orderId)
+    if (!record) {
+      return true
+    }
+    const deliveryCipher = frame.deliveryCipher
+    if (deliveryCipher === undefined || deliveryCipher === null) {
+      return true
+    }
+    const now = new Date().toISOString()
+    const updated: LocalOrderRecord = {
+      ...record,
+      deliveryCipher,
+      status: 'delivered',
+      deliveredAt: record.deliveredAt ?? now,
+      updatedAt: now,
+    }
+    await localPutOrder(updated)
+    upsertOrderState(updated)
+    pushLocalNotice({
+      kind: 'delivery',
+      text: `卖家已发货：订单「${updated.productName}」，请查看交付内容`,
+      orderId,
+    })
+    return true
+  }
+  return false
+}
+
+// ---------------------------------------------------------------------------
+// 订阅（本地事件总线）与发布
 // ---------------------------------------------------------------------------
 
 export type SubscribeInput = { topic: string; from: string; subid?: string }
@@ -1487,7 +1868,7 @@ const generateSubid = (): string => {
   return `sub-${[...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')}`
 }
 
-/** 创建订阅：自动生成合法 subid，更新 store 缓存并通知 events 重连/匹配 */
+/** 创建本地订阅（更新 store 缓存；无服务端请求） */
 export const subscribeTopic = async (
   input: SubscribeInput
 ): Promise<{ ok: boolean; subscription?: TradeSubscription; error?: string }> => {
@@ -1522,7 +1903,6 @@ export const subscribeTopic = async (
   }
 }
 
-/** 取消订阅 */
 export const unsubscribeTopic = async (
   input: UnsubscribeInput
 ): Promise<{ ok: boolean; error?: string }> => {
@@ -1538,7 +1918,6 @@ export const unsubscribeTopic = async (
   }
 }
 
-/** 刷新订阅列表（委托 events 服务） */
 export const refreshSubscriptions = async (
   from?: string
 ): Promise<{ ok: boolean; items: TradeSubscription[]; error?: string }> => {
@@ -1552,7 +1931,7 @@ export const refreshSubscriptions = async (
   }
 }
 
-/** 发布事件到本人 session 主题 */
+/** 发布事件到本人 session 主题（本地事件总线，无服务端请求） */
 export const publishSessionEvent = async (
   topic: string,
   data: unknown
@@ -1570,7 +1949,7 @@ export const publishSessionEvent = async (
   }
 }
 
-// UI 友好的动作别名（与任务命名对齐）
+// UI 友好的动作别名
 export {
   refreshTrade as refresh,
   setTradePassword as setPassword,
@@ -1580,11 +1959,60 @@ export {
   confirmIntent as confirm,
 }
 
-// 登录态/账号变化时自动锁定与清态（切账号或登出丢弃内存私钥）
+// 登录态/账号变化时自动锁定与清态（切账号或登出丢弃内存 KEK）
 useHiveSession.subscribe((state) => {
   syncTradeAccount(getHiveToken() ? (state.account?.id ?? null) : null)
 })
 
-// 模块加载即挂一次 SSE 事件驱动刷新订阅（动态导入，无浏览器/未登录时静默失败）
-ensureEventRefreshSubscription()
+// 本地事件总线订阅：积分/订单数据变化（points.recharged / trade.transfer.completed / trade.payment.completed）
+// 触发刷新本地交易数据与 me（失败静默；无服务端 SSE）。
+let localRefreshSubscribed = false
+const ensureLocalEventRefresh = (): void => {
+  if (localRefreshSubscribed) {
+    return
+  }
+  localRefreshSubscribed = true
+  void import('../events/someevents.js')
+    .then((mod) => {
+      mod.subscribeEvents((event) => {
+        try {
+          if (typeof fetch !== 'function') {
+            return
+          }
+          const data = event.data
+          if (data === null || typeof data !== 'object') {
+            return
+          }
+          const type = (data as { type?: unknown }).type
+          if (type === 'points.recharged') {
+            void refreshMe()
+          }
+        } catch {
+          // 订阅回调异常不影响本地总线
+        }
+      })
+    })
+    .catch(() => {
+      localRefreshSubscribed = false
+    })
+}
+ensureLocalEventRefresh()
 
+// 模块加载即注册商品子域 host 处理器 + relay 监听（order.paid / order.deliver）+ 本地订单通知
+ensureGoodsHostHandlers()
+addRelayListener(async (envelope) => {
+  const type = envelope.frame && typeof envelope.frame.type === 'string' ? envelope.frame.type : ''
+  if (type === 'order.paid' || type === 'order.deliver') {
+    await handleOrderRelayFrame(envelope.fromAccountId, envelope.frame)
+  }
+})
+onLocalOrder((order) => {
+  if (order.role === 'seller') {
+    upsertOrderState(order)
+    pushLocalNotice({
+      kind: 'order',
+      text: `收到新订单「${order.productName}」（买家 @${order.buyerUsername}）`,
+      orderId: order.id,
+    })
+  }
+})

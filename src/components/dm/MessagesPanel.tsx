@@ -4,15 +4,18 @@ import { createPortal } from 'react-dom'
 import { useTranslate } from '../../i18n/index.js'
 import { HIVE_ENABLED, useHiveSession } from '../../services/hive.js'
 import {
+  acceptHandshake,
   deleteMessage,
   dmErrorMessage,
   editMessage,
   isContactOnline,
   isFailedAckConfirmedUndelivered,
+  listPendingHandshakes,
   markThreadRead,
   recallMessage,
   refreshDmStore,
   refreshThreadMessages,
+  rejectHandshake,
   removeContact,
   retryMessage,
   sendMiniAppMessage,
@@ -20,6 +23,7 @@ import {
   setActiveContact,
   useDmStore,
   type DmContact,
+  type DmHandshakeRecord,
   type DmMessage,
   type DmThread,
 } from '../../services/dm/index.js'
@@ -158,6 +162,49 @@ const MessagesPanelBody = ({ mobile }: { mobile: boolean }) => {
 
   const [refreshing, setRefreshing] = useState(false)
   const [initialized, setInitialized] = useState(false)
+  const [pendingHandshakes, setPendingHandshakes] = useState<DmHandshakeRecord[]>([])
+  const [handshakeBusy, setHandshakeBusy] = useState<string | null>(null)
+  const [handshakeError, setHandshakeError] = useState<string | null>(null)
+
+  const reloadPendingHandshakes = useCallback(async () => {
+    try {
+      setPendingHandshakes(await listPendingHandshakes())
+    } catch {
+      // 未初始化/无 DB：忽略
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!loggedIn) {
+      setPendingHandshakes([])
+      return
+    }
+    void reloadPendingHandshakes()
+    const timer = window.setInterval(() => void reloadPendingHandshakes(), 3000)
+    return () => window.clearInterval(timer)
+  }, [loggedIn, reloadPendingHandshakes, version])
+
+  const respondHandshake = async (accountId: string, accept: boolean) => {
+    if (handshakeBusy) {
+      return
+    }
+    setHandshakeBusy(accountId)
+    setHandshakeError(null)
+    try {
+      if (accept) {
+        await acceptHandshake(accountId)
+        showToast(t('dmAddSuccess', { name: accountId }))
+      } else {
+        await rejectHandshake(accountId)
+      }
+      await reloadPendingHandshakes()
+      await refreshDmStore()
+    } catch (err) {
+      setHandshakeError(dmErrorMessage(err, t('dmAddErrorOffline')))
+    } finally {
+      setHandshakeBusy(null)
+    }
+  }
   const onRefresh = useCallback(async () => {
     if (refreshing) {
       return
@@ -320,6 +367,48 @@ const MessagesPanelBody = ({ mobile }: { mobile: boolean }) => {
                   >
                     {t('dmUnlockAction')}
                   </Button>
+                </div>
+              ) : null}
+
+              {pendingHandshakes.length > 0 ? (
+                <div className={styles.pendingHandshakes} data-testid="dm-pending-handshakes">
+                  <div className={styles.pendingTitle}>{t('dmPendingHandshakeTitle')}</div>
+                  {pendingHandshakes.map((item) => (
+                    <div
+                      key={item.accountId}
+                      className={styles.pendingItem}
+                      data-testid="dm-pending-handshake-item"
+                      data-account-id={item.accountId}
+                    >
+                      <span className={styles.pendingName}>
+                        {item.displayName || item.username}（@{item.username}）
+                      </span>
+                      <div className={styles.pendingActions}>
+                        <Button
+                          size="s"
+                          data-testid="dm-pending-accept"
+                          disabled={handshakeBusy === item.accountId}
+                          onClick={() => void respondHandshake(item.accountId, true)}
+                        >
+                          {t('dmPendingHandshakeAccept')}
+                        </Button>
+                        <Button
+                          size="s"
+                          variant="outlined"
+                          data-testid="dm-pending-reject"
+                          disabled={handshakeBusy === item.accountId}
+                          onClick={() => void respondHandshake(item.accountId, false)}
+                        >
+                          {t('dmPendingHandshakeReject')}
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                  {handshakeError ? (
+                    <p className={styles.error} role="alert" data-testid="dm-pending-error">
+                      {handshakeError}
+                    </p>
+                  ) : null}
                 </div>
               ) : null}
 

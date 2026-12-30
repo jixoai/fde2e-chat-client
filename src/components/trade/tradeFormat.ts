@@ -49,6 +49,8 @@ export const orderStatusLabel = (status: TradeOrderStatus): string => {
       return '已支付'
     case 'delivered':
       return '已交付'
+    case 'completed':
+      return '已完成'
     case 'cancelled':
       return '已取消'
     default:

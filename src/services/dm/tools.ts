@@ -1,21 +1,26 @@
 /**
- * 联系人 / 消息 WebMCP 工具面（contacts_ 与 dm_，change chat-contacts-e2ee-messaging）：
+ * 联系人 / 消息 WebMCP 工具面（contacts_ 与 dm_，零存储通讯 v1 契约 §4）：
  * - AI 工具循环可调用（经统一注册表 executeTool）；小程序 iframe 一律 FORBIDDEN
  *   （source='contacts' 或 'dm'，不在 html_ 与自身 app_ 白名单内）；
  * - 返回 JSON 字符串，由 registry 统一裁剪到 ≤8KB；
- * - 不返回私钥/密码/API Key（contacts_my_card 只含公钥/指纹/二维码 payload）。
+ * - 不返回私钥/密码/API Key（contacts_my_card 只含账号链接；contacts_get 只含配对公钥）。
+ * - 联系人：contacts_my_card（账号链接，不含公钥）/ contacts_add（在线握手）/ contacts_list / contacts_get /
+ *   contacts_remove + 握手处理 contacts_pending / contacts_accept / contacts_reject。
  */
 import { registerTool, WebMcpToolError, type WebMcpTool } from '../webmcp/registry.js'
 import type { ToolExecContext } from '../webmcp/context.js'
 import {
+  acceptHandshake,
   addContact,
   getContact,
   getOwnContactCard,
   listContacts,
+  rejectHandshake,
   removeContact,
   parseContactQr,
   encodeContactQr,
 } from './contacts.js'
+import { listPendingHandshakes } from './handshake.js'
 import {
   deleteMessage,
   editMessage,
@@ -34,7 +39,7 @@ import {
 import { DmError } from './errors.js'
 import type { DmContact, DmMessage } from './types.js'
 import { MAX_HTML_APP_BYTES } from '../miniapp/runtime.js'
-import { getUnlockedE2eeKeys } from '../e2ee/keySession.js'
+import { getUnlockedVault } from '../e2ee/vaultSession.js'
 import { getDmOwnAccountId } from './service.js'
 
 const json = (value: unknown): string => {
@@ -108,6 +113,7 @@ const contactSummary = (contact: DmContact) => ({
   username: contact.username,
   displayName: contact.displayName,
   keyFingerprint: contact.keyFingerprint,
+  ...(contact.sas ? { sas: contact.sas } : {}),
   ...(contact.remark ? { remark: contact.remark } : {}),
   createdAt: contact.createdAt,
 })
@@ -116,9 +122,10 @@ const contactFull = (contact: DmContact) => ({
   accountId: contact.accountId,
   username: contact.username,
   displayName: contact.displayName,
-  publicKeyEnc: contact.publicKeyEnc,
-  publicKeySign: contact.publicKeySign,
+  publicKeyEnc: contact.kemPub,
+  publicKeySign: contact.signPub,
   keyFingerprint: contact.keyFingerprint,
+  ...(contact.sas ? { sas: contact.sas } : {}),
   ...(contact.remark ? { remark: contact.remark } : {}),
   createdAt: contact.createdAt,
   updatedAt: contact.updatedAt,
@@ -127,16 +134,16 @@ const contactFull = (contact: DmContact) => ({
 /** P1-4：未解锁时禁止通过工具读取明文正文（dm_get_messages/dm_get_status） */
 const requireUnlockedForRead = (): void => {
   const ownAccountId = getDmOwnAccountId()
-  const keys = getUnlockedE2eeKeys()
-  if (!keys || !ownAccountId || keys.accountId !== ownAccountId) {
+  const vault = getUnlockedVault()
+  if (!vault || !ownAccountId || vault.accountId !== ownAccountId) {
     throw new WebMcpToolError('E2EE_LOCKED', '端到端加密未解锁，请先输入交易密码解锁后查看消息内容')
   }
 }
 
 const isUnlockedForCurrentAccount = (): boolean => {
   const ownAccountId = getDmOwnAccountId()
-  const keys = getUnlockedE2eeKeys()
-  return Boolean(keys && ownAccountId && keys.accountId === ownAccountId)
+  const vault = getUnlockedVault()
+  return Boolean(vault && ownAccountId && vault.accountId === ownAccountId)
 }
 
 const messagePayload = (message: DmMessage) => ({
@@ -231,7 +238,7 @@ export const createDmTools = (): WebMcpTool[] => {
       name: 'contacts_get',
       source: 'contacts',
       description:
-        '读取单个联系人完整信息（含公钥 publicKeyEnc/publicKeySign/keyFingerprint）。参数 accountId。不存在返回 NOT_FOUND。',
+        '读取单个联系人完整信息（含本次配对的公钥 publicKeyEnc/publicKeySign/keyFingerprint/sas）。参数 accountId。不存在返回 NOT_FOUND。',
       inputSchema: {
         type: 'object',
         properties: { accountId: { type: 'string', minLength: 1, maxLength: 128 } },
@@ -256,34 +263,36 @@ export const createDmTools = (): WebMcpTool[] => {
       name: 'contacts_add',
       source: 'contacts',
       description:
-        '添加/更新联系人：通过 qr（身份二维码载荷字符串或对象 {v:1,kind:"fde2e-contact",accountId,username,publicKeyEnc,publicKeySign,keyFingerprint}，本地校验指纹），或 accountId / username（走 /api/chat/trade/lookup + GET /api/chat/message-keys/{accountId} 取对端抗量子公钥）。至少提供其一。对方未注册消息公钥返回 KEY_NOT_REGISTERED；未找到用户返回 NOT_FOUND。返回 {ok:true, contact}。',
+        '添加联系人（微信式在线握手）：通过 username 或账号链接 qr（<origin>/#/add?u=<username>，不含公钥）。查 /api/chat/users?q= 找到账号后生成全新随机 ML-KEM-768 + ML-DSA-65 密钥对，经 relay 发 contact.hello（签名）；对方在线并同意后双方保存配对公钥与交易密码包裹的私钥，返回 {ok:true, contact:{accountId,username,displayName,keyFingerprint,sas?}}。对方不在线返回 E_CONNECT_OFFLINE（「对方不在线，通道建立失败」）；对方拒绝返回 CONTACT_REJECTED；未找到用户返回 NOT_FOUND；超时 E_HANDSHAKE_TIMEOUT。',
       inputSchema: {
         type: 'object',
         properties: {
-          accountId: { type: 'string', minLength: 1, maxLength: 128 },
           username: { type: 'string', minLength: 1, maxLength: 128 },
           qr: { type: ['string', 'object'] },
           remark: { type: 'string', maxLength: 64 },
+          waitTimeoutMs: { type: 'integer', minimum: 0, maximum: 60000 },
         },
         additionalProperties: false,
       },
       annotations: { readOnlyHint: false, destructiveHint: false },
       execute: async (args) => {
         try {
-          const accountId = optionalString(args, 'accountId')
           const username = optionalString(args, 'username')
           const qr = args.qr
-          if (!accountId && !username && qr === undefined) {
-            throw new WebMcpToolError('E_VALIDATION', '需要提供 accountId、username 或 qr 之一')
+          if (!username && qr === undefined) {
+            throw new WebMcpToolError('E_VALIDATION', '需要提供 username 或 qr（账号链接）之一')
           }
           if (qr !== undefined && typeof qr !== 'string' && (qr === null || typeof qr !== 'object' || Array.isArray(qr))) {
             throw new WebMcpToolError('E_VALIDATION', 'qr 必须是字符串或对象')
           }
+          const waitTimeoutMs = typeof args.waitTimeoutMs === 'number' && Number.isFinite(args.waitTimeoutMs)
+            ? Math.max(0, Math.floor(args.waitTimeoutMs))
+            : undefined
           const contact = await addContact({
-            ...(accountId ? { accountId } : {}),
             ...(username ? { username } : {}),
             ...(qr !== undefined ? { qr: qr as string | Record<string, unknown> } : {}),
             ...(optionalString(args, 'remark') !== undefined ? { remark: optionalString(args, 'remark') as string } : {}),
+            ...(waitTimeoutMs !== undefined ? { waitTimeoutMs } : {}),
           })
           return { ok: true, contact: contactFull(contact) }
         } catch (error) {
@@ -315,13 +324,80 @@ export const createDmTools = (): WebMcpTool[] => {
       name: 'contacts_my_card',
       source: 'contacts',
       description:
-        '读取本人身份名片/二维码载荷（payload 为 v1 fde2e-contact 紧凑 JSON，含 accountId、username、displayName?、publicKeyEnc、publicKeySign、keyFingerprint；结果不含私钥/密码）。未解锁/未注册返回 registered:false + hint。返回 {accountId, username, displayName?, keyFingerprint?, payload?, registered, hint?}。',
+        '读取本人身份名片/二维码内容（只含账号链接 <origin>/#/add?u=<username>，不含任何公钥；结果不含私钥/密码）。返回 {accountId, username, displayName?, link, payload, registered, hint?}。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true },
       execute: async () => {
         try {
           await initDmService()
           return await getOwnContactCard()
+        } catch (error) {
+          return wrapError(error)
+        }
+      },
+    },
+    {
+      name: 'contacts_pending',
+      source: 'contacts',
+      description:
+        '列出待处理的好友请求（对方在线发来 contact.hello，等待本端同意/拒绝）。返回 {items:[{accountId,username,displayName,nonce,createdAt}],total}。',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      annotations: { readOnlyHint: true },
+      execute: async () => {
+        try {
+          await initDmService()
+          const items = (await listPendingHandshakes()).map((item) => ({
+            accountId: item.accountId,
+            username: item.username,
+            displayName: item.displayName,
+            nonce: item.nonce,
+            createdAt: item.createdAt,
+          }))
+          return { items, total: items.length }
+        } catch (error) {
+          return wrapError(error)
+        }
+      },
+    },
+    {
+      name: 'contacts_accept',
+      source: 'contacts',
+      description:
+        '同意待处理的好友请求：生成本端全新随机密钥对并回 contact.accept（kemCt 确认 + 签名），双方保存配对公钥与私钥（返回 {ok:true, contact}）。参数 accountId。对方不在线返回 E_CONNECT_OFFLINE。',
+      inputSchema: {
+        type: 'object',
+        properties: { accountId: { type: 'string', minLength: 1, maxLength: 128 } },
+        required: ['accountId'],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      execute: async (args) => {
+        try {
+          await initDmService()
+          const accountId = requireString(args, 'accountId', 128)
+          const contact = await acceptHandshake(accountId)
+          return { ok: true, contact: contactFull(contact) }
+        } catch (error) {
+          return wrapError(error)
+        }
+      },
+    },
+    {
+      name: 'contacts_reject',
+      source: 'contacts',
+      description: '拒绝待处理的好友请求（发 contact.reject 并删除本地待处理记录）。参数 accountId。返回 {ok:true}。',
+      inputSchema: {
+        type: 'object',
+        properties: { accountId: { type: 'string', minLength: 1, maxLength: 128 } },
+        required: ['accountId'],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+      execute: async (args) => {
+        try {
+          await initDmService()
+          const accountId = requireString(args, 'accountId', 128)
+          return await rejectHandshake(accountId)
         } catch (error) {
           return wrapError(error)
         }
@@ -389,7 +465,7 @@ export const createDmTools = (): WebMcpTool[] => {
       name: 'dm_send_message',
       source: 'dm',
       description:
-        '向已添加的联系人发送端到端加密文本消息（DM 信封 fde2e-dm-v1 + 日志锚点 + 临时中继）。参数 contactId、text（1..4096 字符）。需先解锁交易密码（未解锁返回 E2EE_LOCKED，并打开解锁对话框）；未加好友返回 CONTACT_NOT_FOUND。对方在线返回 {ok:true,message:{id,state},pendingAck?}（已投递但 8 秒内未回 ack 时 state=sending + pendingAck:true，稍后自动变 sent/read 或 failed NO_ACK）；离线/丢弃返回 {ok:false,error:"DM_OFFLINE"|"DM_DROPPED",message:{id,state:"failed",failedReason}}（本地保留，可 dm_retry_message 重试）。',
+        '向已添加的联系人发送端到端加密文本消息（用配对公钥加密 DM 信封 fde2e-dm-v1 + 配对 sign 私钥签日志锚点 + relay 中继）。参数 contactId、text（1..4096 字符）。需先解锁交易密码（未解锁返回 E2EE_LOCKED，并打开解锁对话框）；未加好友返回 CONTACT_NOT_FOUND。对方在线返回 {ok:true,message:{id,state},pendingAck?}（已投递但 8 秒内未回 ack 时 state=sending + pendingAck:true，稍后自动变 sent/read 或 failed NO_ACK）；离线/丢弃返回 {ok:false,error:"DM_OFFLINE"|"DM_DROPPED",message:{id,state:"failed",failedReason}}（本地保留，可 dm_retry_message 重试）。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -620,6 +696,9 @@ export const CONTACTS_TOOL_NAMES = [
   'contacts_add',
   'contacts_remove',
   'contacts_my_card',
+  'contacts_pending',
+  'contacts_accept',
+  'contacts_reject',
 ] as const
 
 export const DM_TOOL_NAMES = [

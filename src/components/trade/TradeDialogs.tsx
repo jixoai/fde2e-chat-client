@@ -220,7 +220,7 @@ const ConfirmLayer = () => {
             </div>
             {summary ? <p className={styles.confirmNotice}>{summary}</p> : null}
             <p className={styles.confirmNotice}>
-              交易密码仅用于在本机派生密钥并签名确认，不会发送到服务器。
+              交易密码仅在本机校验，不会发送到服务器。
             </p>
           </>
         ) : (
@@ -263,13 +263,13 @@ const ConfirmLayer = () => {
                   <span className={styles.confirmRowValue}>{summary}</span>
                 </div>
               ) : null}
-              {orderId || intent.refOrderId || order ? (
+              {orderId || intent.refId || order ? (
                 <div className={styles.confirmRow}>
                   <span className={styles.confirmRowLabel}>关联订单</span>
                   <span className={styles.confirmRowValue} data-testid="trade-confirm-order">
                     {order
                       ? `${order.productName} · ${formatPoints(order.priceCents)} · ${orderStatusLabel(order.status)}`
-                      : orderId || intent.refOrderId || '—'}
+                      : orderId || intent.refId || '—'}
                   </span>
                 </div>
               ) : null}
@@ -291,7 +291,7 @@ const ConfirmLayer = () => {
             </div>
 
             <p className={styles.confirmNotice}>
-              交易密码用于本地签名，不会发送到服务器；请核对收款方与金额后再确认。
+              交易密码仅在本机校验，不会发送到服务器；请核对收款方与金额后再确认。
             </p>
           </>
         )}
@@ -547,7 +547,7 @@ const PasswordDialog = () => {
         setLocalError(normalizePasswordError(result.error))
         return
       }
-      showToast('交易密码已修改并更新公钥')
+      showToast('交易密码已修改')
       setOldPassword('')
       setNewPassword('')
       setNewPasswordConfirm('')
@@ -562,7 +562,7 @@ const PasswordDialog = () => {
     setBusy(true)
     const intent = useTradeStore.getState().confirmDialog?.intent ?? null
     if (mode === 'confirm' && intent && passwordDialog.pendingAction === 'confirm_intent') {
-      // 一次完成解锁 + 签名确认
+      // 一次完成校验 + 确认
       const result = await confirmIntent(intent, password)
       setBusy(false)
       if (!result.ok) {
@@ -627,7 +627,7 @@ const PasswordDialog = () => {
         {mode === 'set' ? (
           <>
             <p className={styles.notice}>
-              交易密码只在本机派生密钥，服务端只保存公钥；忘记只能重置/轮换。密码至少 6 位。
+              交易密码只在本机保存校验信息并用于包裹本地私钥，不会发送到服务器；忘记只能清除本地数据后重设。密码至少 6 位。
             </p>
             <label className={styles.field}>
               <span className={styles.fieldLabel}>交易密码（至少 6 位）</span>
@@ -669,7 +669,7 @@ const PasswordDialog = () => {
         {mode === 'rotate' ? (
           <>
             <p className={styles.notice}>
-              修改交易密码会用旧密码签名授权轮换，成功后更新公钥并立即用新密钥解锁。
+              修改交易密码会先用旧密码校验，并用新密码重新包裹本地私钥，成功后立即用新密码解锁。
             </p>
             <label className={styles.field}>
               <span className={styles.fieldLabel}>旧交易密码</span>
@@ -712,7 +712,7 @@ const PasswordDialog = () => {
 
         {mode === 'unlock' || mode === 'confirm' ? (
           <>
-            <p className={styles.notice}>交易密码仅在本机用于派生密钥，不会发送到服务器。</p>
+            <p className={styles.notice}>交易密码仅在本机校验并用于解锁本地私钥，不会发送到服务器。</p>
             <label className={styles.field}>
               <span className={styles.fieldLabel}>交易密码</span>
               <input

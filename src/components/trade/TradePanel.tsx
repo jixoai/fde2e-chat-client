@@ -53,9 +53,7 @@ const useTradeBootstrap = () => {
 const KeyCard = () => {
   const trade = useTradeStore((state) => state.trade)
   const unlocked = useTradeStore((state) => state.unlocked)
-  const keyFingerprint = useTradeStore((state) => state.keyFingerprint)
   const registered = trade?.keyRegistered === true
-  const fingerprint = keyFingerprint ?? trade?.keyFingerprint ?? null
 
   return (
     <div className={styles.summaryCard}>
@@ -63,7 +61,7 @@ const KeyCard = () => {
       {registered ? (
         <>
           <span className={styles.summaryValue} data-testid="trade-key-fingerprint">
-            公钥指纹：<span className={styles.mono}>{fingerprint ?? '—'}</span>
+            本地交易密码已设置
           </span>
           <div className={styles.summaryActions}>
             {unlocked ? (
@@ -88,7 +86,7 @@ const KeyCard = () => {
                 <Button
                   size="s"
                   data-testid="trade-unlock-password"
-                  onClick={() => openUnlock({ reason: '输入交易密码解锁后即可签名确认、解密与发货' })}
+                  onClick={() => openUnlock({ reason: '输入交易密码解锁后即可确认交易、解密与发货' })}
                 >
                   解锁
                 </Button>

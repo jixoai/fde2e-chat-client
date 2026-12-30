@@ -90,7 +90,7 @@ export const SubscriptionsTab = () => {
         <div>
           <h3 className={styles.sectionTitle}>事件订阅</h3>
           <p className={styles.sectionHint}>
-            订阅商品订单 / 订单 / 账号主题后可收到实时事件（SSE）。from 为当前会话或 miniapp:trade-desk。
+            本地事件总线订阅（无服务端请求）：订阅商品订单 / 订单 / 账号主题后接收本地事件。from 为当前会话或 miniapp:trade-desk。
           </p>
         </div>
         <div className={styles.rowWrap}>
@@ -98,7 +98,7 @@ export const SubscriptionsTab = () => {
             className={`${styles.badge}${connected ? ` ${styles.badgeOnline}` : ''}`}
             data-testid="trade-events-status"
           >
-            {connected ? 'SSE 已连接' : connecting ? 'SSE 连接中…' : 'SSE 未连接'}
+            {connected ? '本地总线已就绪' : connecting ? '本地总线连接中…' : '本地总线未就绪'}
           </span>
           <Button
             size="s"

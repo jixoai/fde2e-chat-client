@@ -55,6 +55,8 @@ process.on('exit', () => {
 
 const ACCOUNT_ID = GOLDEN.accountId
 const PASSWORD = GOLDEN.password
+/** 由 e2ee/index 编译产物取 local vault KEK 派生（验证 PBKDF2 盐/迭代） */
+const deriveVaultKek = (accountId, password) => mod.deriveLocalVaultKek(accountId, password)
 
 // ---------------------------------------------------------------------------
 // Hive golden constants（hive-contacts-e2ee/server/internal/httpapi/trade_test.go）
@@ -206,52 +208,91 @@ test('金标准确认串签名与 Hive goldenSignature 逐字节一致且可验�
 })
 
 // ---------------------------------------------------------------------------
-// 2. 密码派生
+// 2. 随机配对密钥 + 本地 verifier/KEK（零存储 v1）
 // ---------------------------------------------------------------------------
-test('deriveE2EEKeys 与 golden 向量一致（PBKDF2 "fde2e-e2ee-v2:"+accountId → HKDF-SHA3-256 → keygen）', async () => {
-  const keys = await mod.deriveE2EEKeys(ACCOUNT_ID, PASSWORD)
-  assert.equal(Buffer.from(keys.seed).toString('hex'), GOLDEN.derived.seedHex)
-  assert.equal(keys.publicKeyEnc, GOLDEN.derived.publicKeyEnc)
-  assert.equal(keys.publicKeySign, GOLDEN.derived.publicKeySign)
-  assert.equal(keys.keyFingerprint, GOLDEN.derived.keyFingerprint)
-  assert.equal(keys.kemSecretKey.length, 2400)
-  assert.equal(keys.signSecretKey.length, 4032)
-  assert.equal(mod.keyFingerprint(keys.publicKeyEnc, keys.publicKeySign), keys.keyFingerprint)
-  assert.equal(mod.computeFingerprintSafe(keys.publicKeyEnc, keys.publicKeySign), keys.keyFingerprint)
-  assert.ok(mod.validateKemPublicKey(keys.publicKeyEnc))
-  assert.ok(mod.validateSignPublicKey(keys.publicKeySign))
-  assert.ok(mod.validateKeyPair(keys.publicKeyEnc, keys.publicKeySign, keys.keyFingerprint))
-  // 指纹不匹配必须拒绝（负向）
-  assert.equal(mod.validateKeyPair(keys.publicKeyEnc, keys.publicKeySign, 'Y1nVIb9DK-YQPp6qk_hh8X'), false)
-  // 派生密钥的 secret 可还原同一公钥（getPublicKey 一致性）
-  assert.equal(b64u(ml_kem768.getPublicKey(keys.kemSecretKey)), keys.publicKeyEnc)
-  assert.equal(b64u(ml_dsa65.getPublicKey(keys.signSecretKey)), keys.publicKeySign)
+test('随机配对密钥：每次生成不同、长度/公钥/指纹校验通过', () => {
+  const a = mod.generateKeyPair()
+  const b = mod.generateKeyPair()
+  assert.equal(a.kemSecretKey.length, 2400)
+  assert.equal(a.signSecretKey.length, 4032)
+  assert.equal(Buffer.from(a.publicKeyEnc, 'base64url').length, 1184)
+  assert.equal(Buffer.from(a.publicKeySign, 'base64url').length, 1952)
+  assert.notEqual(a.publicKeyEnc, b.publicKeyEnc)
+  assert.notEqual(a.publicKeySign, b.publicKeySign)
+  assert.notEqual(a.keyFingerprint, b.keyFingerprint)
+  assert.equal(a.keyFingerprint.length, 22)
+  assert.equal(mod.keyFingerprint(a.publicKeyEnc, a.publicKeySign), a.keyFingerprint)
+  assert.equal(mod.computeFingerprintSafe(a.publicKeyEnc, a.publicKeySign), a.keyFingerprint)
+  assert.ok(mod.validateKemPublicKey(a.publicKeyEnc))
+  assert.ok(mod.validateSignPublicKey(a.publicKeySign))
+  assert.ok(mod.validateKeyPair(a.publicKeyEnc, a.publicKeySign, a.keyFingerprint))
+  assert.equal(mod.validateKeyPair(a.publicKeyEnc, a.publicKeySign, 'Y1nVIb9DK-YQPp6qk_hh8X'), false)
+  // 旧密码派生 API 已删除（Alpha 零兼容）
+  assert.equal(typeof mod.deriveE2EEKeys, 'undefined', 'deriveE2EEKeys removed')
 })
 
-test('同账号同密码派生确定一致；不同密码/不同账号派生不同', async () => {
-  const a = await mod.deriveE2EEKeys(ACCOUNT_ID, PASSWORD)
-  const b = await mod.deriveE2EEKeys(ACCOUNT_ID, PASSWORD)
-  assert.equal(a.publicKeyEnc, b.publicKeyEnc)
-  assert.equal(a.publicKeySign, b.publicKeySign)
-  assert.equal(a.keyFingerprint, b.keyFingerprint)
-  const wrongPassword = await mod.deriveE2EEKeys(ACCOUNT_ID, 'wrong-password-123')
-  assert.notEqual(wrongPassword.publicKeyEnc, a.publicKeyEnc)
-  assert.notEqual(wrongPassword.publicKeySign, a.publicKeySign)
-  assert.notEqual(wrongPassword.keyFingerprint, a.keyFingerprint)
-  const otherAccount = await mod.deriveE2EEKeys('11111111-2222-3333-4444-555555555555', PASSWORD)
-  assert.notEqual(otherAccount.publicKeyEnc, a.publicKeyEnc)
-  await assert.rejects(() => mod.deriveE2EEKeys('', PASSWORD), (error) => error.code === 'ACCOUNT_REQUIRED')
-  await assert.rejects(() => mod.deriveE2EEKeys(ACCOUNT_ID, ''), (error) => error.code === 'PASSWORD_REQUIRED')
+test('本地交易密码 verifier（PBKDF2-HMAC-SHA256）：校验正确/错误密码、不回显明文；不同账号 salt 不同', async () => {
+  const verifier = await mod.createTradeVerifier(ACCOUNT_ID, PASSWORD)
+  assert.equal(verifier.v, 1)
+  assert.equal(verifier.alg, 'PBKDF2-HMAC-SHA256')
+  assert.equal(verifier.salt, `fde2e-trade-verifier-v1:${ACCOUNT_ID}`)
+  assert.equal(verifier.hash.length, 43)
+  assert.equal(JSON.stringify(verifier).includes(PASSWORD), false, 'verifier does not contain password')
+  assert.equal(await mod.verifyTradeVerifier(ACCOUNT_ID, PASSWORD, verifier), true)
+  assert.equal(await mod.verifyTradeVerifier(ACCOUNT_ID, 'wrong-password-123', verifier), false)
+  const other = await mod.createTradeVerifier('11111111-2222-3333-4444-555555555555', PASSWORD)
+  assert.notEqual(other.hash, verifier.hash)
+  await assert.rejects(() => mod.createTradeVerifier('', PASSWORD), (error) => error.code === 'ACCOUNT_REQUIRED')
+  await assert.rejects(() => mod.createTradeVerifier(ACCOUNT_ID, ''), (error) => error.code === 'PASSWORD_REQUIRED')
+})
+
+test('本地保险库 KEK（PBKDF2 600k, salt=fde2e-local-vault-v1:<account>）包裹/解开/错 KEK/替换公钥拒绝', async () => {
+  const pair = mod.generateKeyPair()
+  const kek = await deriveVaultKek(ACCOUNT_ID, PASSWORD)
+  assert.equal(kek.length, 32)
+  const wrappedKem = await mod.wrapSecret(kek, pair.kemSecretKey)
+  const wrappedSign = await mod.wrapSecret(kek, pair.signSecretKey)
+  const unlocked = await mod.unlockKeyPair(kek, {
+    wrappedKemSecretKey: wrappedKem,
+    wrappedSignSecretKey: wrappedSign,
+    publicKeyEnc: pair.publicKeyEnc,
+    publicKeySign: pair.publicKeySign,
+  })
+  assert.equal(unlocked.publicKeyEnc, pair.publicKeyEnc)
+  assert.equal(unlocked.publicKeySign, pair.publicKeySign)
+  assert.deepEqual(Array.from(unlocked.kemSecretKey), Array.from(pair.kemSecretKey))
+  // 同密码同账号 KEK 确定；不同账号/不同密码不同
+  const kek2 = await deriveVaultKek(ACCOUNT_ID, PASSWORD)
+  assert.deepEqual(Array.from(kek2), Array.from(kek))
+  const wrongKek = await deriveVaultKek(ACCOUNT_ID, 'wrong-password-123')
+  const otherKek = await deriveVaultKek('11111111-2222-3333-4444-555555555555', PASSWORD)
+  assert.notDeepEqual(Array.from(wrongKek), Array.from(kek))
+  assert.notDeepEqual(Array.from(otherKek), Array.from(kek))
+  await assert.rejects(() => mod.unwrapSecret(wrongKek, wrappedKem), (e) => e.code === 'DECRYPT_FAILED')
+  await assert.rejects(() => mod.unwrapSecret(otherKek, wrappedKem), (e) => e.code === 'DECRYPT_FAILED')
+  // 篡改包裹 → DECRYPT_FAILED
+  const tampered = wrappedKem.slice(0, -4) + 'AAAA'
+  await assert.rejects(() => mod.unwrapSecret(kek, tampered), (e) => e.code === 'DECRYPT_FAILED' || e.code === 'KEY_MISMATCH')
+  // 公钥被替换（包裹内容与公钥不一致）→ KEY_MISMATCH
+  const other = mod.generateKeyPair()
+  await assert.rejects(
+    () => mod.unlockKeyPair(kek, {
+      wrappedKemSecretKey: wrappedKem,
+      wrappedSignSecretKey: wrappedSign,
+      publicKeyEnc: other.publicKeyEnc,
+      publicKeySign: pair.publicKeySign,
+    }),
+    (e) => e.code === 'KEY_MISMATCH'
+  )
 })
 
 // ---------------------------------------------------------------------------
 // 3. 信封
 // ---------------------------------------------------------------------------
-test('trade 信封固定 msg+iv 与 golden 向量逐字节一致（v=2, info=fde2e-trade-envelope-v2）', async () => {
-  const keys = await mod.deriveE2EEKeys(ACCOUNT_ID, PASSWORD)
+test('trade 信封固定 msg+iv 与 golden 向量逐字节一致（v=2, info=fde2e-trade-envelope-v2；golden 公钥为固定测试向量）', async () => {
   const msg = new Uint8Array(32).fill(0x22)
   const iv = new Uint8Array(12).fill(0x33)
-  const envelope = await mod.encryptEnvelope('trade', keys.publicKeyEnc, GOLDEN.envelope.tradePayload, { msg, iv })
+  const envelope = await mod.encryptEnvelope('trade', GOLDEN.derived.publicKeyEnc, GOLDEN.envelope.tradePayload, { msg, iv })
   assert.deepEqual(envelope, GOLDEN.envelope.trade)
   assert.equal(envelope.v, 2)
   assert.equal(envelope.alg, 'MLKEM768-HKDF-SHA3-AES256GCM')
@@ -259,23 +300,37 @@ test('trade 信封固定 msg+iv 与 golden 向量逐字节一致（v=2, info=fde
   assert.equal(Buffer.from(envelope.iv, 'base64url').length, 12)
   assert.ok(Buffer.from(envelope.ct, 'base64url').length >= 17)
   assert.ok(mod.parseEnvelope(envelope, { purpose: 'trade' }))
-  const decoded = await mod.decryptEnvelope('trade', keys.kemSecretKey, JSON.parse(JSON.stringify(envelope)))
+  // golden 向量解密：用固定 golden 种子重建旧派生私钥（仅测试向量校验；生产无此派生）
+  const { hkdf } = await import('@noble/hashes/hkdf.js')
+  const { sha256 } = await import('@noble/hashes/sha2.js')
+  const { sha3_256 } = await import('@noble/hashes/sha3.js')
+  const { pbkdf2Async } = await import('@noble/hashes/pbkdf2.js')
+  const seed = await pbkdf2Async(sha256, PASSWORD, new TextEncoder().encode(`fde2e-e2ee-v2:${ACCOUNT_ID}`), { c: 600_000, dkLen: 32 })
+  const kemSeed = hkdf(sha3_256, seed, new TextEncoder().encode(ACCOUNT_ID), new TextEncoder().encode('fde2e-e2ee-kem-seed-v2'), 64)
+  const goldenKem = ml_kem768.keygen(kemSeed)
+  const decoded = await mod.decryptEnvelope('trade', goldenKem.secretKey, JSON.parse(JSON.stringify(envelope)))
   assert.deepEqual(decoded, GOLDEN.envelope.tradePayload)
 })
 
-test('dm 信封固定 msg+iv 与 golden 向量逐字节一致（v=1, info=fde2e-dm-v1）', async () => {
-  const keys = await mod.deriveE2EEKeys(ACCOUNT_ID, PASSWORD)
+test('dm 信封固定 msg+iv 与 golden 向量逐字节一致（v=1, info=fde2e-dm-v1；golden 公钥为固定测试向量）', async () => {
   const msg = new Uint8Array(32).fill(0x22)
   const iv = new Uint8Array(12).fill(0x33)
-  const envelope = await mod.encryptEnvelope('dm', keys.publicKeyEnc, GOLDEN.envelope.dmPayload, { msg, iv })
+  const envelope = await mod.encryptEnvelope('dm', GOLDEN.derived.publicKeyEnc, GOLDEN.envelope.dmPayload, { msg, iv })
   assert.deepEqual(envelope, GOLDEN.envelope.dm)
   assert.equal(envelope.v, 1)
-  const decoded = await mod.decryptEnvelope('dm', keys.kemSecretKey, envelope)
+  const { hkdf } = await import('@noble/hashes/hkdf.js')
+  const { sha256 } = await import('@noble/hashes/sha2.js')
+  const { sha3_256 } = await import('@noble/hashes/sha3.js')
+  const { pbkdf2Async } = await import('@noble/hashes/pbkdf2.js')
+  const seed = await pbkdf2Async(sha256, PASSWORD, new TextEncoder().encode(`fde2e-e2ee-v2:${ACCOUNT_ID}`), { c: 600_000, dkLen: 32 })
+  const kemSeed = hkdf(sha3_256, seed, new TextEncoder().encode(ACCOUNT_ID), new TextEncoder().encode('fde2e-e2ee-kem-seed-v2'), 64)
+  const goldenKem = ml_kem768.keygen(kemSeed)
+  const decoded = await mod.decryptEnvelope('dm', goldenKem.secretKey, envelope)
   assert.deepEqual(decoded, GOLDEN.envelope.dmPayload)
 })
 
 test('信封用途严格匹配：trade 信封不能按 dm 解/解析，反之亦然（负向）', async () => {
-  const keys = await mod.deriveE2EEKeys(ACCOUNT_ID, PASSWORD)
+  const keys = mod.generateKeyPair()
   const tradeEnv = await mod.encryptEnvelope('trade', keys.publicKeyEnc, { text: 'trade' })
   const dmEnv = await mod.encryptEnvelope('dm', keys.publicKeyEnc, { text: 'dm' })
   assert.equal(mod.parseEnvelope(tradeEnv, { purpose: 'dm' }), null)
@@ -291,7 +346,7 @@ test('信封用途严格匹配：trade 信封不能按 dm 解/解析，反之亦
 })
 
 test('加解密往返：中文/嵌套/数组/null/空串', async () => {
-  const keys = await mod.deriveE2EEKeys(ACCOUNT_ID, PASSWORD)
+  const keys = mod.generateKeyPair()
   const payload = { text: '你好世界 🚀', nested: { n: 42, list: [1, '二', null, { deep: true }] }, empty: '', nil: null }
   const envelope = await mod.encryptEnvelope('dm', keys.publicKeyEnc, payload)
   assert.deepEqual(await mod.decryptEnvelope('dm', keys.kemSecretKey, envelope), payload)
@@ -299,9 +354,9 @@ test('加解密往返：中文/嵌套/数组/null/空串', async () => {
   assert.deepEqual(await mod.decryptEnvelope('trade', keys.kemSecretKey, tradeEnvelope), payload)
 })
 
-test('错误密码解密失败（DECRYPT_FAILED）且不泄露明文', async () => {
-  const keys = await mod.deriveE2EEKeys(ACCOUNT_ID, PASSWORD)
-  const wrong = await mod.deriveE2EEKeys(ACCOUNT_ID, 'wrong-password-123')
+test('错误私钥解密失败（DECRYPT_FAILED）且不泄露明文', async () => {
+  const keys = mod.generateKeyPair()
+  const wrong = mod.generateKeyPair()
   const secret = 'TOP-SECRET-CONTENT-XYZ'
   const envelope = await mod.encryptEnvelope('dm', keys.publicKeyEnc, { text: secret })
   await assert.rejects(
@@ -316,7 +371,7 @@ test('错误密码解密失败（DECRYPT_FAILED）且不泄露明文', async () 
 })
 
 test('篡改 ct/kemCt/iv/alg/v 解密失败或解析拒绝', async () => {
-  const keys = await mod.deriveE2EEKeys(ACCOUNT_ID, PASSWORD)
+  const keys = mod.generateKeyPair()
   const envelope = await mod.encryptEnvelope('dm', keys.publicKeyEnc, { text: 'secret', x: 1 })
   const flip = (value) => {
     const bytes = Buffer.from(value, 'base64url')
@@ -353,7 +408,7 @@ test('篡改 ct/kemCt/iv/alg/v 解密失败或解析拒绝', async () => {
 })
 
 test('非法信封被 parseEnvelope 拒绝（形状/长度/padding/上限/非对象）', async () => {
-  const keys = await mod.deriveE2EEKeys(ACCOUNT_ID, PASSWORD)
+  const keys = mod.generateKeyPair()
   const envelope = await mod.encryptEnvelope('trade', keys.publicKeyEnc, { a: 1 })
   const p = mod.parseEnvelope
   assert.equal(p(null), null)
@@ -377,7 +432,7 @@ test('非法信封被 parseEnvelope 拒绝（形状/长度/padding/上限/非对
 })
 
 test('加密超限抛 ENVELOPE_TOO_LARGE（trade 64KB / dm 5.5MB）', async () => {
-  const keys = await mod.deriveE2EEKeys(ACCOUNT_ID, PASSWORD)
+  const keys = mod.generateKeyPair()
   const tooBigTrade = { blob: 'x'.repeat(70 * 1024) }
   await assert.rejects(
     () => mod.encryptEnvelope('trade', keys.publicKeyEnc, tooBigTrade),
@@ -402,7 +457,7 @@ test('加密超限抛 ENVELOPE_TOO_LARGE（trade 64KB / dm 5.5MB）', async () =
 })
 
 test('validateKemPublicKey/validateSignPublicKey 拒绝非法长度与篡改（负向）', async () => {
-  const keys = await mod.deriveE2EEKeys(ACCOUNT_ID, PASSWORD)
+  const keys = mod.generateKeyPair()
   // 合法
   assert.equal(mod.validateKemPublicKey(keys.publicKeyEnc), true)
   assert.equal(mod.validateSignPublicKey(keys.publicKeySign), true)
@@ -434,11 +489,13 @@ test('validateKemPublicKey/validateSignPublicKey 拒绝非法长度与篡改（�
 // 4. 日志哈希链
 // ---------------------------------------------------------------------------
 const makeChain = async () => {
-  const sender = await mod.deriveE2EEKeys(ACCOUNT_ID, PASSWORD)
-  const receiver = await mod.deriveE2EEKeys('11111111-2222-3333-4444-555555555555', 'receiver-pass-123')
+  const sender = mod.generateKeyPair()
+  const senderAccountId = ACCOUNT_ID
+  const receiver = mod.generateKeyPair()
+  const receiverAccountId = '11111111-2222-3333-4444-555555555555'
   const keysByAccount = {
-    [sender.accountId]: sender.publicKeySign,
-    [receiver.accountId]: receiver.publicKeySign,
+    [senderAccountId]: sender.publicKeySign,
+    [receiverAccountId]: receiver.publicKeySign,
   }
   const resolve = (accountId) => keysByAccount[accountId] ?? null
   const messageId = 'msg-1'
@@ -450,14 +507,14 @@ const makeChain = async () => {
     type: 'anchor',
     payload: {
       messageId,
-      fromAccountId: sender.accountId,
-      toAccountId: receiver.accountId,
+      fromAccountId: senderAccountId,
+      toAccountId: receiverAccountId,
       messageType: 'text',
       createdAt: '2026-12-30T00:00:00.000Z',
       envelopeHash,
     },
     prevHash: '',
-    signerAccountId: sender.accountId,
+    signerAccountId: senderAccountId,
   })
   const sent = mod.createSignedLogRecord(receiver.signSecretKey, {
     messageId,
@@ -465,7 +522,7 @@ const makeChain = async () => {
     type: 'sent',
     payload: { at: '2026-12-30T00:00:01.000Z' },
     prevHash: anchor.hash,
-    signerAccountId: receiver.accountId,
+    signerAccountId: receiverAccountId,
   })
   const read = mod.createSignedLogRecord(receiver.signSecretKey, {
     messageId,
@@ -473,7 +530,7 @@ const makeChain = async () => {
     type: 'read',
     payload: { at: '2026-12-30T00:00:02.000Z' },
     prevHash: sent.hash,
-    signerAccountId: receiver.accountId,
+    signerAccountId: receiverAccountId,
   })
   const edit = mod.createSignedLogRecord(sender.signSecretKey, {
     messageId,
@@ -481,7 +538,7 @@ const makeChain = async () => {
     type: 'edit',
     payload: { envelope, envelopeHash, at: '2026-12-30T00:00:03.000Z' },
     prevHash: read.hash,
-    signerAccountId: sender.accountId,
+    signerAccountId: senderAccountId,
   })
   const del = mod.createSignedLogRecord(sender.signSecretKey, {
     messageId,
@@ -489,7 +546,7 @@ const makeChain = async () => {
     type: 'delete',
     payload: { at: '2026-12-30T00:00:04.000Z' },
     prevHash: edit.hash,
-    signerAccountId: sender.accountId,
+    signerAccountId: senderAccountId,
   })
   const recall = mod.createSignedLogRecord(sender.signSecretKey, {
     messageId,
@@ -497,7 +554,7 @@ const makeChain = async () => {
     type: 'recall',
     payload: { at: '2026-12-30T00:00:05.000Z' },
     prevHash: del.hash,
-    signerAccountId: sender.accountId,
+    signerAccountId: senderAccountId,
   })
   return {
     sender,
@@ -718,7 +775,7 @@ test('日志链：乱序/缺 anchor/空链/anchor 位置错误拒绝', async () 
 // ---------------------------------------------------------------------------
 test('性能基准（派生/加解密/签名/验签/日志链耗时 ms，仅打印）', async () => {
   const t0 = performance.now()
-  const keys = await mod.deriveE2EEKeys(ACCOUNT_ID, PASSWORD)
+  const keys = mod.generateKeyPair()
   const deriveMs = performance.now() - t0
   const t1 = performance.now()
   const env = await mod.encryptEnvelope('dm', keys.publicKeyEnc, { kind: 'text', text: 'benchmark payload '.repeat(20) })

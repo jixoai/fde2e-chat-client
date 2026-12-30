@@ -27,8 +27,8 @@ import styles from './Trade.module.css'
 type OrderPanelProps = { order: TradeOrderDTO; meId: string | null }
 
 const OrderCard = ({ order, meId }: OrderPanelProps) => {
-  const isBuyer = meId !== null && order.buyerAccountId === meId
-  const isSeller = meId !== null && order.sellerAccountId === meId
+  const isBuyer = order.role === 'buyer' || (meId !== null && order.buyerAccountId === meId)
+  const isSeller = order.role === 'seller' || (meId !== null && order.sellerAccountId === meId)
   const decryptedInput = useTradeUiState((state) => state.decryptedInput)
   const delivery = useTradeUiState((state) => state.delivery)
   const [busy, setBusy] = useState<string | null>(null)
@@ -37,7 +37,12 @@ const OrderCard = ({ order, meId }: OrderPanelProps) => {
   const [payloadTouched, setPayloadTouched] = useState(false)
 
   const decrypted = decryptedInput?.orderId === order.id ? decryptedInput.data : null
-  const delivered = delivery?.orderId === order.id ? delivery.data : null
+  const delivered =
+    delivery?.orderId === order.id
+      ? delivery.data
+      : order.deliveryData !== undefined && order.deliveryData !== null
+        ? order.deliveryData
+        : null
 
   const pair = decrypted ? readNumericPair(decrypted) : null
   const defaultPayload = (): Record<string, unknown> => {
@@ -72,7 +77,7 @@ const OrderCard = ({ order, meId }: OrderPanelProps) => {
       // 从 intents 里找关联订单的 pending 意图
       const state = useTradeStore.getState()
       const found = state.intents.find(
-        (item) => item.status === 'pending' && item.refOrderId === order.id && item.fromAccountId === meId
+        (item) => item.status === 'pending' && item.refId === order.id && item.fromAccountId === meId
       )
       intentId = found?.id ?? null
     }
@@ -143,6 +148,7 @@ const OrderCard = ({ order, meId }: OrderPanelProps) => {
       return
     }
     setDeliveryResult({ orderId: order.id, data: result.data })
+    await refreshOrders()
   }
 
   return (
@@ -157,7 +163,7 @@ const OrderCard = ({ order, meId }: OrderPanelProps) => {
         <span className={styles.itemTitle}>{order.productName}</span>
         <span
           className={`${styles.badge}${
-            order.status === 'delivered'
+            order.status === 'delivered' || order.status === 'completed'
               ? ` ${styles.badgeSuccess}`
               : order.status === 'paid'
                 ? ` ${styles.badgeOnline}`
@@ -192,7 +198,7 @@ const OrderCard = ({ order, meId }: OrderPanelProps) => {
               {busy === 'cancel' ? '取消中…' : '取消'}
             </Button>
           ) : null}
-          {order.status === 'paid' || order.status === 'delivered' ? (
+          {order.status === 'paid' || order.status === 'delivered' || order.status === 'completed' ? (
             <Button
               size="s"
               data-testid="trade-order-read-delivery"
@@ -237,7 +243,7 @@ const OrderCard = ({ order, meId }: OrderPanelProps) => {
                   }}
                 />
               </label>
-              {order.status === 'paid' ? (
+              {order.status === 'paid' || order.status === 'delivered' ? (
                 <div className={styles.itemActions}>
                   <Button
                     size="s"
@@ -245,7 +251,7 @@ const OrderCard = ({ order, meId }: OrderPanelProps) => {
                     disabled={busy === 'deliver'}
                     onClick={() => void run('deliver', onDeliver)}
                   >
-                    {busy === 'deliver' ? '发货中…' : '发货'}
+                    {busy === 'deliver' ? '发货中…' : order.status === 'delivered' ? '重新发货' : '发货'}
                   </Button>
                 </div>
               ) : null}

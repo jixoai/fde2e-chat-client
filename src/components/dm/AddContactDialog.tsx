@@ -1,45 +1,20 @@
 import clsx from 'clsx'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import {
-  addContact,
-  encodeContactQr,
-  getMessageKey,
-  parseContactQr,
-  type DmContact,
-} from '../../services/dm/index.js'
+import { addContact, type DmContact } from '../../services/dm/index.js'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { showToast } from '../base/toastState.js'
 import { dmAddErrorText } from './dmFormat.js'
 import { closeAddContact, useDmUiState } from './dmUiState.js'
-import {
-  assembleContactQrFrames,
-  parseCompactContactLink,
-  parseContactQrFrame,
-} from './contactQr.js'
+import { parseAccountLink } from './contactQr.js'
 import styles from './Messages.module.css'
 
 type AddTab = 'qr' | 'id'
 
-type QrFrameState = {
-  fingerprint: string
-  total: number
-  gathered: Map<number, ReturnType<typeof parseContactQrFrame> & object>
-}
-
 const isBarcodeDetectorAvailable = (): boolean =>
   typeof window !== 'undefined' &&
   typeof (window as unknown as { BarcodeDetector?: unknown }).BarcodeDetector === 'function'
-
-/** 加好友本地错误：紧凑载荷指纹与服务器公钥目录不一致（防中间人/过期密钥） */
-class FingerprintMismatchError extends Error {
-  readonly code = 'FINGERPRINT_MISMATCH'
-  constructor() {
-    super('二维码指纹与服务器上的公钥指纹不一致')
-    this.name = 'FingerprintMismatchError'
-  }
-}
 
 /** 添加联系人弹窗：粘贴身份二维码内容 / 输入账号 ID 或用户名（可选摄像头扫码） */
 export const AddContactDialog = () => {
@@ -50,10 +25,8 @@ export const AddContactDialog = () => {
   const [idText, setIdText] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [frameHint, setFrameHint] = useState<string | null>(null)
   const [scanning, setScanning] = useState(false)
   const [scanError, setScanError] = useState<string | null>(null)
-  const framesRef = useRef<QrFrameState | null>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const scanTimerRef = useRef<number | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
@@ -77,10 +50,8 @@ export const AddContactDialog = () => {
       setQrText('')
       setIdText('')
       setError(null)
-      setFrameHint(null)
       setBusy(false)
       setScanError(null)
-      framesRef.current = null
       stopScan()
     }
   }, [open])
@@ -92,45 +63,16 @@ export const AddContactDialog = () => {
   }
 
   const showError = (err: unknown) => {
-    if (err instanceof FingerprintMismatchError) {
-      setError(t('dmAddErrorFingerprintMismatch'))
-      return
-    }
     setError(dmAddErrorText(err, idText.trim() || qrText.trim()))
   }
 
   const finishAdded = (contact: DmContact) => {
     setError(null)
-    setFrameHint(null)
-    framesRef.current = null
     showToast(t('dmAddSuccess', { name: contact.displayName || contact.username }))
     closeAddContact()
   }
 
-  /** 紧凑载荷（fde2e-contact-link）：从公钥目录取回公钥，校验指纹一致后组装完整 v1 载荷再添加 */
-  const addByCompactLink = async (compactText: string): Promise<DmContact> => {
-    const link = parseCompactContactLink(compactText)
-    if (!link) {
-      throw new Error('紧凑载荷不合法')
-    }
-    const entry = await getMessageKey(link.accountId)
-    if (entry.keyFingerprint !== link.keyFingerprint) {
-      throw new FingerprintMismatchError()
-    }
-    const fullCard = {
-      v: 1 as const,
-      kind: 'fde2e-contact' as const,
-      accountId: entry.accountId || link.accountId,
-      username: link.username || entry.username,
-      publicKeyEnc: entry.kemPublicKey,
-      publicKeySign: entry.signPublicKey,
-      keyFingerprint: entry.keyFingerprint,
-    }
-    // 先按服务层同一规则校验完整载荷（指纹/公钥形状），再组装传给 addContact
-    parseContactQr(fullCard)
-    return addContact({ qr: encodeContactQr(fullCard) })
-  }
-
+  /** 账号链接扫码/粘贴：解析 `<origin>/#/add?u=<username>` → username → 在线握手 */
   const addByQr = async (text: string) => {
     if (busy) {
       return
@@ -140,46 +82,15 @@ export const AddContactDialog = () => {
       setError(t('dmAddQrEmpty'))
       return
     }
+    const username = parseAccountLink(trimmed)
+    if (!username) {
+      setError(t('dmAddQrInvalid'))
+      return
+    }
     setBusy(true)
     setError(null)
     try {
-      // 1) 紧凑载荷（单张二维码默认）：查公钥目录 + 指纹校验
-      if (parseCompactContactLink(trimmed)) {
-        const contact = await addByCompactLink(trimmed)
-        finishAdded(contact)
-        return
-      }
-      // 2) 离线兜底：分帧载荷累积重组为完整 v1 载荷
-      const frame = parseContactQrFrame(trimmed)
-      let payload = trimmed
-      if (frame) {
-        const state = framesRef.current
-        if (!state || state.fingerprint !== frame.keyFingerprint || state.total !== frame.total) {
-          framesRef.current = {
-            fingerprint: frame.keyFingerprint,
-            total: frame.total,
-            gathered: new Map(),
-          }
-        }
-        const current = framesRef.current
-        if (current && !current.gathered.has(frame.index)) {
-          current.gathered.set(frame.index, frame)
-        }
-        const gathered = current ? [...current.gathered.values()] : []
-        if (gathered.length < frame.total) {
-          setFrameHint(t('dmQrFrameHint', { count: gathered.length, total: frame.total }))
-          return
-        }
-        const assembled = assembleContactQrFrames(gathered)
-        if (!assembled) {
-          setFrameHint(t('dmQrFrameMismatch'))
-          framesRef.current = null
-          return
-        }
-        payload = assembled
-      }
-      parseContactQr(payload)
-      const contact = await addContact({ qr: payload })
+      const contact = await addContact({ username })
       finishAdded(contact)
     } catch (err) {
       showError(err)
@@ -200,10 +111,10 @@ export const AddContactDialog = () => {
     setBusy(true)
     setError(null)
     try {
-      const looksLikeAccountId = /^[A-Za-z0-9_-]{16,128}$/.test(trimmed) && !trimmed.startsWith('@')
-      const contact = await addContact(
-        looksLikeAccountId ? { accountId: trimmed } : { username: trimmed.replace(/^@/, '') }
-      )
+      // 也允许粘贴账号链接到用户名输入框
+      const linkUsername = parseAccountLink(trimmed)
+      const username = linkUsername ?? trimmed.replace(/^@/, '')
+      const contact = await addContact({ username })
       finishAdded(contact)
     } catch (err) {
       showError(err)
@@ -315,7 +226,6 @@ export const AddContactDialog = () => {
               onClick={() => {
                 setTab(item.key)
                 setError(null)
-                setFrameHint(null)
               }}
             >
               {item.label}
@@ -338,11 +248,6 @@ export const AddContactDialog = () => {
                 }}
               />
             </label>
-            {frameHint ? (
-              <p className={styles.notice} data-testid="dm-add-qr-frame-hint">
-                {frameHint}
-              </p>
-            ) : null}
             <div className={styles.scanRow}>
               <Button
                 size="s"

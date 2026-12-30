@@ -2,36 +2,22 @@ import { useEffect, useMemo, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { copyText } from '../../utils/clipboard.js'
 import { getOwnContactCard, type OwnContactCard } from '../../services/dm/index.js'
-import { openSetPassword, openUnlock, useTradeStore } from '../../services/trade/store.js'
 import { Button } from '../base/Button.js'
 import { showToast } from '../base/toastState.js'
-import {
-  encodeCompactContactLink,
-  renderQrSvg,
-  splitContactQrPayload,
-} from './contactQr.js'
+import { renderQrSvg } from './contactQr.js'
 import styles from './IdentityQr.module.css'
 
 /**
- * 账户弹窗「我的身份二维码」区块：
- * - 已解锁/已注册：默认展示**单张紧凑二维码**（`fde2e-contact-link`，仅 accountId/username/
- *   keyFingerprint；公钥由对方从 Hive 公钥目录取回并用指纹校验），高容错单码即可扫码；
- *   下方显示账号 ID + 公钥指纹（均可复制）；
- * - 完整载荷（约 4.4KB，含两把抗量子公钥）仅作为离线兜底，折叠在「完整载荷（离线）」里，
- *   默认不展示多段分页大图；
- * - 未注册（未设置/未解锁交易密码）：提示先设置交易密码（可一键打开设置/解锁对话框）。
+ * 账户弹窗「我的身份二维码」区块（零存储通讯 v1）：
+ * - 二维码/名片只含账号链接 `<origin>/#/add?u=<username>`（不含任何公钥、不依赖密钥注册/交易密码）；
+ * - 展示 username 与链接（均可复制）。
  */
 export const IdentityQrBlock = ({ accountId }: { accountId: string }) => {
   const t = useTranslate()
-  const unlocked = useTradeStore((state) => state.unlocked)
-  const keyFingerprint = useTradeStore((state) => state.keyFingerprint)
   const [card, setCard] = useState<OwnContactCard | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [offlineOpen, setOfflineOpen] = useState(false)
-  const [partIndex, setPartIndex] = useState(0)
 
-  // 重新加载：解锁状态或指纹变化时刷新（keyring 公钥 → 载荷）
   useEffect(() => {
     let cancelled = false
     setBusy(true)
@@ -40,8 +26,6 @@ export const IdentityQrBlock = ({ accountId }: { accountId: string }) => {
       .then((result) => {
         if (!cancelled) {
           setCard(result)
-          setOfflineOpen(false)
-          setPartIndex(0)
         }
       })
       .catch((err: unknown) => {
@@ -57,59 +41,20 @@ export const IdentityQrBlock = ({ accountId }: { accountId: string }) => {
     return () => {
       cancelled = true
     }
-  }, [unlocked, keyFingerprint, accountId])
+  }, [accountId])
 
-  const registered =
-    card?.registered === true &&
-    Boolean(card.keyFingerprint) &&
-    Boolean(card.payload) &&
-    Boolean(card.username)
-
-  // 紧凑载荷：单张 QR（高容错 M），内容仅 accountId/username/keyFingerprint
-  const compactPayload = useMemo(() => {
-    if (!registered || !card?.keyFingerprint || !card.username) {
-      return ''
-    }
-    return encodeCompactContactLink({
-      accountId,
-      username: card.username,
-      keyFingerprint: card.keyFingerprint,
-    })
-  }, [registered, card, accountId])
-
-  const compactSvg = useMemo(() => {
-    if (!compactPayload) {
+  const link = card?.link ?? ''
+  const username = card?.username ?? ''
+  const svg = useMemo(() => {
+    if (!link) {
       return ''
     }
     try {
-      return renderQrSvg(compactPayload, 'M')
+      return renderQrSvg(link, 'M')
     } catch {
       return ''
     }
-  }, [compactPayload])
-
-  // 离线兜底：完整载荷（含两把公钥）分帧
-  const frames = useMemo(() => {
-    if (!card?.payload) {
-      return []
-    }
-    return splitContactQrPayload(card.payload)
-  }, [card?.payload])
-
-  const frameSvg = useMemo(() => {
-    if (!offlineOpen) {
-      return ''
-    }
-    const frame = frames[partIndex] ?? frames[0]
-    if (!frame) {
-      return ''
-    }
-    try {
-      return renderQrSvg(frame)
-    } catch {
-      return ''
-    }
-  }, [frames, partIndex, offlineOpen])
+  }, [link])
 
   const copyId = async () => {
     if (await copyText(accountId)) {
@@ -119,30 +64,18 @@ export const IdentityQrBlock = ({ accountId }: { accountId: string }) => {
     }
   }
 
-  const copyFingerprint = async () => {
-    if (!card?.keyFingerprint) {
+  const copyLink = async () => {
+    if (!link) {
       return
     }
-    if (await copyText(card.keyFingerprint)) {
+    if (await copyText(link)) {
       showToast(t('copied'))
     } else {
       showToast(t('copyFailed'))
     }
   }
 
-  const copyFullPayload = async () => {
-    if (!card?.payload) {
-      return
-    }
-    if (await copyText(card.payload)) {
-      showToast(t('copied'))
-    } else {
-      showToast(t('copyFailed'))
-    }
-  }
-
-  const hasCompactQr = registered && compactPayload !== '' && compactSvg !== ''
-  const notRegistered = card !== null && !hasCompactQr
+  const ready = card?.registered === true && link !== '' && svg !== ''
 
   return (
     <div className={styles.block} data-testid="account-my-qr">
@@ -172,122 +105,49 @@ export const IdentityQrBlock = ({ accountId }: { accountId: string }) => {
         <p className={styles.notice} data-testid="account-qr-loading">
           {t('dmMyQrLoading')}
         </p>
-      ) : notRegistered ? (
-        <div className={styles.notRegistered} data-testid="account-qr-not-registered">
-          <p className={styles.notice}>{t('dmMyQrNotRegistered')}</p>
-          <Button
-            size="s"
-            data-testid="account-qr-go-set"
-            onClick={() => {
-              if (unlocked) {
-                openUnlock({ reason: '收发加密消息需要输入交易密码解锁' })
-              } else {
-                openSetPassword('设置交易密码后即可生成身份二维码')
-              }
-            }}
-          >
-            {t('dmMyQrGoSet')}
-          </Button>
-        </div>
-      ) : hasCompactQr ? (
+      ) : ready ? (
         <>
           <div className={styles.qrBox} data-testid="account-qr">
             <div
               className={styles.qrSvg}
               data-testid="account-qr-svg"
-              data-qr-mode="compact"
-              data-payload-length={compactPayload.length}
+              data-qr-mode="account-link"
+              data-payload-length={link.length}
               // 仅展示本地生成的 SVG（qrcode-generator 输出，无用户文本注入）
-              dangerouslySetInnerHTML={{ __html: compactSvg }}
+              dangerouslySetInnerHTML={{ __html: svg }}
             />
           </div>
           <div className={styles.metaRows}>
             <div className={styles.metaRow}>
               <span className={styles.metaLabel}>{t('dmContactUsernameLabel')}</span>
-              <span className={styles.metaValue}>{card?.username}</span>
+              <span className={styles.metaValue} data-testid="account-qr-username">
+                {username}
+              </span>
             </div>
             <div className={styles.metaRow}>
-              <span className={styles.metaLabel}>{t('dmMyQrFingerprintLabel')}</span>
+              <span className={styles.metaLabel}>{t('dmMyQrLinkLabel')}</span>
               <span className={styles.metaValueRow}>
                 <span
                   className={`${styles.metaValue} ${styles.mono}`}
-                  data-testid="account-key-fingerprint"
+                  data-testid="account-qr-link"
+                  data-payload-length={link.length}
                 >
-                  {card?.keyFingerprint}
+                  {link}
                 </span>
                 <Button
                   size="s"
                   variant="outlined"
-                  data-testid="account-copy-fingerprint"
-                  onClick={() => void copyFingerprint()}
+                  data-testid="account-copy-link"
+                  onClick={() => void copyLink()}
                 >
                   {t('copy')}
                 </Button>
               </span>
             </div>
           </div>
-
-          <div className={styles.offlineSection}>
-            <Button
-              size="s"
-              variant="outlined"
-              data-testid="account-qr-offline-toggle"
-              aria-expanded={offlineOpen}
-              onClick={() => setOfflineOpen((value) => !value)}
-            >
-              {offlineOpen ? t('dmMyQrOfflineHide') : t('dmMyQrOfflineShow')}
-            </Button>
-            {offlineOpen ? (
-              <div className={styles.offlineBody} data-testid="account-qr-offline">
-                <p className={styles.notice}>{t('dmMyQrOfflineHint')}</p>
-                {frameSvg ? (
-                  <div className={styles.qrBoxSmall} data-testid="account-qr-frame">
-                    <div
-                      className={`${styles.qrSvg} ${styles.qrSvgSmall}`}
-                      data-testid="account-qr-frame-svg"
-                      data-qr-mode="offline"
-                      data-part-index={partIndex}
-                      data-part-total={frames.length}
-                      dangerouslySetInnerHTML={{ __html: frameSvg }}
-                    />
-                  </div>
-                ) : null}
-                {frames.length > 1 ? (
-                  <div className={styles.pager} data-testid="account-qr-pager">
-                    <Button
-                      size="s"
-                      variant="outlined"
-                      disabled={partIndex <= 0}
-                      data-testid="account-qr-prev"
-                      onClick={() => setPartIndex((index) => Math.max(0, index - 1))}
-                    >
-                      {t('dmMyQrPrev')}
-                    </Button>
-                    <span className={styles.partLabel} data-testid="account-qr-part">
-                      {t('dmMyQrPart', { index: partIndex + 1, total: frames.length })}
-                    </span>
-                    <Button
-                      size="s"
-                      variant="outlined"
-                      disabled={partIndex >= frames.length - 1}
-                      data-testid="account-qr-next"
-                      onClick={() => setPartIndex((index) => Math.min(frames.length - 1, index + 1))}
-                    >
-                      {t('dmMyQrNext')}
-                    </Button>
-                  </div>
-                ) : null}
-                <Button
-                  size="s"
-                  variant="outlined"
-                  data-testid="account-copy-full-payload"
-                  onClick={() => void copyFullPayload()}
-                >
-                  {t('dmMyQrCopyOffline')}
-                </Button>
-              </div>
-            ) : null}
-          </div>
+          <p className={styles.notice} data-testid="account-qr-hint">
+            {t('dmMyQrLinkHint')}
+          </p>
         </>
       ) : null}
     </div>

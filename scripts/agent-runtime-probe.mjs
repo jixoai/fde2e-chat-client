@@ -222,9 +222,9 @@ config.useRuntimeConfig.setState({
   for (const name of sessionTools.SESSION_TOOL_NAMES) {
     assert.ok(names.includes(name), `missing ${name}`)
   }
-  // 工具数：24 trade + 5 someevents + 14 miniapp + 5 session + 7 html（chat store 注册）
-  //       + 5 contacts + 10 dm = 70
-  assert.equal(registry.getRegisteredTools().length, 70, 'tool count 70 (24 trade + 5 events + 14 miniapp + 5 session + 7 html + 5 contacts + 10 dm)')
+  // 工具数：21 trade + 5 someevents + 14 miniapp + 5 session + 7 html（chat store 注册）
+  //       + 8 contacts + 10 dm = 70
+  assert.equal(registry.getRegisteredTools().length, 70, 'tool count 70 (21 trade + 5 events + 14 miniapp + 5 session + 7 html + 8 contacts + 10 dm)')
   assert.ok(summaries.some((t) => t.name === 'miniapp_list' && t.source === 'custom'))
   console.log('OK 2: 注册表工具清单与 listTools 可见')
 }
@@ -339,19 +339,23 @@ const sseResponse = (frames) => {
 }
 let fetchMode = 'ok'
 let streamHold = null
+const eventsApiHits = []
 const baseFetch = globalThis.fetch
 globalThis.fetch = async (url, init) => {
   const u = String(url)
-  if (u.includes('/api/chat/events/subscriptions')) {
-    if (init?.method === 'POST') {
-      const body = init.body ? JSON.parse(init.body) : {}
-      return new Response(JSON.stringify({ subscription: { ...body, createdAt: new Date().toISOString() } }), { status: 201, headers: { 'Content-Type': 'application/json' } })
-    }
-    return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  // 零存储 v1：events 为纯本地总线（仍断言不会请求 /api/chat/events/*）
+  if (u.includes('/api/chat/events/')) {
+    eventsApiHits.push(u)
+    return new Response(JSON.stringify({ code: 'E_UNEXPECTED', message: 'events API removed' }), { status: 500, headers: { 'Content-Type': 'application/json' } })
   }
-  if (u.includes('/api/chat/events/publish')) {
-    const body = init?.body ? JSON.parse(init.body) : {}
-    return new Response(JSON.stringify({ event: { seq: 1, topic: body.topic, data: body.data, createdAt: new Date().toISOString() } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  if (u.includes('/api/chat/users')) {
+    return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  if (u.includes('/api/chat/points/me')) {
+    return new Response(JSON.stringify({ account: { id: 'acc-a', username: 'alice', displayName: 'Alice' }, points: { balanceCents: 100, groupKey: 'normal', groupName: '普通组', concurrency: 4 } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  if (u.includes('/api/chat/points/intents') || u.includes('/api/chat/points/ledger')) {
+    return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
   }
   if (u.includes('/v1/messages')) {
     if (fetchMode === 'hold') {
@@ -1687,6 +1691,7 @@ module.exports = {
 }
 
 globalThis.fetch = baseFetch
+assert.equal(eventsApiHits.length, 0, 'events API never called: ' + eventsApiHits.join(','))
 console.log('PROBE PASS: agent-runtime（后台会话/多小程序/管理工具/跨会话消息与全局订阅）全部通过')
 // 清理：停止事件流/重连定时器（避免 SSE 指数退避定时器和 hold 流让进程不退出）
 try {

@@ -1,0 +1,48 @@
+/**
+ * 零存储通讯模块公开 API（契约「零存储通讯 v1」§1/§4）：
+ * - 单 WebSocket `/api/chat/ws`（hello Bearer 鉴权、自动重连、reqId 路由）；
+ * - relay / channel.* / host.register + host.request 处理器分发。
+ */
+export {
+  COMM_MAX_FRAME_BYTES,
+  COMM_SAFE_FRAME_BYTES,
+  CommError,
+  addChannelListener,
+  addRelayListener,
+  commOrigin,
+  commWsUrl,
+  getCommAccount,
+  getSubscribedChannels,
+  invokeHostHandler,
+  isCommOnline,
+  publishChannel,
+  reconnectComm,
+  registerHost,
+  registerHostHandler,
+  sendRelay,
+  setRelayListener,
+  startComm,
+  startCommBridge,
+  stopComm,
+  subscribeChannel,
+  unsubscribeChannel,
+  useCommStore,
+  waitForOnline,
+  __dispatchHostRequestForTest,
+  __injectChannelFrameForTest,
+  __injectRelayFrameForTest,
+  __resetCommForTest,
+  type ChannelFrame,
+  type ChannelListener,
+  type ChannelPublishResult,
+  type ChannelSubscribeResult,
+  type CommAccount,
+  type CommState,
+  type HostHandler,
+  type HostRequest,
+  type HostResponse,
+  type RelayEnvelope,
+  type RelayListener,
+  type RelaySendResult,
+} from './client.js'
+export type { CommErrorCode, CommPhase, CommSocketLike } from './types.js'

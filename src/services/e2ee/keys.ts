@@ -1,30 +1,11 @@
 /**
- * 抗量子 E2EE 密钥派生（change chat-contacts-e2ee-messaging，契约 §5.1）。
- *
- * 交易密码 = 唯一 E2EE 密码（交易与消息共用同一身份/公钥对）：
- *   seed       = PBKDF2-HMAC-SHA256(password, "fde2e-e2ee-v2:" + accountId, 600000, 32)
- *   kemSeed    = HKDF-SHA3-256(ikm=seed, salt=utf8(accountId), info="fde2e-e2ee-kem-seed-v2", 64)
- *              → ml_kem768.keygen(kemSeed)   // publicKey 1184B / secretKey 2400B
- *   signSeed   = HKDF-SHA3-256(ikm=seed, salt=utf8(accountId), info="fde2e-e2ee-sign-seed-v2", 32)
- *              → ml_dsa65.keygen(signSeed)   // publicKey 1952B / secretKey 4032B
- *   fingerprint = base64url(sha3_256(kemPubRaw || signPubRaw)[:16])  // 22 字符
- *
- * 私钥（kemSecretKey / signSecretKey）只在调用方内存中存在，不落盘、不日志、不上传。
+ * 抗量子 E2EE 公钥原语（零存储通讯 v1）：密钥长度常量、指纹、公钥校验。
+ * 密钥对由每次握手/商户密钥随机生成（见 random.ts）；旧密码派生派生（deriveE2EEKeys）已删除。
  */
-import { hkdf } from '@noble/hashes/hkdf.js'
-import { pbkdf2Async } from '@noble/hashes/pbkdf2.js'
-import { sha256 } from '@noble/hashes/sha2.js'
 import { sha3_256 } from '@noble/hashes/sha3.js'
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js'
 import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
-import { base64UrlToBytes, bytesToBase64Url, concatBytes, decodeCanonicalBase64Url, utf8 } from './encoding.js'
-import type { Bytes } from './encoding.js'
-import { E2eeCryptoError } from './errors.js'
-
-export const E2EE_PBKDF2_ITERATIONS = 600_000
-export const E2EE_SALT_PREFIX = 'fde2e-e2ee-v2:'
-export const E2EE_KEM_SEED_INFO = 'fde2e-e2ee-kem-seed-v2'
-export const E2EE_SIGN_SEED_INFO = 'fde2e-e2ee-sign-seed-v2'
+import { base64UrlToBytes, bytesToBase64Url, concatBytes, decodeCanonicalBase64Url } from './encoding.js'
 
 export const KEM_PUBLIC_KEY_BYTES = 1184
 export const KEM_SECRET_KEY_BYTES = 2400
@@ -35,17 +16,6 @@ export const SIGNATURE_BYTES = 3309
 export const AES_GCM_IV_BYTES = 12
 export const AES_GCM_TAG_BYTES = 16
 export const ALGORITHM_SUITE = 'MLKEM768-MLDSA65-SHA3-AES256GCM'
-
-export type E2eeKeys = {
-  accountId: string
-  /** PBKDF2 中间种子（仅供派生/测试；调用方不应持久化） */
-  seed: Bytes
-  kemSecretKey: Bytes
-  signSecretKey: Bytes
-  publicKeyEnc: string
-  publicKeySign: string
-  keyFingerprint: string
-}
 
 /** 指纹：base64url(sha3_256(kemPubRaw || signPubRaw)[:16])（22 字符）。 */
 export const keyFingerprint = (publicKeyEnc: string, publicKeySign: string): string => {
@@ -121,35 +91,6 @@ export const validateKeyPair = (
   return computeFingerprintSafe(publicKeyEnc, publicKeySign) === expectedFingerprint
 }
 
-/**
- * 由账号 id 与密码（交易密码）确定性派生 ML-KEM-768 / ML-DSA-65 密钥对与指纹。
- * 同账号 + 同密码跨设备产生完全相同的公钥与指纹；错误密码会派生出不同公钥。
- */
-export const deriveE2EEKeys = async (accountId: string, password: string): Promise<E2eeKeys> => {
-  if (!accountId) {
-    throw new E2eeCryptoError('ACCOUNT_REQUIRED', '缺少账户信息')
-  }
-  if (!password) {
-    throw new E2eeCryptoError('PASSWORD_REQUIRED', '请输入交易密码')
-  }
-  const seed = await pbkdf2Async(sha256, password, utf8(`${E2EE_SALT_PREFIX}${accountId}`), {
-    c: E2EE_PBKDF2_ITERATIONS,
-    dkLen: 32,
-  })
-  const salt = utf8(accountId)
-  const kemSeed = hkdf(sha3_256, seed, salt, utf8(E2EE_KEM_SEED_INFO), 64)
-  const signSeed = hkdf(sha3_256, seed, salt, utf8(E2EE_SIGN_SEED_INFO), 32)
-  const kem = ml_kem768.keygen(kemSeed)
-  const sign = ml_dsa65.keygen(signSeed)
-  const publicKeyEnc = bytesToBase64Url(kem.publicKey)
-  const publicKeySign = bytesToBase64Url(sign.publicKey)
-  return {
-    accountId,
-    seed,
-    kemSecretKey: kem.secretKey,
-    signSecretKey: sign.secretKey,
-    publicKeyEnc,
-    publicKeySign,
-    keyFingerprint: keyFingerprint(publicKeyEnc, publicKeySign),
-  }
-}
+// 零存储通讯 v1：交易密码不再派生全局身份密钥对（每联系人握手随机生成配对密钥，KEK 包裹本地私钥）。
+// deriveE2EEKeys / E2EE_PBKDF2_ITERATIONS / E2EE_SALT_PREFIX / E2EE_KEM_SEED_INFO / E2EE_SIGN_SEED_INFO /
+// E2eeKeys（seed 字段）已在 Alpha 零兼容下删除；本地派生仅保留 KEK（fde2e-local-vault-v1）与 verifier。

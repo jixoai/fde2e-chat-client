@@ -81,23 +81,16 @@ const sendCrossSessionMessage = async (input: {
     text: input.text,
     messageId: createMessageId(),
   }
-  let published = false
   try {
     const events = await import('../events/someevents.js')
-    // P2-2：只要已登录（有 token）就尝试 publish，不依赖 SSE connected（离线时发布可能失败，
-    // 随后本地路由兜底；同一 messageId 经去重不会双注入）
-    // P2-5：token 统一取 hive 单源 getHiveToken()
-    const hasToken = !!getHiveToken()
-    const snapshot = events.useSomeEvents.getState()
-    if (snapshot.connected || hasToken) {
+    // 本地事件总线发布（session:inbox 主题 → routeCrossSessionMessage 本地路由；同 messageId 去重不重复注入）
+    if (getHiveToken()) {
       try {
         await events.someevents.publish(SESSION_INBOX_TOPIC, payload)
-        published = true
       } catch {
-        // 发布失败（如网络/未订阅）走本地路由兜底
+        // 发布失败走本地路由兜底
       }
     }
-    // 本地路由兜底：与 SSE 回传按 messageId 去重（in-flight set 防并发重复注入）
     const routed = await events.routeCrossSessionMessage(payload)
     if (routed.ok) {
       return { ok: true, sessionId: routed.sessionId }
@@ -108,7 +101,6 @@ const sendCrossSessionMessage = async (input: {
       ...(routed.sessionId ? { sessionId: routed.sessionId } : {}),
     }
   } catch (error) {
-    void published
     return {
       error: 'CROSS_SESSION_FAILED',
       message: error instanceof Error ? error.message : '跨会话消息发送失败',
@@ -158,7 +150,7 @@ export const createSessionTools = (): WebMcpTool[] => [
     name: 'session_send_message',
     source: 'custom',
     description:
-      '向指定会话（通常为运行中会话）注入一条用户消息并触发 AI 回复：内容为 `[FROM session:<fromSessionId>]\\n<text>`，按 messageId 去重；优先经全局订阅 session:inbox 广播，本地兜底。参数 sessionId、text（≤4000 字符）、可选 fromSessionId（默认当前工具循环所在会话 ctx.sessionId 或 "agent"）。返回 {ok:true,sessionId} 或 {error:"SESSION_BUSY"|"SESSION_NOT_FOUND"|"NOT_READY"|"SESSION_INJECT_FAILED"|"CROSS_SESSION_FAILED"|"E_VALIDATION",message}。',
+      '向指定会话（通常为运行中会话）注入一条用户消息并触发 AI 回复：内容为 `[FROM session:<fromSessionId>]\\n<text>`，按 messageId 去重；经本地事件总线 session:inbox 路由（无服务端请求）。参数 sessionId、text（≤4000 字符）、可选 fromSessionId（默认当前工具循环所在会话 ctx.sessionId 或 "agent"）。返回 {ok:true,sessionId} 或 {error:"SESSION_BUSY"|"SESSION_NOT_FOUND"|"NOT_READY"|"SESSION_INJECT_FAILED"|"CROSS_SESSION_FAILED"|"E_VALIDATION",message}。',
     inputSchema: {
       type: 'object',
       properties: {

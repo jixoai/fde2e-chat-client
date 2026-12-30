@@ -89,12 +89,18 @@ export const dmFailedReasonText = (reason: string | undefined): string => {
   }
 }
 
-/** 条目错误：KEY_NOT_REGISTERED / NOT_FOUND / E_VALIDATION 等稳定码 → 可读文案（zh/en 同步） */
+/** 条目错误：E_CONNECT_OFFLINE / CONTACT_REJECTED / NOT_FOUND / E_HANDSHAKE_TIMEOUT 等稳定码 → 可读文案（zh/en 同步） */
 export const dmAddErrorText = (error: unknown, fallback: string): string => {
   const code = dmErrorCode(error)
   const message = dmErrorText(error)
-  if (code === 'E_KEY_NOT_REGISTERED' || code === 'KEY_NOT_REGISTERED') {
-    return translate('dmAddErrorKeyNotRegistered')
+  if (code === 'E_CONNECT_OFFLINE') {
+    return translate('dmAddErrorOffline')
+  }
+  if (code === 'CONTACT_REJECTED') {
+    return translate('dmAddErrorRejected')
+  }
+  if (code === 'E_HANDSHAKE_TIMEOUT') {
+    return translate('dmAddErrorTimeout')
   }
   if (code === 'NOT_FOUND') {
     return translate('dmAddErrorNotFound', { query: fallback })
@@ -105,7 +111,7 @@ export const dmAddErrorText = (error: unknown, fallback: string): string => {
   if (code === 'UNAUTHENTICATED' || message.includes('请先登录')) {
     return translate('dmAddErrorLoginRequired')
   }
-  return message || translate('dmAddErrorKeyNotRegistered')
+  return message || translate('dmAddErrorOffline')
 }
 
 export const dmErrorCode = (error: unknown): string | null => {

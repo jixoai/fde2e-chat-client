@@ -23,6 +23,10 @@ type ConfigOptions = {
   chatConfigUrl?: string
   /** Hive API origin（chat 登录与专属 Key 接口），注入为 __HIVE_API_ORIGIN__；留空禁用 Hive 登录 */
   hiveApiOrigin?: string
+  /** 通讯 origin（WS/relay 域名推导），注入为 __COMM_ORIGIN__；留空=同 hiveApiOrigin */
+  commOrigin?: string
+  /** 用户子域模板（`{username}` 占位），注入为 __USER_HOST_TEMPLATE__ */
+  userHostTemplate?: string
   /** 开发服务器配置，支持本地接口代理 */
   devServer?: Configuration['devServer']
 }
@@ -43,6 +47,8 @@ export const createConfig = ({
   apiOrigin = process.env.API_ORIGIN ?? 'https://fde2e.aiweb.xin',
   chatConfigUrl = process.env.CHAT_CONFIG_URL ?? 'https://hive.fde2e.com/api/chat/public-config',
   hiveApiOrigin = process.env.HIVE_API_ORIGIN ?? deriveHiveOrigin(chatConfigUrl),
+  commOrigin = process.env.COMM_ORIGIN ?? '',
+  userHostTemplate = process.env.USER_HOST_TEMPLATE ?? 'https://{username}.user.chat.fde2e.com',
   devServer,
 }: ConfigOptions = {}): Configuration => ({
   mode: dev ? 'development' : 'production',
@@ -105,6 +111,8 @@ export const createConfig = ({
       __API_ORIGIN__: JSON.stringify(apiOrigin),
       __CHAT_CONFIG_URL__: JSON.stringify(chatConfigUrl),
       __HIVE_API_ORIGIN__: JSON.stringify(hiveApiOrigin),
+      __COMM_ORIGIN__: JSON.stringify(commOrigin),
+      __USER_HOST_TEMPLATE__: JSON.stringify(userHostTemplate),
     }),
     new rspack.CopyRspackPlugin({
       patterns: [{ from: path.resolve(root, 'LICENSE'), to: 'LICENSE', toType: 'file' }],

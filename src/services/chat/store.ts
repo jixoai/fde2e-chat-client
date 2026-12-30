@@ -60,6 +60,7 @@ import {
   type MiniAppInstance,
 } from '../miniapp/host.js'
 import { registerTradeTools } from '../trade/tools.js'
+import { startCommBridge } from '../comm/index.js'
 import { registerDmTools } from '../dm/tools.js'
 import { registerSomeEventsTools } from '../events/someevents.js'
 import { registerMiniAppManagerTools } from '../miniapp/managerTools.js'
@@ -1365,6 +1366,7 @@ let lastMiniAppSignature = ''
 initToolRegistry()
 
 // 消息服务（contacts_/dm_ 工具依赖）懒初始化：模块加载即挂 dm-relay 监听，失败静默
+startCommBridge()
 void import('../dm/service.js')
   .then((dm) => dm.initDmService())
   .catch(() => {})

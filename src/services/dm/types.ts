@@ -1,6 +1,10 @@
 /**
- * DM / 联系人数据模型（change chat-contacts-e2ee-messaging）。
- * 仅本地 IndexedDB `fde2e-dm:<ownerAccountId>`（v1，按登录账号分库）存储；服务端不存联系人关系与消息正文。
+ * DM / 联系人数据模型（零存储通讯 v1 契约 §4）。
+ * 仅本地 IndexedDB `fde2e-dm:<ownerAccountId>`（v1，按登录账号分库）存储；服务端不存联系人关系、公钥目录与消息正文。
+ *
+ * 每个联系人保存本次配对生成的公钥（kemPub/signPub）与由交易密码 KEK 包裹的私钥
+ * （wrappedKemSecretKey/wrappedSignSecretKey，AES-256-GCM，PBKDF2 600k）。删除联系人即删私钥；
+ * 重新加好友会重新随机生成新密钥对。
  */
 import type { Envelope, DmLogRecord, DmLogType } from '../e2ee/index.js'
 
@@ -8,9 +12,22 @@ export type DmContact = {
   accountId: string
   username: string
   displayName: string
-  publicKeyEnc: string
-  publicKeySign: string
+  /** 本次配对的对端 ML-KEM-768 公钥（base64url） */
+  kemPub: string
+  /** 本次配对的对端 ML-DSA-65 公钥（base64url） */
+  signPub: string
+  /** 公钥指纹（base64url(sha3_256(kemPub||signPub)[:16])） */
   keyFingerprint: string
+  /** 本端本次配对的公钥（用于校验解包私钥与签名方解析；对端公钥见 kemPub/signPub） */
+  ownKemPub: string
+  ownSignPub: string
+  /** 本端本次配对私钥（交易密码 KEK 包裹的 AES-256-GCM 密文 base64url） */
+  wrappedKemSecretKey: string
+  wrappedSignSecretKey: string
+  /** 握手 nonce（用于 SAS 核对与握手消息绑定） */
+  handshakeNonce?: string
+  /** SAS 短校验码（双方一致，供用户比对） */
+  sas?: string
   remark?: string
   createdAt: number
   updatedAt: number
@@ -104,40 +121,67 @@ export type DmInboxItem = {
   receivedAt: number
 }
 
-export type DmRelayWrapper = {
-  seq?: number
-  topic?: string
-  subid?: string
-  from?: string
-  createdAt?: string
-  data: {
-    type: 'dm.relay'
-    fromAccountId: string
-    toAccountId: string
-    frame: DmFrame
-  }
+// ---------------------------------------------------------------------------
+// 握手（contract.hello / contact.accept / contact.reject）
+// ---------------------------------------------------------------------------
+
+export type ContactHelloFrame = {
+  type: 'contact.hello'
+  from: { accountId: string; username: string; displayName: string }
+  kemPub: string
+  signPub: string
+  ts: number
+  nonce: string
+  sig: string
 }
 
-export type ContactCard = {
+export type ContactAcceptFrame = {
+  type: 'contact.accept'
+  from?: { accountId?: string; username?: string; displayName?: string }
+  kemPub: string
+  signPub: string
+  kemCt: string
+  nonce: string
+  toAccountId: string
+  sig: string
+}
+
+export type ContactRejectFrame = {
+  type: 'contact.reject'
+  from: { accountId: string; username?: string; displayName?: string }
+  nonce: string
+  toAccountId?: string
+  sig: string
+}
+
+/** 握手进行中的本地记录（按对端 accountId 索引；不存未包裹的长久私钥，仅短时握手密钥） */
+export type DmHandshakeRecord = {
+  /** 对端 accountId */
   accountId: string
   username: string
-  displayName?: string
-  publicKeyEnc: string
-  publicKeySign: string
-  keyFingerprint: string
-  createdAt?: number
+  displayName: string
+  direction: 'out' | 'in'
+  status: 'pending' | 'accepted'
+  nonce: string
+  /** A 侧：本端临时密钥对（ML-KEM/ML-DSA）及公钥 */
+  localKemSecretKey: string
+  localSignSecretKey: string
+  localKemPub: string
+  localSignPub: string
+  /** A 侧：对端（B）的 hello 中的临时公钥 */
+  peerKemPub: string
+  peerSignPub: string
+  /** B 侧：收到的 A hello（待用户处理） */
+  helloFrom?: ContactHelloFrame
+  /** B 侧：A 侧 hello 的签名已校验后的信息 */
+  ts: number
+  createdAt: number
+  updatedAt: number
 }
 
-/** 身份二维码载荷（v1 contact card） */
 export type ContactQrPayload = {
-  v: 1
-  kind: 'fde2e-contact'
-  accountId: string
+  kind: 'fde2e-contact-link'
   username: string
-  displayName?: string
-  publicKeyEnc: string
-  publicKeySign: string
-  keyFingerprint: string
 }
 
 export type DmLogSummary = {

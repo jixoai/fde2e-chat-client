@@ -1,10 +1,12 @@
 /**
- * DM 服务层（change chat-contacts-e2ee-messaging）：联系人与端到端加密消息。
+ * DM 服务层（零存储通讯 v1 契约 §4）：联系人与端到端加密消息。
  *
- * 关键契约（Hive 契约 §5.1）：
+ * 关键契约：
  * - E2EE：ML-KEM-768 + ML-DSA-65 + HKDF-SHA3-256 + AES-256-GCM；DM 信封 v1 info=`fde2e-dm-v1`；
- * - 服务端不存消息正文：中继 `POST /api/chat/dm/relay` 只在对方有活跃 SSE 连接时投递，
+ * - 服务端不存消息正文/公钥目录/联系人：中继走 `services/comm` 的 `relay` 帧（单 WS 连接），
  *   返回 `{delivered,online,reason?}`；离线/丢弃则本地 state='failed' 并保留记录（可重试）；
+ * - 每个联系人的加密/签名密钥是握手时生成的**配对密钥**（各端私钥交易密码 KEK 包裹，仅本地）；
+ *   解锁后按联系人对端私钥解包（`resolveContactKeys`），锁定时不持有私钥；
  * - 每条消息锚点（seq=0 anchor）+ 后续签名追加记录（sent/read/edit/delete/recall）形成日志哈希链，
  *   接收方逐条验签并校验 prevHash 后才应用状态；篡改/乱序/未知 signer/签名错误一律拒绝；
  * - 消息状态：sending / sent / read / failed / deleted / recalled；
@@ -12,11 +14,7 @@
  * - 锁定状态下收到的帧进 IndexedDB inbox，解锁后 processPendingInbox() 处理并回 ack。
  */
 import { getHiveToken, useHiveSession } from '../hive.js'
-import {
-  getUnlockedE2eeKeys,
-  subscribeE2eeKeyring,
-  type UnlockedE2eeKeys,
-} from '../e2ee/keySession.js'
+import { getUnlockedVault, subscribeVault } from '../e2ee/vaultSession.js'
 import {
   createSignedLogRecord,
   computeEnvelopeHash,
@@ -26,20 +24,16 @@ import {
   validateLogRecordShape,
   verifyLogChain,
   utf8ByteLength,
+  unlockKeyPair,
   type DmLogRecord,
   type DmLogType,
   type Envelope,
 } from '../e2ee/index.js'
+import { addRelayListener, sendRelay as sendCommRelay } from '../comm/index.js'
 import { E2eeCryptoError } from '../e2ee/errors.js'
 import { getMiniApp, importMiniAppFromText } from '../miniapp/storage.js'
 import { MAX_HTML_APP_BYTES } from '../miniapp/runtime.js'
-import {
-  DM_SAFE_FRAME_BYTES,
-  dmOnline,
-  getMessageKey,
-  isKeyNotRegisteredError,
-  relayDm,
-} from './api.js'
+import { DM_SAFE_FRAME_BYTES } from './api.js'
 import {
   dbDeleteInbox,
   dbGetAllContacts,
@@ -52,14 +46,12 @@ import {
   dbGetLogsByMessage,
   dbGetMessage,
   dbGetThread,
-  dbPutContact,
   dbPutInbox,
   dbPutLog,
   dbPutMessage,
   dbPutThread,
   logKey,
 } from './dmDb.js'
-import { setDmRelayListener } from './relayBus.js'
 import {
   dmGetState,
   dmPatchState,
@@ -72,6 +64,7 @@ import {
   sortThreads,
 } from './store.js'
 import { addContact } from './contacts.js'
+import { handleContactFrame, initContactHandshake } from './handshake.js'
 import { DmError } from './errors.js'
 import {
   DM_FRAME_TYPES,
@@ -82,7 +75,6 @@ import {
   type DmMessage,
   type DmMessageState,
   type DmMiniAppAttachment,
-  type DmRelayWrapper,
   type DmThread,
   type StoredDmLog,
 } from './types.js'
@@ -168,12 +160,19 @@ const requireOwnAccountId = (): string => {
   return accountId
 }
 
-/** 已解锁的 E2EE 密钥（与当前登录账号一致）；未解锁抛 E2EE_LOCKED 并打开解锁对话框。 */
-const requireUnlockedKeys = async (): Promise<{ keys: UnlockedE2eeKeys; accountId: string }> => {
-  const accountId = requireOwnAccountId()
-  const keys = getUnlockedE2eeKeys()
-  if (!keys || keys.accountId !== accountId) {
-    // 复用 trade store 的解锁对话框（动态导入避免循环依赖）
+/** 某联系人的配对密钥（本端对该联系人的私钥 + 对端公钥；由交易密码 KEK 解包得到，仅内存） */
+export type ContactKeys = {
+  accountId: string
+  kemSecretKey: Uint8Array
+  signSecretKey: Uint8Array
+  publicKeyEnc: string
+  publicKeySign: string
+  keyFingerprint: string
+}
+
+const requireUnlockedVaultKek = async (accountId: string): Promise<Uint8Array> => {
+  const vault = getUnlockedVault()
+  if (!vault || vault.accountId !== accountId) {
     try {
       const tradeStore = await import('../trade/store.js')
       tradeStore.openUnlock({ reason: '收发加密消息需要输入交易密码解锁' })
@@ -182,7 +181,49 @@ const requireUnlockedKeys = async (): Promise<{ keys: UnlockedE2eeKeys; accountI
     }
     throw new DmError('E2EE_LOCKED', '端到端加密未解锁，请先输入交易密码解锁')
   }
-  return { keys, accountId }
+  return vault.kek
+}
+
+/** 解包联系人的本端配对私钥（失败抛 CONTACT_KEY_INVALID / E2EE_LOCKED） */
+export const resolveContactKeys = async (contact: DmContact): Promise<ContactKeys> => {
+  const ownAccountId = requireOwnAccountId()
+  const kek = await requireUnlockedVaultKek(ownAccountId)
+  if (!contact.wrappedKemSecretKey || !contact.wrappedSignSecretKey) {
+    throw new DmError('CONTACT_KEY_INVALID', '联系人缺少配对密钥（请重新添加好友）')
+  }
+  try {
+    const pair = await unlockKeyPair(kek, {
+      wrappedKemSecretKey: contact.wrappedKemSecretKey,
+      wrappedSignSecretKey: contact.wrappedSignSecretKey,
+      publicKeyEnc: contact.ownKemPub || contact.kemPub,
+      publicKeySign: contact.ownSignPub || contact.signPub,
+    })
+    return {
+      accountId: contact.accountId,
+      kemSecretKey: pair.kemSecretKey,
+      signSecretKey: pair.signSecretKey,
+      publicKeyEnc: pair.publicKeyEnc,
+      publicKeySign: pair.publicKeySign,
+      keyFingerprint: pair.keyFingerprint,
+    }
+  } catch {
+    throw new DmError('CONTACT_KEY_INVALID', '联系人配对私钥解包失败（交易密码不正确或密钥已损坏）')
+  }
+}
+
+/** 当前账号保险库已解锁（返回 KEK）；未解锁抛 E2EE_LOCKED 并打开解锁对话框。 */
+const requireUnlockedKeys = async (): Promise<{ kek: Uint8Array; accountId: string }> => {
+  const accountId = requireOwnAccountId()
+  const kek = await requireUnlockedVaultKek(accountId)
+  return { kek, accountId }
+}
+
+const isVaultUnlockedFor = (accountId: string | null): boolean => {
+  if (!accountId) {
+    return false
+  }
+  const vault = getUnlockedVault()
+  return Boolean(vault && vault.accountId === accountId)
 }
 
 const toE2eeErrorCode = (error: unknown): string => {
@@ -238,7 +279,7 @@ const toStoredLog = (record: DmLogRecord, extra: { delivered?: boolean } = {}): 
   recordedAt: nowMs(),
 })
 
-/** 解析签名公钥：own → keyring 公钥；对端 → 联系人公钥；其余 null（未知 signer）。 */
+/** 解析签名公钥：own → 本端配对公钥（针对该联系人的）；对端 → 联系人配对公钥；其余 null。 */
 const makeSignResolver = (
   ownAccountId: string,
   ownPublicKeySign: string,
@@ -249,7 +290,7 @@ const makeSignResolver = (
       return ownPublicKeySign
     }
     if (contact && contact.accountId === signerAccountId) {
-      return contact.publicKeySign
+      return contact.signPub
     }
     return null
   }
@@ -443,23 +484,29 @@ const markLogDelivered = async (messageId: string, seq: number, delivered: boole
   await dbPutLog({ ...stored, delivered })
 }
 
-/** 发送中继帧；返回 `{delivered, reason?}`；不抛网络错误（转成 delivered:false + reason）。 */
+/** 发送中继帧（经 services/comm 单 WS relay）；返回 `{delivered, reason?}`；网络/离线转 delivered:false。 */
 const sendRelayFrame = async (
   toAccountId: string,
   frame: DmFrame
 ): Promise<{ delivered: boolean; online: boolean; reason?: string }> => {
   try {
-    const res = await relayDm({ toAccountId, frame: frame as unknown as Record<string, unknown> })
+    const res = await sendCommRelay(toAccountId, frame as unknown as Record<string, unknown>)
+    if (res.online) {
+      lastRelayOnline.add(toAccountId)
+    } else {
+      lastRelayOnline.delete(toAccountId)
+    }
     return {
       delivered: res.delivered === true,
       online: res.online === true,
       ...(res.reason ? { reason: res.reason } : {}),
     }
   } catch (error) {
-    const code = toE2eeErrorCode(error)
-    // 帧超限/校验类错误向上抛（调用方需要稳定错误码）；网络/限流等转为投递失败
-    if (code === 'DM_FRAME_TOO_LARGE' || code === 'DM_FRAME_INVALID') {
-      throw error instanceof DmError ? error : new DmError(code, '消息帧不合法')
+    const code = error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : toE2eeErrorCode(error)
+    if (code === 'E_FRAME_TOO_LARGE' || code === 'DM_FRAME_TOO_LARGE' || code === 'E_FRAME_INVALID' || code === 'DM_FRAME_INVALID') {
+      throw error instanceof DmError ? error : new DmError('DM_FRAME_TOO_LARGE', '消息帧超过上限')
     }
     return { delivered: false, online: false, reason: code }
   }
@@ -469,54 +516,43 @@ const sendRelayFrame = async (
 // 接收：dm.message / dm.ack / dm.read / dm.edit / dm.delete / dm.recall
 // ---------------------------------------------------------------------------
 
+/** 仅从本地联系人取配对公钥（服务端无公钥目录；未加好友的消息一律无法验证/解密）。 */
 const findOrFetchContact = async (
   fromAccountId: string
 ): Promise<DmContact | null> => {
-  let contact = await dbGetContact(fromAccountId)
-  if (contact && validateKeyPair(contact.publicKeyEnc, contact.publicKeySign, contact.keyFingerprint)) {
-    return contact
-  }
-  try {
-    const entry = await getMessageKey(fromAccountId)
-    if (!validateKeyPair(entry.kemPublicKey, entry.signPublicKey, entry.keyFingerprint)) {
-      dmSetError('对端消息公钥格式或指纹不合法')
-      return null
-    }
-    const existing = await dbGetContact(fromAccountId)
-    const now = nowMs()
-    contact = {
-      accountId: entry.accountId || fromAccountId,
-      username: entry.username || fromAccountId,
-      displayName: entry.displayName || entry.username || fromAccountId,
-      publicKeyEnc: entry.kemPublicKey,
-      publicKeySign: entry.signPublicKey,
-      keyFingerprint: entry.keyFingerprint,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-      ...(existing?.remark ? { remark: existing.remark } : {}),
-    }
-    await dbPutContact(contact)
-    return contact
-  } catch (error) {
-    if (isKeyNotRegisteredError(error)) {
-      dmSetError(`KEY_NOT_REGISTERED: 无法验证来自 ${fromAccountId} 的消息（对方未注册消息公钥）`)
-    } else {
-      dmSetError(error instanceof Error ? error.message : '查询发送方公钥失败')
-    }
+  const contact = await dbGetContact(fromAccountId)
+  if (!contact) {
+    dmSetError(`CONTACT_NOT_FOUND: 未找到联系人 ${fromAccountId}，无法接收其消息`)
     return null
   }
+  if (!validateKeyPair(contact.kemPub, contact.signPub, contact.keyFingerprint)) {
+    dmSetError('对端消息公钥格式或指纹不合法')
+    return null
+  }
+  return contact
 }
 
 const handleDmMessageFrame = async (params: {
   frame: DmFrame
   fromAccountId: string
   wrapperCreatedAt?: string
-  keys: UnlockedE2eeKeys
   ownAccountId: string
 }): Promise<void> => {
-  const { frame, fromAccountId, keys, ownAccountId } = params
+  const { frame, fromAccountId, ownAccountId } = params
   const messageId = frame.messageId
   const existingMessage = await dbGetMessage(messageId)
+  const contact = await findOrFetchContact(fromAccountId)
+  if (!contact) {
+    return
+  }
+  let ownKeys: ContactKeys
+  try {
+    ownKeys = await resolveContactKeys(contact)
+  } catch {
+    dmSetError('E2EE_LOCKED: 端到端加密未解锁或联系人密钥无效，无法处理消息')
+    return
+  }
+  const keys = ownKeys
 
   if (existingMessage) {
     // 重复投递：幂等重发 ack（不重复插入、不重复未读）
@@ -533,11 +569,6 @@ const handleDmMessageFrame = async (params: {
         }
       }
     }
-    return
-  }
-
-  const contact = await findOrFetchContact(fromAccountId)
-  if (!contact) {
     return
   }
   const anchorRaw = frame.log
@@ -793,10 +824,9 @@ const resolveEditDecoded = async (
 const applyStatusLogFrame = async (params: {
   frame: DmFrame
   fromAccountId: string
-  keys: UnlockedE2eeKeys
   ownAccountId: string
 }): Promise<void> => {
-  const { frame, fromAccountId, keys, ownAccountId } = params
+  const { frame, fromAccountId, ownAccountId } = params
   const messageId = frame.messageId
   const message = await dbGetMessage(messageId)
   if (!message) {
@@ -807,6 +837,19 @@ const applyStatusLogFrame = async (params: {
     dmSetError(`FRAME_SENDER_MISMATCH: ${frame.type} 来源与消息线程不一致 (${messageId})`)
     return
   }
+  const contactRecord = await dbGetContact(fromAccountId)
+  if (!contactRecord) {
+    dmSetError(`CONTACT_NOT_FOUND: 未找到联系人 ${fromAccountId}，无法验证 ${frame.type}`)
+    return
+  }
+  let ownKeys: ContactKeys
+  try {
+    ownKeys = await resolveContactKeys(contactRecord)
+  } catch {
+    dmSetError('E2EE_LOCKED: 端到端加密未解锁或联系人密钥无效，无法处理状态日志')
+    return
+  }
+  const keys = ownKeys
   const rawLog = frame.log
   if (!rawLog) {
     dmSetError(`INVALID_LOG: ${frame.type} 缺少日志记录 (${messageId})`)
@@ -843,7 +886,6 @@ const applyStatusLogFrame = async (params: {
     }
     return
   }
-  const contact = await dbGetContact(fromAccountId)
   // 角色校验：in 消息的 sent/read 是接收方（自己）的回执，不接受对端（发送方）代签。
   if (message.direction === 'in' && (newLog.type === 'sent' || newLog.type === 'read')) {
     dmSetError(`LOG_SIGNER_ROLE_MISMATCH: 对端不能签署接收方回执 (${messageId})`)
@@ -852,7 +894,7 @@ const applyStatusLogFrame = async (params: {
   const verified = await verifyAppendingLog({
     messageId,
     message,
-    contact: contact ?? null,
+    contact: contactRecord,
     ownAccountId,
     ownPublicKeySign: keys.publicKeySign,
     newLog,
@@ -941,9 +983,8 @@ const applyStatusLogFrame = async (params: {
 }
 
 /**
- * 处理 dm-relay SSE 帧（someevents 分发器调用；测试可直接调用）。
- * payload 形状：`{seq?, topic:'dm', subid?, from:'dm:<sender>', data:{type:'dm.relay',
- *   fromAccountId, toAccountId, frame}, createdAt?}`。
+ * 处理经 comm relay 投递的 DM 帧（`frame` 即 relay 的 `frame` 字段：`{type:'dm.message'|'dm.ack'|...}`）。
+ * 也兼容旧形状 `{type:'dm.relay', fromAccountId, toAccountId, frame}`（探针/兼容）。
  * 锁定状态：帧入 inbox（去重 messageId+type+seq）并返回；解锁后 processPendingInbox 处理。
  */
 export const handleDmRelayEvent = (payload: unknown): Promise<void> =>
@@ -956,30 +997,28 @@ export const handleDmRelayEvent = (payload: unknown): Promise<void> =>
       dmSetError('INVALID_DM_FRAME: 中继事件不是对象')
       return
     }
-    const wrapper = payload as Partial<DmRelayWrapper> & Record<string, unknown>
-    const data = wrapper.data
-    if (!isPlainObject(data) || data.type !== 'dm.relay') {
-      return
+    let fromAccountId = ''
+    let toAccountId = ''
+    let rawFrame: unknown = payload
+    if (isPlainObject(payload) && (payload as { type?: unknown }).type === 'dm.relay') {
+      // 旧 wrapper 形状 `{type:'dm.relay', fromAccountId, toAccountId, frame}`
+      const data = payload as Record<string, unknown>
+      fromAccountId = typeof data.fromAccountId === 'string' ? data.fromAccountId : ''
+      toAccountId = typeof data.toAccountId === 'string' ? data.toAccountId : ''
+      rawFrame = data.frame
     }
-    const fromAccountId = typeof data.fromAccountId === 'string' ? data.fromAccountId : ''
-    const toAccountId = typeof data.toAccountId === 'string' ? data.toAccountId : ''
     if (!fromAccountId || !toAccountId) {
       dmSetError('INVALID_DM_FRAME: 缺少 fromAccountId/toAccountId')
       return
     }
-    if (typeof wrapper.from === 'string' && wrapper.from !== `dm:${fromAccountId}`) {
-      dmSetError('INVALID_DM_FRAME: from 与 fromAccountId 不一致')
-      return
-    }
     if (toAccountId !== ownAccountId) {
-      // 不是发给当前账号的帧：忽略（不污染 lastError）
       return
     }
     if (fromAccountId === ownAccountId) {
       dmSetError('INVALID_DM_FRAME: 忽略发往本人的自发送帧')
       return
     }
-    const frame = validateFrameShape(data.frame)
+    const frame = validateFrameShape(rawFrame)
     if (!frame) {
       dmSetError('INVALID_DM_FRAME: 帧形状不合法')
       return
@@ -988,8 +1027,7 @@ export const handleDmRelayEvent = (payload: unknown): Promise<void> =>
       dmSetError('INVALID_DM_FRAME: 帧内外层账号不一致')
       return
     }
-    const keys = getUnlockedE2eeKeys()
-    if (!keys || keys.accountId !== ownAccountId) {
+    if (!isVaultUnlockedFor(ownAccountId)) {
       // 锁定：入 inbox（去重）
       const dedupeId = `${frame.messageId}:${frame.type}:${frame.log?.seq ?? 'nolog'}`
       if (await dbGetInbox(dedupeId)) {
@@ -1006,20 +1044,21 @@ export const handleDmRelayEvent = (payload: unknown): Promise<void> =>
       dmPatchState({ inboxCount: inbox.length })
       return
     }
-    const wrapperCreatedAt = typeof wrapper.createdAt === 'string' ? wrapper.createdAt : undefined
+    const wrapperCreatedAt = typeof (payload as Record<string, unknown>).createdAt === 'string'
+      ? String((payload as Record<string, unknown>).createdAt)
+      : undefined
     if (frame.type === 'dm.message') {
-      await handleDmMessageFrame({ frame, fromAccountId, wrapperCreatedAt, keys, ownAccountId })
+      await handleDmMessageFrame({ frame, fromAccountId, wrapperCreatedAt, ownAccountId })
       return
     }
-    await applyStatusLogFrame({ frame, fromAccountId, keys, ownAccountId })
+    await applyStatusLogFrame({ frame, fromAccountId, ownAccountId })
   })
 
 /** 处理锁定期间积压的 inbox（解锁后调用；按收到的顺序逐条处理）。 */
 export const processPendingInbox = (): Promise<{ processed: number; remaining: number }> =>
   runSerial(async () => {
-    const keys = getUnlockedE2eeKeys()
     const ownAccountId = getDmOwnAccountId()
-    if (!keys || !ownAccountId || keys.accountId !== ownAccountId) {
+    if (!ownAccountId || !isVaultUnlockedFor(ownAccountId)) {
       const inbox = await dbGetAllInbox()
       return { processed: 0, remaining: inbox.length }
     }
@@ -1036,14 +1075,12 @@ export const processPendingInbox = (): Promise<{ processed: number; remaining: n
           await handleDmMessageFrame({
             frame,
             fromAccountId: item.fromAccountId,
-            keys,
             ownAccountId,
           })
         } else {
           await applyStatusLogFrame({
             frame,
             fromAccountId: item.fromAccountId,
-            keys,
             ownAccountId,
           })
         }
@@ -1098,7 +1135,7 @@ const requireContactForSend = async (contactId: string): Promise<DmContact> => {
   if (!contact) {
     throw new DmError('CONTACT_NOT_FOUND', '联系人不存在或尚未添加')
   }
-  if (!validateKeyPair(contact.publicKeyEnc, contact.publicKeySign, contact.keyFingerprint)) {
+  if (!validateKeyPair(contact.kemPub, contact.signPub, contact.keyFingerprint)) {
     throw new DmError('CONTACT_KEY_INVALID', '联系人公钥不合法或指纹不匹配')
   }
   return contact
@@ -1157,17 +1194,17 @@ export const sendTextMessage = async (contactId: string, text: string): Promise<
   }
   const contact = await requireContactForSend(contactId)
   return runSerial(async () => {
-    // 串行段内重新确认密钥仍是当前账号
-    const keysNow = getUnlockedE2eeKeys()
-    if (!keysNow || keysNow.accountId !== ownAccountId) {
+    // 串行段内重新确认保险库仍解锁
+    if (!isVaultUnlockedFor(ownAccountId)) {
       throw new DmError('E2EE_LOCKED', '端到端加密未解锁，请先输入交易密码解锁')
     }
+    const keysNow = await resolveContactKeys(contact)
     const messageId = randomUuidV4()
     const createdAtIso = nowIso()
     const createdAtMs = Date.parse(createdAtIso) || nowMs()
     let envelope: Envelope
     try {
-      envelope = await encryptEnvelope('dm', contact.publicKeyEnc, { kind: 'text', text })
+      envelope = await encryptEnvelope('dm', contact.kemPub, { kind: 'text', text })
     } catch (error) {
       const code = toE2eeErrorCode(error)
       if (code === 'ENVELOPE_TOO_LARGE') {
@@ -1239,10 +1276,10 @@ export const sendMiniAppMessage = async (contactId: string, appId: string): Prom
   }
   const contact = await requireContactForSend(contactId)
   return runSerial(async () => {
-    const keysNow = getUnlockedE2eeKeys()
-    if (!keysNow || keysNow.accountId !== ownAccountId) {
+    if (!isVaultUnlockedFor(ownAccountId)) {
       throw new DmError('E2EE_LOCKED', '端到端加密未解锁，请先输入交易密码解锁')
     }
+    const keysNow = await resolveContactKeys(contact)
     const messageId = randomUuidV4()
     const createdAtIso = nowIso()
     const createdAtMs = Date.parse(createdAtIso) || nowMs()
@@ -1250,7 +1287,7 @@ export const sendMiniAppMessage = async (contactId: string, appId: string): Prom
     const payload = { kind: 'miniapp', name: record.name, description, html: record.html }
     let envelope: Envelope
     try {
-      envelope = await encryptEnvelope('dm', contact.publicKeyEnc, payload)
+      envelope = await encryptEnvelope('dm', contact.kemPub, payload)
     } catch (error) {
       const code = toE2eeErrorCode(error)
       if (code === 'ENVELOPE_TOO_LARGE') {
@@ -1367,8 +1404,8 @@ export const isFailedAckConfirmedUndelivered = (
 const requireOwnOutMessage = async (
   messageId: string,
   action: 'edit' | 'delete' | 'recall'
-): Promise<{ message: DmMessage; contact: DmContact; keys: UnlockedE2eeKeys; ownAccountId: string }> => {
-  const { keys, accountId: ownAccountId } = await requireUnlockedKeys()
+): Promise<{ message: DmMessage; contact: DmContact; keys: ContactKeys; ownAccountId: string }> => {
+  const { accountId: ownAccountId } = await requireUnlockedKeys()
   const message = await dbGetMessage(messageId)
   if (!message) {
     throw new DmError('NOT_FOUND', '消息不存在')
@@ -1401,13 +1438,14 @@ const requireOwnOutMessage = async (
   if (!contact) {
     throw new DmError('CONTACT_NOT_FOUND', '联系人不存在')
   }
+  const keys = await resolveContactKeys(contact)
   return { message, contact, keys, ownAccountId }
 }
 
 /** 追加一条本地签名的日志（seq=链尾+1），保存为 delivered:false，返回记录与更新后的消息。 */
 const appendOwnLog = async (params: {
   message: DmMessage
-  keys: UnlockedE2eeKeys
+  keys: ContactKeys
   ownAccountId: string
   contact: DmContact
   type: DmLogType
@@ -1452,8 +1490,7 @@ export const markThreadRead = async (
 ): Promise<{ ok: boolean; count: number }> => {
   const { accountId: ownAccountId } = await requireUnlockedKeys()
   return runSerial(async () => {
-    const keysNow = getUnlockedE2eeKeys()
-    if (!keysNow || keysNow.accountId !== ownAccountId) {
+    if (!isVaultUnlockedFor(ownAccountId)) {
       throw new DmError('E2EE_LOCKED', '端到端加密未解锁，请先输入交易密码解锁')
     }
     const thread = await resolveThread(contactId)
@@ -1465,6 +1502,7 @@ export const markThreadRead = async (
       })
     }
     const contact = await dbGetContact(contactId)
+    const keysNow = contact ? await resolveContactKeys(contact) : null
     const messages = (await dbGetAllMessages()).filter(
       (message) => message.threadId === contactId && message.direction === 'in'
     )
@@ -1477,7 +1515,7 @@ export const markThreadRead = async (
       if (logs.some((log) => log.type === 'read')) {
         continue
       }
-      if (!contact) {
+      if (!contact || !keysNow) {
         continue
       }
       const at = nowIso()
@@ -1532,7 +1570,7 @@ export const editMessage = async (messageId: string, text: string): Promise<{ ok
     const { message, contact, keys, ownAccountId } = await requireOwnOutMessage(messageId, 'edit')
     let envelope: Envelope
     try {
-      envelope = await encryptEnvelope('dm', contact.publicKeyEnc, { kind: 'text', text })
+      envelope = await encryptEnvelope('dm', contact.kemPub, { kind: 'text', text })
     } catch (error) {
       const code = toE2eeErrorCode(error)
       throw new DmError(code, error instanceof Error ? error.message : '加密失败')
@@ -1698,9 +1736,8 @@ const flushMessageContinuationLogs = async (params: {
  */
 export const flushPendingStatusLogs = (contactId?: string): Promise<{ attempted: number; delivered: number }> =>
   runSerial(async () => {
-    const keys = getUnlockedE2eeKeys()
     const ownAccountId = getDmOwnAccountId()
-    if (!keys || !ownAccountId || keys.accountId !== ownAccountId) {
+    if (!ownAccountId || !isVaultUnlockedFor(ownAccountId)) {
       return { attempted: 0, delivered: 0 }
     }
     const messages = (await dbGetAllMessages()).filter(
@@ -1738,8 +1775,7 @@ export const flushPendingStatusLogs = (contactId?: string): Promise<{ attempted:
 export const retryMessage = async (messageId: string): Promise<DmSendResult> => {
   const { accountId: ownAccountId } = await requireUnlockedKeys()
   return runSerial(async () => {
-    const keysNow = getUnlockedE2eeKeys()
-    if (!keysNow || keysNow.accountId !== ownAccountId) {
+    if (!isVaultUnlockedFor(ownAccountId)) {
       throw new DmError('E2EE_LOCKED', '端到端加密未解锁，请先输入交易密码解锁')
     }
     const message = await dbGetMessage(messageId)
@@ -1759,7 +1795,7 @@ export const retryMessage = async (messageId: string): Promise<DmSendResult> => 
       throw new DmError('E_STATE', '只有发送失败或存在未送达状态日志的消息可以重试')
     }
     const contact = await dbGetContact(message.threadId)
-    if (!contact || !validateKeyPair(contact.publicKeyEnc, contact.publicKeySign, contact.keyFingerprint)) {
+    if (!contact || !validateKeyPair(contact.kemPub, contact.signPub, contact.keyFingerprint)) {
       throw new DmError('CONTACT_NOT_FOUND', '联系人不存在或公钥无效')
     }
     // 非 failed（sent/read/deleted/recalled）：仅补发未送达续写日志（不重发锚点、不改状态）
@@ -1912,19 +1948,21 @@ export const getMessageStatus = async (messageId: string): Promise<DmMessageStat
     throw new DmError('NOT_FOUND', '消息不存在')
   }
   const stored = await loadStoredLogs(messageId)
-  const keys = getUnlockedE2eeKeys()
+  const ownAccountId = getDmOwnAccountId()
   let chainValid = false
   let chainError: string | undefined
-  if (keys) {
-    const contact = await dbGetContact(message.threadId)
-    const resolver = makeSignResolver(keys.accountId, keys.publicKeySign, contact ?? null)
-    const check = verifyLogChain(
-      stored.map(stripStoredLog),
-      resolver
-    )
-    chainValid = check.ok
-    if (!check.ok) {
-      chainError = `${check.code}: ${check.message}`
+  const contact = ownAccountId ? (await dbGetContact(message.threadId)) ?? null : null
+  if (ownAccountId && contact && isVaultUnlockedFor(ownAccountId)) {
+    try {
+      const ownKeys = await resolveContactKeys(contact)
+      const resolver = makeSignResolver(ownAccountId, ownKeys.publicKeySign, contact)
+      const check = verifyLogChain(stored.map(stripStoredLog), resolver)
+      chainValid = check.ok
+      if (!check.ok) {
+        chainError = `${check.code}: ${check.message}`
+      }
+    } catch {
+      chainError = 'E2EE_LOCKED'
     }
   } else {
     chainError = 'E2EE_LOCKED'
@@ -1949,25 +1987,27 @@ export const getUnreadTotal = async (): Promise<number> => {
   return threads.reduce((sum, thread) => sum + Math.max(0, thread.unread || 0), 0)
 }
 
-/** 查询联系人是否在线（GET /api/chat/dm/online）；在线时自动补发该线程未送达的状态日志。 */
+/**
+ * 发送方是否在线（推断：comm WS 在线且最近一次 relay 到该账号成功；无服务端 online 接口）：
+ * 在线时自动补发该线程未送达的状态日志（read/edit/delete/recall）。
+ */
 export const isContactOnline = async (accountId: string): Promise<boolean> => {
-  try {
-    const res = await dmOnline(accountId)
-    const online = res.online === true
-    if (online) {
-      // P1-2：对方上线 → 自动 flush 该线程 pending 的续写日志（read/edit/delete/recall）
-      void flushPendingStatusLogs(accountId).catch(() => {})
-    }
-    return online
-  } catch {
+  const { isCommOnline } = await import('../comm/index.js')
+  if (!isCommOnline()) {
     return false
   }
+  if (lastRelayOnline.has(accountId)) {
+    void flushPendingStatusLogs(accountId).catch(() => {})
+    return true
+  }
+  return false
 }
 
 // ---------------------------------------------------------------------------
 // 生命周期
 // ---------------------------------------------------------------------------
 
+const lastRelayOnline = new Set<string>()
 let initialized = false
 let unregisterRelay: (() => void) | null = null
 let unsubscribeKeyring: (() => void) | null = null
@@ -1991,9 +2031,25 @@ export const initDmService = (): Promise<void> => {
     return reloadFromDb().catch(() => {})
   }
   initialized = true
-  unregisterRelay = setDmRelayListener((payload) => handleDmRelayEvent(payload))
-  unsubscribeKeyring = subscribeE2eeKeyring((keys) => {
-    if (keys) {
+  initContactHandshake()
+  unregisterRelay = addRelayListener(async (envelope) => {
+    const frameType =
+      envelope.frame && typeof envelope.frame === 'object' && typeof envelope.frame.type === 'string'
+        ? envelope.frame.type
+        : ''
+    if (frameType.startsWith('dm.')) {
+      await handleDmRelayEvent({
+        type: 'dm.relay',
+        fromAccountId: envelope.fromAccountId,
+        toAccountId: getDmOwnAccountId() ?? '',
+        frame: envelope.frame,
+      })
+    } else if (frameType.startsWith('contact.')) {
+      await handleContactFrame(envelope.fromAccountId, envelope.frame)
+    }
+  })
+  unsubscribeKeyring = subscribeVault((vault) => {
+    if (vault) {
       void processPendingInbox().catch(() => {})
     }
   })
@@ -2014,9 +2070,8 @@ export const initDmService = (): Promise<void> => {
   void (async () => {
     try {
       await reloadFromDb()
-      const keys = getUnlockedE2eeKeys()
       const ownAccountId = getDmOwnAccountId()
-      if (keys && ownAccountId && keys.accountId === ownAccountId) {
+      if (ownAccountId && isVaultUnlockedFor(ownAccountId)) {
         await processPendingInbox()
       }
     } catch (error) {

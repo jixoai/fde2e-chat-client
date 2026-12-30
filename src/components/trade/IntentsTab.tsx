@@ -122,12 +122,12 @@ export const IntentsTab = () => {
                 {intent.memo ? (
                   <span className={styles.itemBody}>备注：{intent.memo}</span>
                 ) : null}
-                {intent.refOrderId ? (
-                  <span className={styles.itemMeta}>关联订单：{intent.refOrderId}</span>
+                {intent.refId ? (
+                  <span className={styles.itemMeta}>关联订单：{intent.refId}</span>
                 ) : null}
                 <span className={styles.itemMeta}>
                   交易 ID：{intent.id}
-                  {intent.refOrderId ? ` · 订单 ref：${intent.refOrderId}` : ''}
+                  {intent.refId ? ` · 订单 ref：${intent.refId}` : ''}
                 </span>
                 {intent.status === 'pending' ? (
                   isPendingPayer ? (

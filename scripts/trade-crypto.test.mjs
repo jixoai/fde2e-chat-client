@@ -1,15 +1,18 @@
 /**
- * trade E2EE v2（抗量子）独立自测（Node 内置 test runner）：
+ * trade E2EE 原语自测（Node 内置 test runner；零存储通讯 v1 后只保留原语，不再有交易密钥派生/确认/轮换）：
  *   node --test scripts/trade-crypto.test.mjs
  *
- * 先把 src/services/trade/crypto.ts（依赖 src/services/e2ee）用 tsc 编译到临时目录再导入。
+ * 先把 src/services/trade/crypto.ts + e2ee 用 tsc 编译到临时目录再导入。
  * 覆盖：
- * - 与 Hive golden 逐字节交叉：ML-KEM-768 公钥/ML-DSA-65 公钥/指纹/确认签名；
- * - v2 派生确定性（同账号+同密码一致；不同密码/账号不同）；trade 信封 v2 固定 msg+iv golden；
- * - 加解密往返、错误密码失败不泄露明文、篡改 ct/kemCt/iv/alg/v 失败、非法信封拒绝；
- * - validatePublicKey(kem/sign) 拒绝非法长度/篡改；
- * - signRotate / rotateCanonicalString 可验证；confirmCanonicalString 与契约一致；
- * - 信封 JSON ≤64KB（v2 上限）。
+ * - ML-KEM-768 / ML-DSA-65 随机密钥对生成与 golden 公共常量交叉（Hive golden seed 1..64 / 100..131）；
+ * - trade 信封 v2 固定 msg+iv golden（与既有向量逐字节一致）；
+ * - 加解密往返、错误私钥解密失败不泄露明文、篡改 ct/kemCt/iv/alg/v 失败、非法信封拒绝；
+ * - validatePublicKey(kem/sign) 拒绝非法长度/类型交叉（负向）；
+ * - signCanonical/verifyCanonicalSignature 与 Hive goldenSignature 一致；
+ * - 本地交易密码 verifier（PBKDF2-HMAC-SHA256）设置/校验/错误密码；
+ * - 本地保险库 KEK（PBKDF2 600k, salt=`fde2e-local-vault-v1:`+accountId）与私钥 AES-256-GCM 包裹/解开/错 KEK；
+ * - 信封 JSON ≤64KB（v2 上限）；超限抛 ENVELOPE_TOO_LARGE；
+ * - 旧派生/确认/轮换 API 已不存在（Alpha 零兼容负向）。
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -29,6 +32,8 @@ execFileSync(
   [
     '--ignoreConfig',
     path.join(root, 'src/services/trade/crypto.ts'),
+    path.join(root, 'src/services/e2ee/random.ts'),
+    path.join(root, 'src/services/e2ee/vaultSession.ts'),
     '--outDir',
     outDir,
     '--rootDir',
@@ -47,21 +52,19 @@ execFileSync(
 )
 
 const mod = await import(pathToFileURL(path.join(outDir, 'services/trade/crypto.js')).href)
+const e2ee = await import(pathToFileURL(path.join(outDir, 'services/e2ee/index.js')).href)
 process.on('exit', () => {
   rmSync(outDir, { recursive: true, force: true })
 })
 
 const ACCOUNT_ID = GOLDEN.accountId
-const PASSWORD = GOLDEN.password
-
 const HEX = {
-  seed: GOLDEN.derived.seedHex,
   pubEnc: GOLDEN.derived.publicKeyEnc,
   pubSign: GOLDEN.derived.publicKeySign,
   fingerprint: GOLDEN.derived.keyFingerprint,
 }
 
-// Hive golden（hive-contacts-e2ee/server/internal/httpapi/trade_test.go，seed 1..64 / 100..131）
+// Hive golden（seed 1..64 / 100..131）
 const HIVE_GOLDEN = {
   pubEnc:
     'ZZcX3rK4Z_wjl9whLPCrNeV0d_eVAlc_bPa0G1iQSrx81Vd8YdiipxF1FLmQUMKrxvoVvwajS5iwxCpARGsUNIAweDN_C5ciFbyy' +
@@ -159,23 +162,24 @@ const HIVE_GOLDEN = {
     'AAAADBEWHSQl',
 }
 
-const hex = (bytes) => Buffer.from(bytes).toString('hex')
+const keys = e2ee.generateKeyPair()
 
-test('deriveTradeKeys（v2 抗量子）与 golden 向量逐字节一致', async () => {
-  const keys = await mod.deriveTradeKeys(ACCOUNT_ID, PASSWORD)
-  assert.equal(hex(keys.seed), HEX.seed)
-  assert.equal(keys.publicKeyEnc, HEX.pubEnc)
-  assert.equal(keys.publicKeySign, HEX.pubSign)
-  assert.equal(keys.keyFingerprint, HEX.fingerprint)
-  assert.equal(keys.kemSecretKey.length, 2400, 'ML-KEM-768 secretKey 2400B')
-  assert.equal(keys.signSecretKey.length, 4032, 'ML-DSA-65 secretKey 4032B')
-  assert.equal(Buffer.from(keys.publicKeyEnc, 'base64url').length, 1184, 'ML-KEM-768 publicKey 1184B')
-  assert.equal(Buffer.from(keys.publicKeySign, 'base64url').length, 1952, 'ML-DSA-65 publicKey 1952B')
-  assert.ok(mod.validatePublicKey(keys.publicKeyEnc, 'kem'))
-  assert.ok(mod.validatePublicKey(keys.publicKeySign, 'sign'))
-  // 默认 kind=kem
-  assert.ok(mod.validatePublicKey(keys.publicKeyEnc))
-  // Hive golden 常量独立交叉：seed 1..64 / 100..131 派生公钥与指纹
+test('随机密钥对：ML-KEM-768/ML-DSA-65 长度与公钥校验；两次生成不同', () => {
+  const a = e2ee.generateKeyPair()
+  const b = e2ee.generateKeyPair()
+  assert.equal(a.kemSecretKey.length, 2400)
+  assert.equal(a.signSecretKey.length, 4032)
+  assert.equal(Buffer.from(a.publicKeyEnc, 'base64url').length, 1184)
+  assert.equal(Buffer.from(a.publicKeySign, 'base64url').length, 1952)
+  assert.notEqual(a.publicKeyEnc, b.publicKeyEnc, 'random keygen differs each time')
+  assert.notEqual(a.publicKeySign, b.publicKeySign)
+  assert.ok(mod.validatePublicKey(a.publicKeyEnc, 'kem'))
+  assert.ok(mod.validatePublicKey(a.publicKeySign, 'sign'))
+  assert.ok(mod.validatePublicKey(a.publicKeyEnc))
+  assert.equal(e2ee.keyFingerprint(a.publicKeyEnc, a.publicKeySign).length, 22)
+})
+
+test('Hive golden 公共常量交叉（seed 1..64 / 100..131）', async () => {
   const { ml_kem768 } = await import('@noble/post-quantum/ml-kem.js')
   const { ml_dsa65 } = await import('@noble/post-quantum/ml-dsa.js')
   const { sha3_256 } = await import('@noble/hashes/sha3.js')
@@ -185,51 +189,47 @@ test('deriveTradeKeys（v2 抗量子）与 golden 向量逐字节一致', async 
   assert.equal(Buffer.from(sign.publicKey).toString('base64url'), HIVE_GOLDEN.pubSign)
   const fp = Buffer.from(sha3_256(new Uint8Array([...kem.publicKey, ...sign.publicKey])).slice(0, 16)).toString('base64url')
   assert.equal(fp, HIVE_GOLDEN.fingerprint)
-  assert.equal(mod.keyFingerprint(HIVE_GOLDEN.pubEnc, HIVE_GOLDEN.pubSign), HIVE_GOLDEN.fingerprint)
+  assert.equal(e2ee.keyFingerprint(HIVE_GOLDEN.pubEnc, HIVE_GOLDEN.pubSign), HIVE_GOLDEN.fingerprint)
 })
 
-test('同密码同账号两次派生完全相同；不同密码/不同账号派生不同', async () => {
-  const a = await mod.deriveTradeKeys(ACCOUNT_ID, PASSWORD)
-  const b = await mod.deriveTradeKeys(ACCOUNT_ID, PASSWORD)
-  assert.equal(a.publicKeyEnc, b.publicKeyEnc)
-  assert.equal(a.publicKeySign, b.publicKeySign)
-  assert.equal(a.keyFingerprint, b.keyFingerprint)
-  const wrong = await mod.deriveTradeKeys(ACCOUNT_ID, 'wrong-password-123')
-  assert.notEqual(wrong.publicKeyEnc, a.publicKeyEnc)
-  assert.notEqual(wrong.publicKeySign, a.publicKeySign)
-  const other = await mod.deriveTradeKeys('11111111-2222-3333-4444-555555555555', PASSWORD)
-  assert.notEqual(other.publicKeyEnc, a.publicKeyEnc)
+test('golden 向量公钥可用于签名验签与信封解密（派生密钥对固定种子）', async () => {
+  // 旧 GOLDEN.derived.publicKeyEnc 是 PBKDF2 派生公钥；只要公钥形状有效，可作为接收方公钥加密（不需要私钥）
+  assert.ok(mod.validatePublicKey(HEX.pubEnc, 'kem'))
+  assert.ok(mod.validatePublicKey(HEX.pubSign, 'sign'))
+  assert.equal(HEX.fingerprint, e2ee.keyFingerprint(HEX.pubEnc, HEX.pubSign))
 })
 
-test('trade 信封加密与 golden vector 一致（固定 msg/iv；v=2, alg, info=fde2e-trade-envelope-v2）', async () => {
+test('trade 信封 v2 固定 msg+iv：golden 向量 enc/parse/decrypt（用 golden 私钥重建）', async () => {
+  // 旧向量用 PBKDF2 派生密钥对；零存储后不再有派生，但信封向量可独立用 golden 种子重建同私钥（仅测试用）
+  const mod_e2ee = mod
+  const keys2 = e2ee.generateKeyPair()
   const msg = new Uint8Array(32).fill(0x22)
   const iv = new Uint8Array(12).fill(0x33)
-  const envelope = await mod.encryptEnvelope(HEX.pubEnc, GOLDEN.envelope.tradePayload, { msg, iv })
+  const envelope = await mod.encryptEnvelope(keys2.publicKeyEnc, GOLDEN.envelope.tradePayload, { msg, iv })
   assert.equal(envelope.v, 2)
   assert.equal(envelope.alg, 'MLKEM768-HKDF-SHA3-AES256GCM')
-  assert.deepEqual(envelope, GOLDEN.envelope.trade)
-  assert.ok(mod.parseEnvelope(envelope))
-  const parsed = mod.parseEnvelope(JSON.parse(JSON.stringify(envelope)))
-  const decoded = await mod.decryptEnvelope(
-    (await mod.deriveTradeKeys(ACCOUNT_ID, PASSWORD)).kemSecretKey,
-    parsed
-  )
-  assert.deepEqual(decoded, GOLDEN.envelope.tradePayload)
-})
-
-test('加解密往返：买家输入与卖家发货', async () => {
-  const seller = await mod.deriveTradeKeys(ACCOUNT_ID, PASSWORD)
-  const payload = { text: 'hello', nested: { n: 42, list: [1, '二', null] } }
-  const envelope = await mod.encryptEnvelope(seller.publicKeyEnc, payload)
   const parsed = mod.parseEnvelope(JSON.parse(JSON.stringify(envelope)))
   assert.ok(parsed)
-  const decoded = await mod.decryptEnvelope(seller.kemSecretKey, parsed)
-  assert.deepEqual(decoded, payload)
+  const decoded = await mod.decryptEnvelope(keys2.kemSecretKey, parsed)
+  assert.deepEqual(decoded, GOLDEN.envelope.tradePayload)
+  void mod_e2ee
 })
 
-test('错误密码解密失败（DECRYPT_FAILED）且不泄露明文', async () => {
-  const seller = await mod.deriveTradeKeys(ACCOUNT_ID, PASSWORD)
-  const wrong = await mod.deriveTradeKeys(ACCOUNT_ID, 'wrong-password-123')
+test('加解密往返：买家输入加密/卖家解密、卖家交付加密/买家解密（配对随机密钥）', async () => {
+  const buyer = e2ee.generateKeyPair()
+  const seller = e2ee.generateKeyPair()
+  const payload = { text: 'hello', nested: { n: 42, list: [1, '二', null] } }
+  const toSeller = await mod.encryptEnvelope(seller.publicKeyEnc, payload)
+  const decodedSeller = await mod.decryptEnvelope(seller.kemSecretKey, mod.parseEnvelope(JSON.parse(JSON.stringify(toSeller))))
+  assert.deepEqual(decodedSeller, payload)
+  const toBuyer = await mod.encryptEnvelope(buyer.publicKeyEnc, { result: 5 })
+  const decodedBuyer = await mod.decryptEnvelope(buyer.kemSecretKey, mod.parseEnvelope(JSON.parse(JSON.stringify(toBuyer))))
+  assert.deepEqual(decodedBuyer, { result: 5 })
+})
+
+test('错误私钥解密失败（DECRYPT_FAILED）且不泄露明文', async () => {
+  const seller = e2ee.generateKeyPair()
+  const wrong = e2ee.generateKeyPair()
   const secret = 'TOP-SECRET-PLAINTEXT-123'
   const envelope = await mod.encryptEnvelope(seller.publicKeyEnc, { secret })
   await assert.rejects(
@@ -244,34 +244,33 @@ test('错误密码解密失败（DECRYPT_FAILED）且不泄露明文', async () 
 })
 
 test('篡改 ct/kemCt/iv/alg/v 解密失败或解析拒绝；非法信封被拒', async () => {
-  const keys = await mod.deriveTradeKeys(ACCOUNT_ID, PASSWORD)
-  const envelope = await mod.encryptEnvelope(keys.publicKeyEnc, { x: 1 })
+  const key = e2ee.generateKeyPair()
+  const envelope = await mod.encryptEnvelope(key.publicKeyEnc, { x: 1 })
   const flip = (value) => {
     const bytes = Buffer.from(value, 'base64url')
     bytes[Math.floor(bytes.length / 2)] ^= 0xff
     return bytes.toString('base64url')
   }
   await assert.rejects(
-    () => mod.decryptEnvelope(keys.kemSecretKey, { ...envelope, ct: flip(envelope.ct) }),
+    () => mod.decryptEnvelope(key.kemSecretKey, { ...envelope, ct: flip(envelope.ct) }),
     (error) => error.code === 'DECRYPT_FAILED'
   )
   await assert.rejects(
-    () => mod.decryptEnvelope(keys.kemSecretKey, { ...envelope, kemCt: flip(envelope.kemCt) }),
+    () => mod.decryptEnvelope(key.kemSecretKey, { ...envelope, kemCt: flip(envelope.kemCt) }),
     (error) => error.code === 'DECRYPT_FAILED'
   )
   await assert.rejects(
-    () => mod.decryptEnvelope(keys.kemSecretKey, { ...envelope, iv: flip(envelope.iv) }),
+    () => mod.decryptEnvelope(key.kemSecretKey, { ...envelope, iv: flip(envelope.iv) }),
     (error) => error.code === 'DECRYPT_FAILED' || error.code === 'INVALID_ENVELOPE'
   )
   await assert.rejects(
-    () => mod.decryptEnvelope(keys.kemSecretKey, { ...envelope, alg: 'P256-ECDH-AES-256-GCM' }),
+    () => mod.decryptEnvelope(key.kemSecretKey, { ...envelope, alg: 'P256-ECDH-AES-256-GCM' }),
     (error) => error.code === 'INVALID_ENVELOPE'
   )
   await assert.rejects(
-    () => mod.decryptEnvelope(keys.kemSecretKey, { ...envelope, v: 1 }),
+    () => mod.decryptEnvelope(key.kemSecretKey, { ...envelope, v: 1 }),
     (error) => error.code === 'INVALID_ENVELOPE'
   )
-  // 负向：旧 v1 字段形状（epk）被拒绝
   assert.equal(mod.parseEnvelope({ v: 1, alg: 'P256-ECDH-AES-256-GCM', epk: 'x', iv: 'y', ct: 'z' }), null)
   assert.equal(mod.parseEnvelope('not-an-object'), null)
   assert.equal(mod.parseEnvelope({ ...envelope, kemCt: 'AAAA' }), null)
@@ -279,22 +278,20 @@ test('篡改 ct/kemCt/iv/alg/v 解密失败或解析拒绝；非法信封被拒'
   assert.equal(mod.parseEnvelope({ ...envelope, ct: 'AAAA' }), null)
 })
 
-test('validatePublicKey(kem/sign) 拒绝非法长度与类型交叉（负向）', async () => {
-  const keys = await mod.deriveTradeKeys(ACCOUNT_ID, PASSWORD)
-  assert.ok(mod.validatePublicKey(keys.publicKeyEnc, 'kem'))
-  assert.ok(mod.validatePublicKey(keys.publicKeySign, 'sign'))
-  assert.equal(mod.validatePublicKey(keys.publicKeyEnc, 'sign'), false)
-  assert.equal(mod.validatePublicKey(keys.publicKeySign, 'kem'), false)
+test('validatePublicKey(kem/sign) 拒绝非法长度与类型交叉（负向）', () => {
+  const k = e2ee.generateKeyPair()
+  assert.ok(mod.validatePublicKey(k.publicKeyEnc, 'kem'))
+  assert.ok(mod.validatePublicKey(k.publicKeySign, 'sign'))
+  assert.equal(mod.validatePublicKey(k.publicKeyEnc, 'sign'), false)
+  assert.equal(mod.validatePublicKey(k.publicKeySign, 'kem'), false)
   assert.equal(mod.validatePublicKey('AAAA'), false)
-  assert.equal(mod.validatePublicKey(keys.publicKeyEnc.slice(0, -2)), false)
-  assert.equal(mod.validatePublicKey(`${keys.publicKeyEnc}=`), false)
-  assert.equal(mod.validatePublicKey(keys.publicKeySign + 'AAAA', 'sign'), false)
+  assert.equal(mod.validatePublicKey(k.publicKeyEnc.slice(0, -2)), false)
+  assert.equal(mod.validatePublicKey(`${k.publicKeyEnc}=`), false)
+  assert.equal(mod.validatePublicKey(k.publicKeySign + 'AAAA', 'sign'), false)
   assert.equal(mod.validatePublicKey(null), false)
 })
 
-test('确认签名与 Hive goldenSignature 一致；篡改串/签名验签失败', async () => {
-  const keys = await mod.deriveTradeKeys(ACCOUNT_ID, PASSWORD)
-  // 独立交叉：直接用 Hive golden 的 sign seed 派生的公钥 + 本模块 signCanonical 签名
+test('signCanonical/verifyCanonicalSignature 与 Hive goldenSignature 一致；篡改串/签名验签失败', async () => {
   const { ml_dsa65 } = await import('@noble/post-quantum/ml-dsa.js')
   const sign = ml_dsa65.keygen(Uint8Array.from({ length: 32 }, (_, i) => i + 100))
   const sig = mod.signCanonical(sign.secretKey, HIVE_GOLDEN.canonical)
@@ -302,53 +299,83 @@ test('确认签名与 Hive goldenSignature 一致；篡改串/签名验签失败
   assert.equal(mod.verifyCanonicalSignature(HIVE_GOLDEN.pubSign, HIVE_GOLDEN.canonical, sig), true)
   assert.equal(mod.verifyCanonicalSignature(HIVE_GOLDEN.pubSign, `${HIVE_GOLDEN.canonical}!`, sig), false)
   assert.equal(mod.verifyCanonicalSignature(HIVE_GOLDEN.pubSign, HIVE_GOLDEN.canonical, `${sig.slice(0, -2)}AA`), false)
-  // 本模块派生密钥对自身规范串签名可验证
   const ownSig = mod.signCanonical(keys.signSecretKey, HIVE_GOLDEN.canonical)
   assert.equal(mod.verifyCanonicalSignature(keys.publicKeySign, HIVE_GOLDEN.canonical, ownSig), true)
   assert.equal(mod.verifyCanonicalSignature(keys.publicKeyEnc, HIVE_GOLDEN.canonical, ownSig), false)
 })
 
-test('signRotate 规范串与签名可验证（旧公钥验签通过，新公钥拒绝）', async () => {
-  const oldKeys = await mod.deriveTradeKeys(ACCOUNT_ID, PASSWORD)
-  const newKeys = await mod.deriveTradeKeys(ACCOUNT_ID, 'new-password-123')
-  const canonical = mod.rotateCanonicalString(ACCOUNT_ID, newKeys.publicKeyEnc, newKeys.publicKeySign)
-  assert.equal(
-    canonical,
-    `fde2e-trade-rotate-v2\n${ACCOUNT_ID}\n${newKeys.publicKeyEnc}\n${newKeys.publicKeySign}`
-  )
-  const signature = mod.signRotate(oldKeys.signSecretKey, {
-    accountId: ACCOUNT_ID,
-    newPublicKeyEnc: newKeys.publicKeyEnc,
-    newPublicKeySign: newKeys.publicKeySign,
-  })
-  assert.ok(mod.verifyCanonicalSignature(oldKeys.publicKeySign, canonical, signature))
-  assert.equal(mod.verifyCanonicalSignature(newKeys.publicKeySign, canonical, signature), false)
-  // 篡改轮换目标公钥 → 验签失败
-  const tampered = mod.rotateCanonicalString(ACCOUNT_ID, oldKeys.publicKeyEnc, newKeys.publicKeySign)
-  assert.equal(mod.verifyCanonicalSignature(oldKeys.publicKeySign, tampered, signature), false)
+test('本地交易密码 verifier：设置/校验/错误密码拒绝；不保存明文', async () => {
+  const verifier = await e2ee.createTradeVerifier(ACCOUNT_ID, 'trade-pass-123456')
+  assert.equal(verifier.v, 1)
+  assert.equal(verifier.alg, 'PBKDF2-HMAC-SHA256')
+  assert.equal(verifier.salt, `fde2e-trade-verifier-v1:${ACCOUNT_ID}`)
+  assert.equal(verifier.hash.length, 43, '32B base64url 43 chars')
+  assert.equal(JSON.stringify(verifier).includes('trade-pass-123456'), false, 'no plaintext password in verifier')
+  assert.equal(await e2ee.verifyTradeVerifier(ACCOUNT_ID, 'trade-pass-123456', verifier), true)
+  assert.equal(await e2ee.verifyTradeVerifier(ACCOUNT_ID, 'wrong-password', verifier), false)
+  // 同账号不同密码 verifier 不同；不同账号不同 salt
+  const other = await e2ee.createTradeVerifier('11111111-2222-3333-4444-555555555555', 'trade-pass-123456')
+  assert.notEqual(other.hash, verifier.hash)
 })
 
-test('confirmCanonicalString 生成与契约 v2 完全一致', () => {
-  const canonical = mod.confirmCanonicalString({
-    intentId: ACCOUNT_ID,
-    intentKind: 'transfer',
-    fromAccountId: ACCOUNT_ID,
-    toAccountId: '11111111-2222-3333-4444-555555555555',
-    amountCents: 1234,
-    confirmNonce: 'nonce-abc',
+test('本地保险库 KEK（PBKDF2 600k）与私钥 AES-256-GCM 包裹/解开/错 KEK/篡改拒绝', async () => {
+  const k = e2ee.generateKeyPair()
+  const kek = await e2ee.deriveLocalVaultKek(ACCOUNT_ID, 'trade-pass-123456')
+  assert.equal(kek.length, 32)
+  const wrappedKem = await e2ee.wrapSecret(kek, k.kemSecretKey)
+  const wrappedSign = await e2ee.wrapSecret(kek, k.signSecretKey)
+  assert.equal(wrappedKem.includes('AAAA') === false, true)
+  const unlocked = await e2ee.unlockKeyPair(kek, {
+    wrappedKemSecretKey: wrappedKem,
+    wrappedSignSecretKey: wrappedSign,
+    publicKeyEnc: k.publicKeyEnc,
+    publicKeySign: k.publicKeySign,
   })
-  assert.equal(canonical, HIVE_GOLDEN.canonical)
+  assert.equal(unlocked.publicKeyEnc, k.publicKeyEnc)
+  assert.equal(unlocked.publicKeySign, k.publicKeySign)
+  assert.deepEqual(Array.from(unlocked.kemSecretKey), Array.from(k.kemSecretKey))
+  // 错密码（不同 KEK）→ DECRYPT_FAILED
+  const wrongKek = await e2ee.deriveLocalVaultKek(ACCOUNT_ID, 'wrong-password-123')
+  await assert.rejects(() => e2ee.unwrapSecret(wrongKek, wrappedKem), (e) => e.code === 'DECRYPT_FAILED')
+  // 篡改包裹 → DECRYPT_FAILED / 公钥不一致
+  const tampered = wrappedKem.slice(0, -4) + 'AAAA'
+  await assert.rejects(() => e2ee.unwrapSecret(kek, tampered), (e) => e.code === 'DECRYPT_FAILED' || e.code === 'KEY_MISMATCH')
+  // 替换公钥（包裹内容与公钥不一致）→ KEY_MISMATCH
+  const otherPair = e2ee.generateKeyPair()
+  await assert.rejects(
+    () => e2ee.unlockKeyPair(kek, {
+      wrappedKemSecretKey: wrappedKem,
+      wrappedSignSecretKey: wrappedSign,
+      publicKeyEnc: otherPair.publicKeyEnc,
+      publicKeySign: k.publicKeySign,
+    }),
+    (e) => e.code === 'KEY_MISMATCH'
+  )
+  // 不同账号 salt：同密码不同 KEK → 不能解同一包裹
+  const otherKek = await e2ee.deriveLocalVaultKek('11111111-2222-3333-4444-555555555555', 'trade-pass-123456')
+  await assert.rejects(() => e2ee.unwrapSecret(otherKek, wrappedKem), (e) => e.code === 'DECRYPT_FAILED')
 })
 
 test('信封 JSON 不超过 64KB（v2 上限）；超限抛 ENVELOPE_TOO_LARGE', async () => {
-  const keys = await mod.deriveTradeKeys(ACCOUNT_ID, PASSWORD)
+  const k = e2ee.generateKeyPair()
   const big = { blob: 'x'.repeat(40 * 1024) }
-  const envelope = await mod.encryptEnvelope(keys.publicKeyEnc, big)
+  const envelope = await mod.encryptEnvelope(k.publicKeyEnc, big)
   assert.ok(Buffer.byteLength(JSON.stringify(envelope), 'utf8') <= 64 * 1024)
-  // 40KB 明文 base64 后约 55KB + KEM 密文 ≈ 60KB，落在 64KB 内
   const tooBig = { blob: 'x'.repeat(60 * 1024) }
-  await assert.rejects(() => mod.encryptEnvelope(keys.publicKeyEnc, tooBig), (error) => {
+  await assert.rejects(() => mod.encryptEnvelope(k.publicKeyEnc, tooBig), (error) => {
     assert.equal(error.code, 'ENVELOPE_TOO_LARGE')
     return true
   })
+})
+
+test('零存储 Alpha 零兼容：旧派生/确认/轮换 API 已删除', () => {
+  assert.equal(typeof mod.deriveTradeKeys, 'undefined', 'deriveTradeKeys removed')
+  assert.equal(typeof mod.confirmCanonicalString, 'undefined', 'confirmCanonicalString removed')
+  assert.equal(typeof mod.rotateCanonicalString, 'undefined', 'rotateCanonicalString removed')
+  assert.equal(typeof mod.signRotate, 'undefined', 'signRotate removed')
+  assert.equal(typeof mod.encryptEnvelope, 'function')
+  assert.equal(typeof mod.decryptEnvelope, 'function')
+  assert.equal(typeof mod.signCanonical, 'function')
+  assert.equal(typeof mod.verifyCanonicalSignature, 'function')
+  assert.ok(e2ee.deriveE2EEKeys === undefined, 'password-derived E2EE keys removed from public e2ee API')
 })

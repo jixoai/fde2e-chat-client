@@ -1,0 +1,136 @@
+/**
+ * `chat-demo` IndexedDB 共享 schema（聊天会话/文件 + 零存储本地交易数据）。
+ *
+ * 零存储通讯 v1：商品/订单/交付/商户口令密钥只存本机 IndexedDB（`chat-demo`），服务端不存。
+ * 两个打开方（chat/db.ts 与 trade/tradeDb.ts）共用同一 DB_NAME/DB_VERSION 与幂等 upgrade，
+ * 保证谁先打开都会创建全部 object store。
+ */
+import type { DBSchema } from 'idb'
+
+export const CHAT_DEMO_DB_NAME = 'chat-demo'
+/** v12：新增 products / orders / deliveries / goodsKeys（零存储本地交易） */
+export const CHAT_DEMO_DB_VERSION = 12
+
+export type LocalProductRecord = {
+  id: string
+  sellerAccountId: string
+  sellerUsername: string
+  sellerDisplayName: string
+  name: string
+  description: string
+  priceCents: number
+  inputSchema: unknown
+  status: 'active' | 'unlisted'
+  /** 商户口令公钥（ML-KEM-768 base64url；随机生成，私钥见 goodsKeys 包裹保存） */
+  kemPub: string
+  createdAt: string
+  updatedAt: string
+}
+
+export type LocalGoodsKeyRecord = {
+  /** key = accountId */
+  accountId: string
+  kemPub: string
+  /** 私钥交易密码 KEK 包裹（AES-256-GCM） */
+  wrappedKemSecretKey: string
+  /** 仅用于指纹/一致性校验（可选） */
+  createdAt: number
+  updatedAt: number
+}
+
+export type LocalOrderRecord = {
+  id: string
+  productId: string
+  productName: string
+  sellerAccountId: string
+  sellerUsername: string
+  sellerDisplayName: string
+  buyerAccountId: string
+  buyerUsername: string
+  buyerDisplayName: string
+  priceCents: number
+  status: 'pending_payment' | 'paid' | 'delivered' | 'cancelled'
+  /** 本机在该订单中的角色 */
+  role: 'buyer' | 'seller'
+  /** 买家订单临时 ML-KEM 公钥（卖家发货加密用） */
+  buyerKemPub?: string
+  /** 买家输入密文（卖家解密用） */
+  buyerInputCipher?: unknown
+  /** 买家订单临时私钥（交易密码 KEK 包裹；买家收到交付后解密用） */
+  wrappedBuyerKemSecretKey?: string
+  /** 卖家交付密文（买家解密用） */
+  deliveryCipher?: unknown
+  /** 买家已解密交付（本地缓存） */
+  deliveryData?: unknown
+  refIntentId?: string
+  createdAt: string
+  paidAt?: string | null
+  deliveredAt?: string | null
+  updatedAt: string
+}
+
+export type LocalDeliveryRecord = {
+  orderId: string
+  data: unknown
+  receivedAt: number
+}
+
+export interface ChatDemoDB extends DBSchema {
+  sessions: { key: string; value: unknown }
+  sessionSummaries: {
+    key: string
+    value: unknown
+    indexes: { fileIds: string }
+  }
+  files: { key: string; value: unknown }
+  sessionsStaging: { key: string; value: unknown }
+  filesStaging: { key: string; value: unknown }
+  products: { key: string; value: LocalProductRecord }
+  orders: { key: string; value: LocalOrderRecord }
+  deliveries: { key: string; value: LocalDeliveryRecord }
+  goodsKeys: { key: string; value: LocalGoodsKeyRecord }
+}
+
+/** 幂等建表（供两个 openDB 的 upgrade 共用） */
+export const ensureChatDemoSchema = (
+  db: {
+    objectStoreNames: { contains: (name: string) => boolean }
+    createObjectStore: (name: string, options?: { keyPath?: string }) => {
+      createIndex: (name: string, keyPath: string | string[], options?: { multiEntry?: boolean }) => unknown
+      indexNames?: { contains: (name: string) => boolean }
+    }
+  },
+  _tx?: unknown
+): void => {
+  for (const name of ['sessions', 'files', 'sessionsStaging', 'filesStaging'] as const) {
+    if (!db.objectStoreNames.contains(name)) {
+      db.createObjectStore(name, { keyPath: 'id' })
+    }
+  }
+  if (!db.objectStoreNames.contains('sessionSummaries')) {
+    const store = db.createObjectStore('sessionSummaries', { keyPath: 'id' })
+    store.createIndex('fileIds', 'fileIds', { multiEntry: true })
+  } else if (_tx && typeof (_tx as { objectStore?: unknown }).objectStore === 'function') {
+    try {
+      const tx = _tx as { objectStore: (name: string) => { indexNames: { contains: (n: string) => boolean }; createIndex: (a: string, b: string, c?: unknown) => unknown } }
+      const summaries = tx.objectStore('sessionSummaries')
+      if (!summaries.indexNames.contains('fileIds')) {
+        summaries.createIndex('fileIds', 'fileIds', { multiEntry: true })
+      }
+    } catch {
+      // 最小 IDB mock 无 indexNames：忽略
+    }
+  }
+  if (!db.objectStoreNames.contains('products')) {
+    db.createObjectStore('products', { keyPath: 'id' })
+  }
+  if (!db.objectStoreNames.contains('orders')) {
+    db.createObjectStore('orders', { keyPath: 'id' })
+  }
+  if (!db.objectStoreNames.contains('deliveries')) {
+    db.createObjectStore('deliveries', { keyPath: 'orderId' })
+  }
+  if (!db.objectStoreNames.contains('goodsKeys')) {
+    db.createObjectStore('goodsKeys', { keyPath: 'accountId' })
+  }
+}

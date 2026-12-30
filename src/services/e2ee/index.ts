@@ -1,13 +1,9 @@
 /**
- * 抗量子 E2EE 通用原语（change chat-contacts-e2ee-messaging）：
- * ML-KEM-768 + ML-DSA-65 + HKDF-SHA3-256 + AES-256-GCM + 确定性派生 + 日志哈希链。
- * trade 与 DM 共用同一身份/公钥对；零 P-256 兼容。
+ * 抗量子 E2EE 通用原语（零存储通讯 v1）：
+ * ML-KEM-768 + ML-DSA-65 + HKDF-SHA3-256 + AES-256-GCM + 随机配对密钥 + 本地 KEK/verifier + 日志哈希链。
+ * 零 P-256 兼容；旧密码派生全局密钥对已删除。
  */
 export {
-  E2EE_PBKDF2_ITERATIONS,
-  E2EE_SALT_PREFIX,
-  E2EE_KEM_SEED_INFO,
-  E2EE_SIGN_SEED_INFO,
   KEM_PUBLIC_KEY_BYTES,
   KEM_SECRET_KEY_BYTES,
   KEM_CIPHERTEXT_BYTES,
@@ -17,14 +13,12 @@ export {
   AES_GCM_IV_BYTES,
   AES_GCM_TAG_BYTES,
   ALGORITHM_SUITE,
-  deriveE2EEKeys,
   keyFingerprint,
   computeFingerprintSafe,
   validateKemPublicKey,
   validateSignPublicKey,
   validatePublicKey,
   validateKeyPair,
-  type E2eeKeys,
 } from './keys.js'
 export {
   ENVELOPE_ALG,
@@ -41,6 +35,23 @@ export {
   type EncryptEnvelopeOptions,
   type ParseEnvelopeOptions,
 } from './envelope.js'
+export {
+  LOCAL_VAULT_SALT_PREFIX,
+  LOCAL_VAULT_PBKDF2_ITERATIONS,
+  TRADE_VERIFIER_PBKDF2_ITERATIONS,
+  TRADE_VERIFIER_SALT_PREFIX,
+  generateKeyPair,
+  randomNonce,
+  createTradeVerifier,
+  verifyTradeVerifier,
+  deriveLocalVaultKek,
+  wrapSecret,
+  unwrapSecret,
+  unlockKeyPair,
+  keyFingerprintOf,
+  type KeyPair,
+  type TradeVerifier,
+} from './random.js'
 export { signCanonical, verifyCanonicalSignature } from './signature.js'
 export {
   DM_LOG_CHAIN_PREFIX,

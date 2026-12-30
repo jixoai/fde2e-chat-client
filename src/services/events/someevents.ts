@@ -1,47 +1,42 @@
 /**
- * someevents：事件订阅与 SSE 消费（契约 §3，spec trade-e2ee / chat-trade-ui / miniapp-trade）。
+ * someevents：本地事件总线与订阅（零存储通讯 v1 契约 §4）。
  *
- * - API：`someevents.sub({topic,from,subid})` / `querySub({from})` / `unSub({subid,from})` / `publish(topic,data)`；
- * - SSE：登录且运行时配置就绪后，用 fetch 流 + 现有 `readServerSentEvents` 解析
- *   `GET /api/chat/events/stream`（Authorization: Bearer；非 EventSource），支持 Last-Event-Id / ?since 补发、
- *   忽略心跳、指数退避重连、切账号/登出断开；
- * - 事件分发：
- *   - `from` 为 chatSession.id → 调 chat store `injectEventUserMessage` 注入 `[FROM <topic>]` 用户消息并触发 AI 回复；
- *   - `from` 为 `miniapp:<appId>` → 调 host `deliverMiniAppEvent` 向打开的小程序 postMessage `fde2e:miniapp:event`；
- *   - 按 (seq, from, subid) 去重，防重连补发重复注入；
+ * 服务端 `/api/chat/events/*`、SSE 事件流与事件日志/订阅持久化已全部删除；本模块是纯本地事件总线：
+ * - `someevents.sub({topic,from,subid})` / `querySub({from})` / `unSub({subid,from})` / `publish(topic,data)`：
+ *   订阅只存内存（按账号作用域，切账号/登出清空）；`publish` 只允许本人 `session:` 主题，同步分发给本地订阅者并
+ *   即时投递（`session:inbox` → `routeCrossSessionMessage`；`miniapp:<appId>` → `deliverMiniAppEvent`；会话 id →
+ *   `injectEventUserMessage`）；
+ * - `session:inbox` 全局跨会话订阅（subid=session-inbox, from=session:inbox, topic=session:inbox）自动存在且不可取消；
  * - 同步注册 WebMCP 工具：someevents_sub / someevents_query_sub / someevents_unsub / someevents_list / someevents_publish。
  */
 import { create } from 'zustand'
-import { HIVE_ENABLED, useRuntimeConfig } from '../config.js'
-import { getHiveToken, useHiveSession } from '../hive.js'
-import { readServerSentEvents } from '../api/sse.js'
-import { dispatchDmRelay, hasDmRelayListener, setDmRelayListener } from '../dm/relayBus.js'
+import { useHiveSession } from '../hive.js'
 import { deliverMiniAppEvent, noteMiniAppFrom } from '../miniapp/host.js'
+import { useCommStore } from '../comm/index.js'
 import {
   registerTool,
   WebMcpToolError,
   type WebMcpToolOutcome,
 } from '../webmcp/registry.js'
-import {
-  deleteEventSubscription,
-  listEventSubscriptions,
-  publishEvent,
-  createEventSubscription,
-  openEventStream,
-  type TradeSubscription,
-} from '../trade/api.js'
+
+export type SomeEventSubscription = {
+  subid: string
+  from: string
+  topic: string
+  createdAt: string
+}
 
 export type SomeEventsState = {
+  /** 本地事件总线是否可用（跟随登录态） */
   connected: boolean
   connecting: boolean
-  /** 最近收到的事件 seq（用于 Last-Event-Id 补发） */
   lastSeq: number | null
   lastEventAt: number | null
   lastError: string | null
   retryAttempt: number
-  subscriptions: TradeSubscription[]
+  subscriptions: SomeEventSubscription[]
   /** 最近一次事件（轻量摘要，UI 可订阅展示） */
-  lastEvent: { seq: number; topic: string; from: string; subid: string; data: unknown; createdAt?: string } | null
+  lastEvent: SomeEventFrame | null
 }
 
 export const useSomeEvents = create<SomeEventsState>(() => ({
@@ -121,7 +116,7 @@ const isCrossSessionMessage = (value: unknown): value is CrossSessionMessage => 
 }
 
 /**
- * 跨会话消息路由（全局订阅 / session_send_message 本地兜底共用；按 messageId 去重）：
+ * 跨会话消息路由（本地事件总线 / session_send_message 共用；按 messageId 去重）：
  * 目标会话 busy 返回 SESSION_BUSY 不注入；不存在返回 SESSION_NOT_FOUND；
  * 注入内容 `[FROM session:<fromSessionId>]\n<text>`，name = `session:<fromSessionId>`。
  */
@@ -174,7 +169,7 @@ export const routeCrossSessionMessage = async (
 export type SomeEventListener = (event: SomeEventFrame) => void
 const eventListeners = new Set<SomeEventListener>()
 
-/** 订阅所有已匹配事件（UI/调试用；返回取消函数） */
+/** 订阅所有本地事件（UI/调试用；返回取消函数） */
 export const subscribeEvents = (listener: SomeEventListener): (() => void) => {
   eventListeners.add(listener)
   return () => {
@@ -187,35 +182,18 @@ const emitEvent = (event: SomeEventFrame) => {
     try {
       listener(event)
     } catch {
-      // 监听器异常不影响 SSE 消费
+      // 监听器异常不影响总线
     }
   }
 }
 
-/** API 错误 → 可读文案（与 trade store 保持一致的 E_* 语义） */
-const eventErrorMessage = (error: unknown): string => {
-  if (error && typeof error === 'object' && 'code' in error) {
-    const code = (error as { code?: unknown }).code
-    if (code === 'E_SUBSCRIPTION_EXISTS') {
-      return '订阅标识已存在但来源不同'
-    }
-    if (code === 'E_TOPIC_FORBIDDEN') {
-      return '无权发布该主题'
-    }
-    if (typeof code === 'string' && code === 'E_NETWORK') {
-      return '网络异常，请检查网络后重试'
-    }
-  }
-  return error instanceof Error && error.message ? error.message : '事件服务请求失败'
-}
-
 // ---------------------------------------------------------------------------
-// 本地订阅缓存
+// 本地订阅表（纯内存）
 // ---------------------------------------------------------------------------
 
-const subscriptionCache = new Map<string, TradeSubscription>()
+const subscriptionCache = new Map<string, SomeEventSubscription>()
 
-const cacheSubscription = (subscription: TradeSubscription) => {
+const cacheSubscription = (subscription: SomeEventSubscription) => {
   subscriptionCache.set(subscription.subid, subscription)
   if (subscription.from.startsWith('miniapp:')) {
     noteMiniAppFrom(subscription.from)
@@ -251,55 +229,47 @@ const randomSubid = (): string => {
 }
 
 // ---------------------------------------------------------------------------
-// API 封装：someevents.sub / querySub / unSub / publish
+// 本地订阅 API：sub / querySub / unSub / publish
 // ---------------------------------------------------------------------------
 
 export type SomeEventsSubInput = { topic: string; from: string; subid?: string }
 
-const sub = async (input: SomeEventsSubInput): Promise<TradeSubscription> => {
+const sub = async (input: SomeEventsSubInput): Promise<SomeEventSubscription> => {
   const { topic, from, subid } = validateSubInput(input)
-  const payload = { topic, from, subid: subid || randomSubid() }
-  try {
-    const res = await createEventSubscription(payload)
-    cacheSubscription(res.subscription)
-    syncSubscriptionsState()
-    // 新订阅后确保 SSE 处于连接状态（可能之前未登录/断开）
-    refreshConnection()
-    return res.subscription
-  } catch (error) {
-    if (error && typeof error === 'object' && 'code' in error) {
-      const code = (error as { code?: unknown }).code
-      if (code === 'E_SUBSCRIPTION_EXISTS') {
-        throw new WebMcpToolError('E_SUBSCRIPTION_EXISTS', '订阅标识已存在但来源不同')
-      }
+  const resolvedSubid = subid || randomSubid()
+  const existing = subscriptionCache.get(resolvedSubid)
+  if (existing) {
+    if (existing.from !== from || existing.topic !== topic) {
+      throw new WebMcpToolError('E_SUBSCRIPTION_EXISTS', '订阅标识已存在但来源不同')
     }
-    throw new WebMcpToolError(
-      'E_EVENTS_REQUEST',
-      eventErrorMessage(error)
-    )
+    return existing
   }
+  // 同 (topic, from) 的另一个 subid：视为同一订阅的重复登记，直接复用
+  const same = [...subscriptionCache.values()].find((item) => item.topic === topic && item.from === from)
+  if (same) {
+    return same
+  }
+  const subscription: SomeEventSubscription = {
+    subid: resolvedSubid,
+    from,
+    topic,
+    createdAt: new Date().toISOString(),
+  }
+  cacheSubscription(subscription)
+  syncSubscriptionsState()
+  return subscription
 }
 
-const querySub = async (params: { from?: string } = {}): Promise<TradeSubscription[]> => {
-  try {
-    const res = await listEventSubscriptions(params.from ? { from: params.from } : {})
-    for (const item of res.items) {
-      cacheSubscription(item)
-    }
-    if (!params.from) {
-      // 全量刷新时替换缓存中的服务端条目；保留全局 session-inbox 缓存（服务端可能因失败未回）
-      const ids = new Set(res.items.map((item) => item.subid))
-      for (const key of [...subscriptionCache.keys()]) {
-        if (!ids.has(key) && key !== SESSION_INBOX_SUBID) {
-          subscriptionCache.delete(key)
-        }
-      }
-    }
-    syncSubscriptionsState()
-    return res.items
-  } catch (error) {
-    throw new WebMcpToolError('E_EVENTS_REQUEST', eventErrorMessage(error))
+const querySub = async (params: { from?: string } = {}): Promise<SomeEventSubscription[]> => {
+  if (!params.from) {
+    // 本地总线：全局 session:inbox 始终存在
+    ensureInboxSubscriptionLocal()
   }
+  const items = [...subscriptionCache.values()]
+    .filter((item) => (params.from ? item.from === params.from : true))
+    .sort((a, b) => a.subid.localeCompare(b.subid))
+  syncSubscriptionsState()
+  return items
 }
 
 const unSub = async (input: { subid: string; from?: string }): Promise<{ ok: boolean }> => {
@@ -311,55 +281,78 @@ const unSub = async (input: { subid: string; from?: string }): Promise<{ ok: boo
     // 全局跨会话订阅不可取消（AI/用户/失败重试共用）：按 subid 或 from=session:inbox 都拒绝
     throw new WebMcpToolError('FORBIDDEN', 'session:inbox 全局订阅不可取消')
   }
-  try {
-    await deleteEventSubscription(subid, input.from ? { from: input.from } : {})
-    subscriptionCache.delete(subid)
-    syncSubscriptionsState()
-    return { ok: true }
-  } catch (error) {
-    throw new WebMcpToolError('E_EVENTS_REQUEST', eventErrorMessage(error))
-  }
+  subscriptionCache.delete(subid)
+  syncSubscriptionsState()
+  return { ok: true }
 }
 
+const MAX_EVENT_DATA_BYTES = 32 * 1024
+const localSeqByAccount = new Map<string, number>()
+
+const nextLocalSeq = (): number => {
+  const accountId = useHiveSession.getState().account?.id ?? '__local__'
+  const current = localSeqByAccount.get(accountId) ?? 0
+  const next = Math.max(Date.now(), current + 1)
+  localSeqByAccount.set(accountId, next)
+  return next
+}
+
+/**
+ * 本地发布事件（仅本人 `session:` 主题；不调服务端）：
+ * 分配单调 seq → 更新 state/触发本地监听器 → 即时本地投递（session:inbox 路由 / miniapp 事件 / 会话注入）。
+ * 返回 `{seq, topic, data, createdAt}`。
+ */
 const publish = async (
-  topic: string,
+  topicInput: string,
   data: unknown
 ): Promise<{ seq: number; topic: string; data: unknown; createdAt: string }> => {
-  try {
-    const res = await publishEvent({ topic, data })
-    return res.event
-  } catch (error) {
-    if (error && typeof error === 'object' && 'code' in error) {
-      const code = (error as { code?: unknown }).code
-      if (code === 'E_TOPIC_FORBIDDEN') {
-        throw new WebMcpToolError('E_TOPIC_FORBIDDEN', '无权发布该主题（仅本人 session: 主题可发布）')
-      }
-    }
-    throw new WebMcpToolError('E_EVENTS_REQUEST', eventErrorMessage(error))
+  const topic = typeof topicInput === 'string' ? topicInput.trim() : ''
+  if (!/^[A-Za-z0-9._:-]+$/.test(topic) || topic.length < 1 || topic.length > 200) {
+    throw new WebMcpToolError('E_VALIDATION', 'topic 不合法')
   }
+  if (!topic.startsWith('session:')) {
+    throw new WebMcpToolError('E_TOPIC_FORBIDDEN', '无权发布该主题（仅本人 session: 主题可发布）')
+  }
+  let dataBytes = 0
+  try {
+    dataBytes = new TextEncoder().encode(JSON.stringify(data ?? null)).length
+  } catch {
+    throw new WebMcpToolError('E_VALIDATION', '事件 data 无法序列化')
+  }
+  if (dataBytes > MAX_EVENT_DATA_BYTES) {
+    throw new WebMcpToolError('E_VALIDATION', '事件 data 超过 32KB 上限')
+  }
+  const seq = nextLocalSeq()
+  const createdAt = new Date(seq).toISOString()
+  if (topic === SESSION_INBOX_TOPIC) {
+    // 全局跨会话主题：报文由 session:inbox 承载（from=session:inbox）；本地即时路由
+    await dispatchLocalFrame({
+      seq,
+      topic: SESSION_INBOX_TOPIC,
+      subid: SESSION_INBOX_SUBID,
+      from: SESSION_INBOX_FROM,
+      data,
+      createdAt,
+    })
+    return { seq, topic, data, createdAt }
+  }
+  const subscriber = [...subscriptionCache.values()].find((item) => item.topic === topic)
+  await dispatchLocalFrame({
+    seq,
+    topic,
+    subid: subscriber?.subid ?? '',
+    from: subscriber?.from ?? '',
+    data,
+    createdAt,
+  })
+  return { seq, topic, data, createdAt }
 }
 
 // ---------------------------------------------------------------------------
-// SSE 连接：fetch 流 + Last-Event-Id 补发 + 指数退避重连
+// 本地事件分发（无网络；替代旧 SSE 循环）
 // ---------------------------------------------------------------------------
 
-const RETRY_BASE_MS = 1_000
-const RETRY_MAX_MS = 30_000
 const SEEN_EVENT_LIMIT = 5_000
-
-type ActiveStream = {
-  controller: AbortController
-  token: string
-  generation: number
-}
-
-let activeStream: ActiveStream | null = null
-let retryTimer: ReturnType<typeof setTimeout> | null = null
-let generation = 0
-let lastEventId: string | null = null
-let lastSeq = 0
-/** lastEventId 作用域账号：切账号后重置 */
-let lastEventAccountId: string | null = null
 const seenEventKeys = new Set<string>()
 const seenOrder: string[] = []
 
@@ -378,87 +371,11 @@ const rememberSeen = (key: string): boolean => {
   return true
 }
 
-export const resetEventsState = () => {
-  generation += 1
-  stopEventsStream()
-  lastEventId = null
-  lastSeq = 0
-  lastEventAccountId = null
-  seenEventKeys.clear()
-  seenOrder.length = 0
-  subscriptionCache.clear()
-  crossSessionSeen.clear()
-  crossSessionOrder.length = 0
-  crossSessionInFlight.clear()
-  useSomeEvents.setState({
-    connected: false,
-    connecting: false,
-    lastSeq: null,
-    lastEventAt: null,
-    lastError: null,
-    retryAttempt: 0,
-    subscriptions: [],
-    lastEvent: null,
-  })
-}
+let lastSeq = 0
+let lastEventAccountId: string | null = null
 
-const clearRetryTimer = () => {
-  if (retryTimer !== null) {
-    clearTimeout(retryTimer)
-    retryTimer = null
-  }
-}
-
-const stopEventsStream = () => {
-  clearRetryTimer()
-  const current = activeStream
-  activeStream = null
-  if (current) {
-    try {
-      current.controller.abort()
-    } catch {
-      // ignore
-    }
-  }
-  useSomeEvents.setState({ connected: false, connecting: false })
-}
-
-const eventsSessionReady = (): { token: string; accountId: string } | null => {
-  if (!HIVE_ENABLED) {
-    return null
-  }
-  const token = getHiveToken()
-  const account = useHiveSession.getState().account
-  if (!token || !account) {
-    return null
-  }
-  // 配置就绪：Hive 模式下登录后 reloadRuntimeConfig 完成（ready=true 且 config 非空）
-  const runtime = useRuntimeConfig.getState()
-  if (!runtime.ready) {
-    return null
-  }
-  return { token, accountId: account.id }
-}
-
-const scheduleReconnect = (streamGen: number) => {
-  if (streamGen !== generation) {
-    return
-  }
-  clearRetryTimer()
-  const attempt = useSomeEvents.getState().retryAttempt
-  const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** attempt)
-  // 轻微抖动，避免多标签页同时重连
-  const jitter = Math.floor(Math.random() * 250)
-  useSomeEvents.setState({ retryAttempt: attempt + 1 })
-  retryTimer = setTimeout(() => {
-    retryTimer = null
-    if (streamGen === generation) {
-      void connectEventsStream()
-    }
-  }, delay + jitter)
-}
-
-const handleFrameData = async (payload: unknown): Promise<void> => {
+/** 分发一个已匹配的本地事件帧（同一帧在本地总线按 (seq, from) 去重） */
+const dispatchLocalFrame = async (payload: unknown): Promise<void> => {
   if (payload === null || typeof payload !== 'object') {
     return
   }
@@ -472,15 +389,14 @@ const handleFrameData = async (payload: unknown): Promise<void> => {
   if (!Number.isFinite(seq) || seq <= 0 || !topic) {
     return
   }
-  // 同 seq 同 from 只处理一次（同一 from 同主题多个 subid 会各收一帧，避免重复注入/重复投递）；
-  // 无 from（如发布事件/账户主题广播）时退回 subid 维度。
+  // 同 seq 同 from 只处理一次（同一 from 同主题多个 subid 不会重复注入/重复投递）；
+  // 无 from 时退回 subid 维度。
   const dedupeKey = from ? `${seq}|${from}` : `${seq}|${subid}`
   if (!rememberSeen(dedupeKey)) {
     return
   }
   if (seq > lastSeq) {
     lastSeq = seq
-    lastEventId = String(seq)
   }
   const frame: SomeEventFrame = {
     seq,
@@ -532,138 +448,21 @@ const handleFrameData = async (payload: unknown): Promise<void> => {
   }
 }
 
-const connectEventsStream = async (): Promise<void> => {
-  const session = eventsSessionReady()
-  if (!session) {
-    return
-  }
-  if (activeStream && activeStream.token === session.token && activeStream.generation === generation) {
-    return
-  }
-  if (activeStream) {
-    const previous = activeStream
-    activeStream = null
-    try {
-      previous.controller.abort()
-    } catch {
-      // ignore
-    }
-  }
-  if (lastEventAccountId !== session.accountId) {
-    lastEventId = null
-    lastSeq = 0
-    lastEventAccountId = session.accountId
-    seenEventKeys.clear()
-    seenOrder.length = 0
-  }
-  const controller = new AbortController()
-  const streamGen = generation
-  const stream: ActiveStream = { controller, token: session.token, generation: streamGen }
-  activeStream = stream
-  useSomeEvents.setState({ connecting: true, lastError: null, connected: false })
-  try {
-    const response = await openEventStream({
-      token: session.token,
-      signal: controller.signal,
-      ...(lastEventId ? { lastEventId } : {}),
-      ...(lastSeq > 0 ? { since: lastSeq } : {}),
-    })
-    if (streamGen !== generation || activeStream !== stream) {
-      try {
-        response.body?.cancel().catch(() => {})
-      } catch {
-        // ignore
-      }
-      return
-    }
-    useSomeEvents.setState({ connected: true, connecting: false, retryAttempt: 0 })
-    // 连接建立时同步服务端订阅列表（恢复 miniapp from 映射），并确保跨会话全局订阅存在
-    void querySub()
-      .catch(() => {})
-      .finally(() => {
-        void ensureSessionInboxSubscription()
-        // P1-2：SSE（重）连接成功 → 对方可能已上线，补发未送达的 DM 续写日志
-        void import('../dm/service.js')
-          .then((dm) => dm.flushPendingStatusLogs())
-          .catch(() => {})
-      })
-    if (!response.body) {
-      throw new Error('事件流响应缺少 body')
-    }
-    for await (const event of readServerSentEvents(response.body, controller.signal)) {
-      if (streamGen !== generation) {
-        break
-      }
-      // 心跳注释帧不会派发事件
-      if (event.data.trim() === '') {
-        continue
-      }
-      let payload: unknown
-      try {
-        payload = JSON.parse(event.data)
-      } catch {
-        continue
-      }
-      // `event: dm-relay` 帧走独立瞬时通道（不落 event_log、无 SSE id 行）：
-      // 绝不进入 handleFrameData，也不更新 lastEventId/lastSeq/seenEventKeys（避免 relaySeq 污染补发游标）；
-      // 只交给 DM 服务（通过 relayBus 注册的 listener，避免循环依赖）。
-      if (event.event === 'dm-relay') {
-        await dispatchDmRelay(payload)
-        continue
-      }
-      if (event.lastEventId) {
-        // 框架自带 id（seq），与 payload 一致；补发以 payload seq 为准
-      }
-      await handleFrameData(payload)
-    }
-    if (streamGen === generation && activeStream === stream && !controller.signal.aborted) {
-      // 服务端正常断开：重连
-      activeStream = null
-      useSomeEvents.setState({ connected: false })
-      scheduleReconnect(streamGen)
-    }
-  } catch (error) {
-    if (controller.signal.aborted || streamGen !== generation) {
-      return
-    }
-    if (activeStream === stream) {
-      activeStream = null
-    }
-    useSomeEvents.setState({
-      connected: false,
-      connecting: false,
-      lastError: eventErrorMessage(error),
-    })
-    // 401 已清本地会话；不重连（等重新登录触发 refreshConnection）
-    if (error && typeof error === 'object' && 'status' in error) {
-      const status = (error as { status?: unknown }).status
-      if (status === 401 || status === 403) {
-        return
-      }
-    }
-    // 401 的 HiveAuthError 带 status=401
-    scheduleReconnect(streamGen)
-  }
-}
+// ---------------------------------------------------------------------------
+// 连接态（本地总线跟随登录/comm 状态；无 SSE）
+// ---------------------------------------------------------------------------
 
 let hadSession = false
 
-/** 根据登录态与配置状态连接或断开 SSE（幂等；可在登录/登出/配置变化时调用） */
+/** 由登录态/通讯状态刷新本地总线状态（幂等；登出/切账号清空账号级订阅与去重） */
 export const refreshConnection = (): void => {
-  const session = eventsSessionReady()
-  if (!session) {
-    if (activeStream) {
-      generation += 1
-      stopEventsStream()
-    } else {
-      clearRetryTimer()
-    }
+  const token = useHiveSession.getState().token
+  const accountId = useHiveSession.getState().account?.id ?? null
+  if (!token || !accountId) {
     if (hadSession) {
-      // 登出/会话失效：清空账号级订阅缓存与游标，避免泄漏给下一个账号
       hadSession = false
       subscriptionCache.clear()
       syncSubscriptionsState()
-      lastEventId = null
       lastSeq = 0
       lastEventAccountId = null
       seenEventKeys.clear()
@@ -671,144 +470,97 @@ export const refreshConnection = (): void => {
       crossSessionSeen.clear()
       crossSessionOrder.length = 0
       crossSessionInFlight.clear()
+      localSeqByAccount.clear()
       useSomeEvents.setState({ lastSeq: null, lastEvent: null, connected: false, connecting: false })
     }
     return
   }
   hadSession = true
-  if (activeStream && activeStream.token === session.token && activeStream.generation === generation) {
-    return
-  }
-  if (activeStream && activeStream.token !== session.token) {
-    // 切账号：重置补发游标与去重
-    generation += 1
-    stopEventsStream()
-    lastEventId = null
+  if (lastEventAccountId !== accountId) {
     lastSeq = 0
-    lastEventAccountId = null
+    lastEventAccountId = accountId
     seenEventKeys.clear()
     seenOrder.length = 0
     subscriptionCache.clear()
     syncSubscriptionsState()
   }
-  void connectEventsStream()
+  ensureInboxSubscriptionLocal()
+  useSomeEvents.setState({ connected: true, connecting: false })
 }
 
-let sessionInboxPromise: Promise<boolean> | null = null
-
-/**
- * 确保全局跨会话订阅存在（subid=session-inbox, from=session:inbox, topic=session:inbox）：
- * 只创建一个；已存在（本地缓存/服务端查询命中）不重复创建；409 E_SUBSCRIPTION_EXISTS 忽略；
- * 登录/连接就绪后调用，登出不清除服务端订阅（重连后仍命中已有订阅）。
- */
-export const ensureSessionInboxSubscription = (): Promise<boolean> => {
-  if (sessionInboxPromise) {
-    return sessionInboxPromise
-  }
-  if (!eventsSessionReady()) {
-    return Promise.resolve(false)
-  }
+const ensureInboxSubscriptionLocal = (): boolean => {
   if (subscriptionCache.has(SESSION_INBOX_SUBID)) {
-    return Promise.resolve(true)
+    return true
   }
-  sessionInboxPromise = (async () => {
-    try {
-      let existing: TradeSubscription[] = []
-      try {
-        existing = await querySub()
-      } catch {
-        // querySub 失败（网络/未就绪）仍继续尝试创建订阅；创建失败再整体失败
-        existing = subscriptionCache.has(SESSION_INBOX_SUBID)
-          ? [subscriptionCache.get(SESSION_INBOX_SUBID) as TradeSubscription]
-          : []
-      }
-      if (existing.some((item) => item.subid === SESSION_INBOX_SUBID)) {
-        const found = existing.find((item) => item.subid === SESSION_INBOX_SUBID)
-        if (found) {
-          cacheSubscription(found)
-          syncSubscriptionsState()
-        }
-        return true
-      }
-      try {
-        const created = await createEventSubscription({
-          subid: SESSION_INBOX_SUBID,
-          from: SESSION_INBOX_FROM,
-          topic: SESSION_INBOX_TOPIC,
-        })
-        cacheSubscription(created.subscription)
-        syncSubscriptionsState()
-        return true
-      } catch (error) {
-        const code =
-          error && typeof error === 'object' && 'code' in error
-            ? (error as { code?: unknown }).code
-            : undefined
-        if (code === 'E_SUBSCRIPTION_EXISTS') {
-          // 409：同 subid 已存在但来源不同 → 复用本地已知的 inbox 订阅信息
-          cacheSubscription({
-            subid: SESSION_INBOX_SUBID,
-            from: SESSION_INBOX_FROM,
-            topic: SESSION_INBOX_TOPIC,
-            createdAt: new Date().toISOString(),
-          })
-          syncSubscriptionsState()
-          return true
-        }
-        return false
-      }
-    } catch {
-      return false
-    } finally {
-      sessionInboxPromise = null
-    }
-  })()
-  return sessionInboxPromise
+  cacheSubscription({
+    subid: SESSION_INBOX_SUBID,
+    from: SESSION_INBOX_FROM,
+    topic: SESSION_INBOX_TOPIC,
+    createdAt: new Date().toISOString(),
+  })
+  syncSubscriptionsState()
+  return true
+}
+
+/** 确保全局跨会话订阅存在（本地内存表，幂等；不可取消） */
+export const ensureSessionInboxSubscription = (): Promise<boolean> => {
+  ensureInboxSubscriptionLocal()
+  return Promise.resolve(true)
+}
+
+export const resetEventsState = () => {
+  lastSeq = 0
+  lastEventAccountId = null
+  seenEventKeys.clear()
+  seenOrder.length = 0
+  subscriptionCache.clear()
+  crossSessionSeen.clear()
+  crossSessionOrder.length = 0
+  crossSessionInFlight.clear()
+  localSeqByAccount.clear()
+  useSomeEvents.setState({
+    connected: false,
+    connecting: false,
+    lastSeq: null,
+    lastEventAt: null,
+    lastError: null,
+    retryAttempt: 0,
+    subscriptions: [],
+    lastEvent: null,
+  })
 }
 
 export const startEventsBridge = (): (() => void) => {
-  if (typeof window === 'undefined') {
-    return () => {}
-  }
   const onStateChange = () => {
     refreshConnection()
   }
   const unsubscribeHive = useHiveSession.subscribe(onStateChange)
-  const unsubscribeRuntime = useRuntimeConfig.subscribe(onStateChange)
+  const unsubscribeComm = useCommStore.subscribe(onStateChange)
   refreshConnection()
   return () => {
     unsubscribeHive()
-    unsubscribeRuntime()
-    generation += 1
-    stopEventsStream()
+    unsubscribeComm()
   }
 }
 
-/** 手动重连（UI 重试按钮） */
+/** 手动刷新本地总线状态（原 SSE 重连按钮；本地总线无网络连接，幂等） */
 export const reconnectEvents = async (): Promise<void> => {
-  generation += 1
-  stopEventsStream()
-  clearRetryTimer()
-  await connectEventsStream()
+  refreshConnection()
 }
 
 export const getEventsSnapshot = () => useSomeEvents.getState()
 
-// ---------------------------------------------------------------------------
 // 对外 someevents API
-// ---------------------------------------------------------------------------
-
 export const someevents = {
   sub,
   querySub,
   unSub,
   publish,
-  /** 当前本地缓存的订阅 */
-  list: (): TradeSubscription[] => [...subscriptionCache.values()],
+  /** 当前本地订阅 */
+  list: (): SomeEventSubscription[] => [...subscriptionCache.values()],
   connect: reconnectEvents,
   disconnect: () => {
-    generation += 1
-    stopEventsStream()
+    refreshConnection()
   },
   reset: resetEventsState,
   getState: getEventsSnapshot,
@@ -816,13 +568,13 @@ export const someevents = {
   routeCrossSessionMessage,
 }
 
-// 模块加载即根据登录/配置状态建立监听（若运行时已就绪则立即连接）
+// 模块加载即挂登录态监听
 if (typeof window !== 'undefined') {
   startEventsBridge()
 }
 
 // ---------------------------------------------------------------------------
-// WebMCP 工具：someevents_*
+// WebMCP 工具：someevents_*（本地事件总线）
 // ---------------------------------------------------------------------------
 
 const JSON_SCHEMA = { type: 'object' as const }
@@ -838,7 +590,7 @@ export const registerSomeEventsTools = (): void => {
     name: 'someevents_sub',
     source: 'events',
     description:
-      '订阅事件主题（POST /api/chat/events/subscriptions）。from 为会话 id（chatSession.id）或 miniapp:<appId>；topic 如 product:<productId>:orders、order:<orderId>、account:<accountId>、session:<...>。同 subid 幂等。返回订阅对象。',
+      '创建本地事件订阅（纯本地内存，无服务端请求）：from 为会话 id（chatSession.id）或 miniapp:<appId>；topic 如 product:<productId>:orders、order:<orderId>、account:<accountId>、session:<...>。同 subid 幂等。返回订阅对象。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -862,7 +614,7 @@ export const registerSomeEventsTools = (): void => {
   registerTool({
     name: 'someevents_query_sub',
     source: 'events',
-    description: '查询当前账号的事件订阅列表（可按 from 过滤）。返回 {items,total}。',
+    description: '查询当前账号的本地事件订阅列表（可按 from 过滤）。返回 {items,total}。',
     inputSchema: {
       type: 'object',
       properties: { from: { type: 'string', maxLength: 128 } },
@@ -877,7 +629,7 @@ export const registerSomeEventsTools = (): void => {
   registerTool({
     name: 'someevents_unsub',
     source: 'events',
-    description: '取消一个事件订阅（DELETE /api/chat/events/subscriptions/{subid}?from=）；不存在也返回 ok；全局 session-inbox 订阅不可取消（FORBIDDEN）。',
+    description: '取消一个本地事件订阅（不存在也返回 ok）；全局 session-inbox 订阅不可取消（FORBIDDEN）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -898,7 +650,7 @@ export const registerSomeEventsTools = (): void => {
   registerTool({
     name: 'someevents_list',
     source: 'events',
-    description: '列出本地缓存的订阅（同步服务端列表前可先调用 someevents_query_sub）。返回 {items,total,connected,lastSeq}。',
+    description: '列出本地事件的订阅（本地内存表）。返回 {items,total,connected,lastSeq}。',
     inputSchema: JSON_SCHEMA,
     annotations: { readOnlyHint: true },
     execute: async () => {
@@ -916,7 +668,7 @@ export const registerSomeEventsTools = (): void => {
     name: 'someevents_publish',
     source: 'events',
     description:
-      '向本人 session 主题发布事件（POST /api/chat/events/publish；topic 必须以 session: 开头，data 为任意 JSON ≤32KB）。返回 {event:{seq,topic,data,createdAt}}。',
+      '向本人 session 主题本地发布事件（无服务端请求；topic 必须以 session: 开头，data 为任意 JSON ≤32KB）。本地订阅者与投递目标（session:inbox / miniapp / 会话注入）即时收到。返回 {event:{seq,topic,data,createdAt}}。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -936,31 +688,19 @@ export const registerSomeEventsTools = (): void => {
 
 export type { WebMcpToolOutcome }
 
-/** 测试/调试：把 SSE 帧直接喂给分发器（不经过网络） */
-export const __handleLiveFrameForTest = handleFrameData
-
-/** 测试/调试：按 SSE event 名分发（event='dm-relay' 走 DM listener；其它走 handleFrameData） */
-export const __dispatchServerSentEventForTest = async (
-  event: { event: string; data: string; lastEventId?: string }
-): Promise<{ route: 'dm-relay' | 'frame' | 'ignored' }> => {
-  if (event.data.trim() === '') {
-    return { route: 'ignored' }
+/** 测试/调试：把事件帧直接喂给本地分发器（等价于本地 publish/投递） */
+export const __handleLiveFrameForTest = async (payload: unknown): Promise<void> => {
+  // 测试帧可能不带 createdAt；按 seq 补默认时间戳
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    const record = payload as Record<string, unknown>
+    if (typeof record.createdAt !== 'string' && typeof record.seq === 'number') {
+      await dispatchLocalFrame({ ...record, createdAt: new Date(record.seq).toISOString() })
+      return
+    }
   }
-  let payload: unknown
-  try {
-    payload = JSON.parse(event.data)
-  } catch {
-    return { route: 'ignored' }
-  }
-  if (event.event === 'dm-relay') {
-    await dispatchDmRelay(payload)
-    return { route: 'dm-relay' }
-  }
-  await handleFrameData(payload)
-  return { route: 'frame' }
+  await dispatchLocalFrame(payload)
 }
 
-export { setDmRelayListener, hasDmRelayListener }
 
 // 模块加载即注册 someevents_* 工具（幂等；ui/小程序/AI 共用同一注册表）
 registerSomeEventsTools()

@@ -96,20 +96,19 @@ const server = createServer((req, res) => {
     if (pathname === '/api/chat/public-config') {
       return json(res, 200, { enabled: true, baseUrl: `${ORIGIN}/v1`, model: 'mock-model', models: ['mock-model'] })
     }
-    if (pathname === '/api/chat/trade/me') {
+    if (pathname === '/api/chat/points/me') {
       return json(res, 200, {
         account: A_ACCOUNT,
         points: { balanceCents: 1000, groupKey: 'normal', groupName: '普通组', concurrency: 4 },
-        trade: { keyRegistered: false },
       })
     }
-    if (pathname.startsWith('/api/chat/trade/') || pathname.startsWith('/api/chat/dm/')) {
-      return json(res, 200, { items: [], total: 0, online: false, delivered: false })
+    if (pathname === '/api/chat/points/intents' || pathname === '/api/chat/points/ledger') {
+      return json(res, 200, { items: [], total: 0 })
     }
-    if (pathname.startsWith('/api/chat/events/')) {
-      return json(res, 200, { items: [] })
+    if (pathname === '/api/chat/users') {
+      return json(res, 200, { items: [], total: 0 })
     }
-    if (pathname.startsWith('/api/chat/message-keys') || pathname.startsWith('/api/chat/')) {
+    if (pathname.startsWith('/api/chat/')) {
       return json(res, 200, { ok: true })
     }
     return json(res, 404, { code: 'NOT_FOUND', message: 'mock: not found' })

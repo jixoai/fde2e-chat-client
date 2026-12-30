@@ -1,17 +1,25 @@
 /**
- * IndexedDB `fde2e-dm:<ownerAccountId>`（v1，按登录账号分库）：contacts / threads / messages / logs / inbox。
+ * IndexedDB `fde2e-dm:<ownerAccountId>`（v1，按登录账号分库）：contacts / threads / messages / logs / inbox / handshakes。
  *
- * - contacts：key accountId（联系人本地目录，服务端不存关系）
+ * - contacts：key accountId（联系人本地目录 + 本次配对公钥 + 交易密码 KEK 包裹私钥；服务端不存关系）
  * - threads：key accountId（每个联系人一条线程，未读/最近消息时间）
  * - messages：key id，索引 threadId、createdAt
  * - logs：key `messageId:seq`，索引 messageId（签名日志链记录 + delivered 投递标记）
  * - inbox：key id（锁定状态下收到的待处理 relay 帧，解锁后 processPendingInbox 处理）
+ * - handshakes：key accountId（进行中的握手：[A 侧] 待收 contact.accept 的临时密钥对与记录；[B 侧] 待确认/已同意记录）
  *
  * 正文明文仅存本地 IndexedDB（E2EE 针对传输与对端；删除/撤回时清空正文）。
  */
 import { openDB, type IDBPDatabase } from 'idb'
 import { getHiveToken, useHiveSession } from '../hive.js'
-import type { DmContact, DmInboxItem, DmMessage, DmThread, StoredDmLog } from './types.js'
+import type {
+  DmContact,
+  DmHandshakeRecord,
+  DmInboxItem,
+  DmMessage,
+  DmThread,
+  StoredDmLog,
+} from './types.js'
 
 /**
  * P1-4：按登录账号分库 `fde2e-dm:<ownerAccountId>`，同一浏览器切换账号互不可见。
@@ -39,6 +47,7 @@ type DmDB = {
   messages: { key: string; value: DmMessage }
   logs: { key: string; value: StoredDmLog }
   inbox: { key: string; value: DmInboxItem }
+  handshakes: { key: string; value: DmHandshakeRecord }
 }
 
 // 按 client + 登录账号维度缓存连接：
@@ -76,6 +85,9 @@ export const getDmDB = (): Promise<IDBPDatabase<DmDB>> => {
       }
       if (!db.objectStoreNames.contains('inbox')) {
         db.createObjectStore('inbox', { keyPath: 'id' })
+      }
+      if (!db.objectStoreNames.contains('handshakes')) {
+        db.createObjectStore('handshakes', { keyPath: 'accountId' })
       }
     },
   }).catch((error: unknown) => {
@@ -208,4 +220,26 @@ export const dbPutInbox = async (item: DmInboxItem): Promise<void> => {
 export const dbDeleteInbox = async (id: string): Promise<void> => {
   const db = await getDmDB()
   await db.delete('inbox', id)
+}
+
+// handshakes ----------------------------------------------------------------
+
+export const dbGetHandshake = async (accountId: string): Promise<DmHandshakeRecord | undefined> => {
+  const db = await getDmDB()
+  return db.get('handshakes', accountId)
+}
+
+export const dbGetAllHandshakes = async (): Promise<DmHandshakeRecord[]> => {
+  const db = await getDmDB()
+  return db.getAll('handshakes')
+}
+
+export const dbPutHandshake = async (record: DmHandshakeRecord): Promise<void> => {
+  const db = await getDmDB()
+  await db.put('handshakes', record)
+}
+
+export const dbDeleteHandshake = async (accountId: string): Promise<void> => {
+  const db = await getDmDB()
+  await db.delete('handshakes', accountId)
 }

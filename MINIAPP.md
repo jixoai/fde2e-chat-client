@@ -416,10 +416,11 @@ never restricted by the iframe whitelist):
   may call only its own DOM/semantic tools:
   - Allowed: `html_*` (DOM tools) and `app_*` (only the semantic tools of the caller
     instance's own appId/actions).
-  - Forbidden: all `trade_*` (including `trade_publish`, `trade_order_decrypt`,
-    `trade_order_read_delivery`, `trade_create_product`), all `someevents_*` (including
-    `query_sub`/`list`/`unsub`/`sub`), all `miniapp_*`, `session_*`, and any other
-    custom/future tool. They return `{ error: 'FORBIDDEN' }` and never execute.
+  - Forbidden: all `trade_*` (including `trade_order_decrypt`,
+    `trade_order_read_delivery`, `trade_create_product`, `trade_browse_products`), all
+    `someevents_*` (including `query_sub`/`list`/`unsub`/`sub`), all `contacts_*`/`dm_*`,
+    all `miniapp_*`, `session_*`, and any other custom/future tool. They return
+    `{ error: 'FORBIDDEN' }` and never execute.
   - Cross-instance isolation: iframe `html_*`/`app_*` calls are routed by the caller's
     bound `instanceId`; calling another instance's `app_*` returns `FORBIDDEN`, and a
     missing/invalid caller instance returns `HTML_APP_UNAVAILABLE`.
@@ -427,27 +428,32 @@ never restricted by the iframe whitelist):
     instance's own `app_*` tools are returned (e.g. an app with 7 DOM tools + 8 actions
     sees 15 tools); no trade/events/manager/session tools are shown.
   - The AI tool loop (`executeTool` without `iframe: true`) is not subject to this
-    whitelist and continues to see all tools. Global registry: 24 `trade_*` + 5
+    whitelist and continues to see all tools. Global registry: 21 `trade_*` + 5
     `someevents_*` + 14 `miniapp_*` (`list/get/create/update/delete/run/stop/list_running`
-    + `read_metadata/read_lines/replace/insert/append/screenshot`) + 5 `session_*` + 7
-    `html_*` + 5 `contacts_*` + 10 `dm_*` = **70 tools** with `html_*`, **63** without the
-    `html_*` registrations (`trade-registry-probe` expects 63; `agent-runtime-probe`
-    expects 70 including `html_*`, `contacts_*` and `dm_*`).
+    + `read_metadata/read_lines/replace/insert/append/screenshot`) + 5 `session_*`
+    (incl. `session_request_user_input`) + 7 `html_*` + 8 `contacts_*` + 10 `dm_*`
+    = **70 tools** with `html_*`, **63** without the `html_*` registrations
+    (`trade-registry-probe` expects 63; `agent-runtime-probe` expects 70 including
+    `html_*`, `contacts_*` and `dm_*`). Zero-storage v1 removed the old trade key/event
+    tools (`trade_register_key`/`trade_rotate_key`/`trade_subscribe`/
+    `trade_query_subscriptions`/`trade_unsubscribe`/`trade_publish`).
 
 ### Cross-session inbox (`session:inbox`)
 
-Every signed-in client keeps exactly one global event subscription
-`subid=session-inbox, from=session:inbox, topic=session:inbox` (created once, reused if
-already present, ignored on `409 E_SUBSCRIPTION_EXISTS`). `session_send_message`
-publishes `{ type: 'session.message', toSessionId, fromSessionId, text, messageId }` to
-`session:inbox` whenever signed in (not gated on SSE `connected`) and always falls back
-to local routing with the same payload; delivery is deduplicated by `messageId`
-(including concurrent in-flight duplicates). The target session (loaded
-on demand) receives a `role=user` message with `name = session:<fromSessionId>` and body
-`[FROM session:<fromSessionId>]\n<text>`, which triggers a normal AI reply. A busy target
-returns `SESSION_BUSY` without interrupting its current turn. The global subscription also
-appears in the trade panel's Subscriptions tab (`from=session:inbox`) and cannot be
-removed (`someevents_unsub` returns `FORBIDDEN` for `session-inbox`).
+`someevents` is a **local event bus only** (zero-storage v1): no `/api/chat/events/*`
+HTTP calls, no SSE stream, no server-side subscription persistence. Each signed-in
+client keeps exactly one global in-memory subscription
+`subid=session-inbox, from=session:inbox, topic=session:inbox`. `session:inbox` frames are
+routed locally through `routeCrossSessionMessage`. `session_send_message` publishes
+`{ type: 'session.message', toSessionId, fromSessionId, text, messageId }` to
+`session:inbox` and always falls back to local routing with the same payload; delivery is
+deduplicated by `messageId` (including concurrent in-flight duplicates). The target
+session (loaded on demand) receives a `role=user` message with
+`name = session:<fromSessionId>` and body `[FROM session:<fromSessionId>]\n<text>`, which
+triggers a normal AI reply. A busy target returns `SESSION_BUSY` without interrupting its
+current turn. The global subscription also appears in the trade panel's Subscriptions tab
+(`from=session:inbox`) and cannot be removed (`someevents_unsub` returns `FORBIDDEN` for
+`session-inbox`).
 
 ## Message types (host ↔ iframe)
 
@@ -713,23 +719,27 @@ Post-quantum end-to-end messaging and contacts live in `src/services/e2ee/` and
 - Algorithm suite: **ML-KEM-768** (KEM) + **ML-DSA-65** (signatures) + **SHA3-256** +
   **HKDF-SHA3-256** + **AES-256-GCM** (`@noble/post-quantum` 0.8.1 / `@noble/hashes`
   2.5.1; P-256 and `@noble/curves` removed — zero compatibility).
-- Key derivation (trade password is the single E2EE password; trade and messages share
-  one identity/key pair):
-  `seed = PBKDF2-HMAC-SHA256(password, "fde2e-e2ee-v2:" + accountId, 600000, 32)` →
-  `kemSeed = HKDF-SHA3-256(seed, salt=accountId, info="fde2e-e2ee-kem-seed-v2", 64)` →
-  `ml_kem768.keygen(kemSeed)` (1184B pub / 2400B secret) and
-  `signSeed = HKDF-SHA3-256(seed, salt=accountId, info="fde2e-e2ee-sign-seed-v2", 32)` →
-  `ml_dsa65.keygen(signSeed)` (1952B pub / 4032B secret);
-  `keyFingerprint = base64url(sha3_256(kemPub || signPub)[:16])` (22 chars).
+- Per-contact pairing keys (zero-storage v1): each handshake generates a **fresh random**
+  ML-KEM-768 + ML-DSA-65 key pair (`generateKeyPair`, not password-derived); the local
+  private key is wrapped with a KEK derived from the local trade password
+  (`PBKDF2-HMAC-SHA256(password, "fde2e-local-vault-v1:" + accountId, 600000, 32)`,
+  AES-256-GCM) and stored in IndexedDB `fde2e-dm:<ownerAccountId>.contacts`
+  (`wrappedKemSecretKey`/`wrappedSignSecretKey`); deleting a contact deletes the key and
+  re-adding generates a new pair. `keyFingerprint = base64url(sha3_256(kemPub || signPub)[:16])`.
+- Trade password: local confirmation only (`PBKDF2-HMAC-SHA256` verifier stored in
+  localStorage `chat-demo:trade-verifier` keyed by accountId; no server key registration
+  and no server-side signing).
 - Envelope (all base64url, no padding): `{v, alg:"MLKEM768-HKDF-SHA3-AES256GCM",
   kemCt:<1088B>, iv:<12B>, ct:<GCM ct+tag>}`; `salt = kemCt || recipientKemPub`;
   `kek = HKDF-SHA3-256(sharedSecret, salt, info, 32)`; AES-GCM AAD = `info`.
   Purpose `trade`: `v=2`, info `fde2e-trade-envelope-v2`, JSON ≤64KB.
   Purpose `dm`: `v=1`, info `fde2e-dm-v1`, JSON ≤5.5MB (fits a ≤4MB miniapp HTML).
 - Signatures: ML-DSA-65 deterministic 3309B (`extraEntropy:false`), canonical strings
-  `fde2e-trade-confirm-v2\n…` and `fde2e-trade-rotate-v2\n…` shared with Hive.
-- Shared keyring (`src/services/e2ee/keySession.ts`): unlocked secrets live in memory
-  only; trade store sets/clears it on unlock/lock/account switch/logout.
+  `fde2e-contact-hello-v1\n<fromAccountId>\n<toAccountId>\n<nonce>\n<kemPub>\n<signPub>`
+  and `fde2e-contact-accept-v1\n<toAccountId>\n<fromAccountId>\n<nonce>\n<kemPub>\n<signPub>`
+  plus DM log chain `fde2e-dm-log-v1`; old trade confirm/rotate canonical strings removed.
+- Vault session (`src/services/e2ee/vaultSession.ts`): unlocked KEK lives in memory only;
+  trade store sets/clears it on unlock/lock/account switch/logout.
 
 ### Message log hash chain
 
@@ -754,23 +764,26 @@ unknown signers and bad signatures; receiver applies state only after verificati
   (`html` ≤4MB; invalid HTML is rejected on receive: state `failed`,
   `failedReason:'INVALID_MINIAPP'`, no body stored; valid miniapps are validated,
   injected and imported into the local `fde2e-miniapp` library).
-- HTTP (`src/services/dm/api.ts`, chat Bearer): `POST /api/chat/message-keys`,
-  `PUT /api/chat/message-keys`, `GET /api/chat/message-keys/{accountId}` (404
-  `E_KEY_NOT_REGISTERED`), `POST /api/chat/dm/relay` (frame compact JSON ≤6MB, body
-  ≤8MB; client pre-checks 5.5MB → `DM_FRAME_TOO_LARGE`), `GET /api/chat/dm/online`.
-- Relay semantics: `POST /api/chat/dm/relay` returns `{delivered,online,reason?}`;
-  offline/dropped marks the message `failed` (`failedReason` `OFFLINE`/`DROPPED`) and
-  keeps it locally; `retryMessage` resends the same messageId/anchor plus undelivered
-  follow-up logs. Online sends stay `sending` until `dm.ack` (8s → `failed`/`NO_ACK`).
-  `markThreadRead` appends `read` logs to inbound messages and relays `dm.read`.
-- SSE routing: `someevents` dispatches `event: dm-relay` frames directly to the DM
-  listener (`src/services/dm/relayBus.ts`) and **never** feeds them to
-  `handleFrameData` or updates `lastEventId`/`lastSeq`/`seenEventKeys`.
-- Contacts & identity QR: `addContact` accepts a QR payload
-  (`{v:1,kind:'fde2e-contact',accountId,username,displayName?,publicKeyEnc,publicKeySign,
-  keyFingerprint}`, fingerprint validated locally) or `accountId`/`username`
-  (lookup + message-keys). `getOwnContactCard()` returns the card plus `payload`
-  (public keys only); render with `qrcode-generator` in the UI.
+- Transport (`src/services/comm/`): single WebSocket `GET /api/chat/ws` (`__COMM_ORIGIN__`
+  → ws/wss), first frame `{type:'hello', token}` (chat Bearer), automatic reconnect with
+  exponential backoff, reqId routing, `relay` / `channel.publish` / `channel.subscribe` /
+  `host.register` + `host.request` dispatch. Old `/api/chat/message-keys*`,
+  `/api/chat/dm/relay`, `/api/chat/dm/online` HTTP endpoints are deleted.
+- Relay semantics: `sendRelay(toAccountId, frame)` resolves with
+  `{delivered,online,reason?}`; offline/dropped marks the message `failed`
+  (`failedReason` `OFFLINE`/`DROPPED`) and keeps it locally; `retryMessage` resends the
+  same messageId/anchor plus undelivered follow-up logs. Online sends stay `sending` until
+  `dm.ack` (8s → `failed`/`NO_ACK`). `markThreadRead` appends `read` logs to inbound
+  messages and relays `dm.read`.
+- Contacts & identity QR (WeChat-style): QR/name card carries only the account link
+  `<origin>/#/add?u=<username>` (no public key). `addContact` resolves username via
+  `/api/chat/users?q=`, generates a fresh random key pair, relays signed
+  `contact.hello`; peer accepts online with `contact.accept` (`kemCt` confirmation +
+  signed) or `contact.reject`; both sides compute
+  `SAS = base64url(sha3_256(A.kemPub || B.kemPub || nonce)[:4])`; offline →
+  `E_CONNECT_OFFLINE` (「对方不在线，通道建立失败」). Private keys are KEK-wrapped into
+  local contacts; removeContact deletes them. `getOwnContactCard()` returns
+  `{accountId, username, link, payload, registered}` (account link only).
 - Locked inbox: while the keyring is locked, incoming frames are stored in `inbox`
   (deduped) and processed by `processPendingInbox()` when the keyring unlocks
   (automatically subscribed). `useDmStore` exposes
@@ -782,7 +795,41 @@ unknown signers and bad signatures; receiver applies state only after verificati
 Sources `'contacts'` and `'dm'` are AI/host callable only; iframe calls are FORBIDDEN
 (whitelist stays html_ + own app_ only; `getToolSummaries({forIframe})` hides them).
 Tools: `contacts_list`, `contacts_get`, `contacts_add`, `contacts_remove`,
-`contacts_my_card`, `dm_list_threads`, `dm_get_messages`, `dm_send_message`,
-`dm_send_miniapp`, `dm_mark_read`, `dm_edit_message`, `dm_delete_message`,
-`dm_recall_message`, `dm_retry_message`, `dm_get_status`. Results are JSON strings
-clamped to 8KB by the registry and never include secrets or passwords.
+`contacts_my_card`, `contacts_pending`, `contacts_accept`, `contacts_reject`,
+`dm_list_threads`, `dm_get_messages`, `dm_send_message`, `dm_send_miniapp`,
+`dm_mark_read`, `dm_edit_message`, `dm_delete_message`, `dm_recall_message`,
+`dm_retry_message`, `dm_get_status`. Results are JSON strings clamped to 8KB by the
+registry and never include secrets or passwords.
+
+## Zero-storage points, local trade, host gateway (zero-storage-comm)
+
+- Points API (`src/services/trade/api.ts`, chat Bearer): `GET /api/chat/points/me`,
+  `/api/chat/points/transfers`, `POST /api/chat/points/transfers/{id}/confirm|cancel`,
+  `GET /api/chat/points/intents`, `GET /api/chat/points/ledger`, `GET /api/chat/users?q=`.
+  Old `/api/chat/trade/*`, `/api/chat/events/*`, `/api/chat/message-keys*`,
+  `/api/chat/dm/*` deleted (Alpha zero compatibility).
+- Local products/orders (`chat-demo` IndexedDB v12, `src/services/chat/schema.ts`,
+  `src/services/trade/tradeDb.ts`): stores `products`, `orders`, `deliveries`,
+  `goodsKeys`. Product `{id,name,description,priceCents,inputSchema,status,createdAt,
+  updatedAt,kemPub}`; mall key is a random ML-KEM-768 pair wrapped by the trade-password
+  KEK (`goodsKeys`); order records carry `role`, `buyerKemPub`, `buyerInputCipher`,
+  `wrappedBuyerKemSecretKey`, `deliveryCipher`.
+- Seller subdomain host gateway (`src/services/trade/hostGateway.ts`, `USER_HOST_TEMPLATE`
+  → `__USER_HOST_TEMPLATE__`, default `https://{username}.user.chat.fde2e.com`):
+  `GET /goods/` (active items incl. `publicKeyEnc`), `GET /goods/{id}`, `OPTIONS`
+  (204 CORS `Access-Control-Allow-Origin: *`), `POST /goods/{id}/orders` (202/201
+  `{order:{orderId,accepted:true}}`, writes local seller order). Seller offline → 503
+  `E_SELLER_OFFLINE`; purchase flow: buyer encrypts input to seller `kemPub` → POST order
+  → payment intent (`points/transfers` kind=payment refId=orderId) → confirm layer
+  (local trade password verifier) → `POST .../confirm` → relay `order.paid` to seller →
+  seller delivers encrypted to `buyerKemPub` via relay `order.deliver` → buyer decrypts
+  and order completes.
+- `trade_*` WebMCP tools (21): `trade_get_me`, `trade_lookup_user`, `trade_get_user`,
+  `trade_request_set_password`, `trade_unlock`, `trade_initiate_transfer`,
+  `trade_initiate_payment`, `trade_cancel_intent`, `trade_list_intents`,
+  `trade_get_intent`, `trade_list_ledger`, `trade_list_products`,
+  `trade_browse_products`, `trade_get_product`, `trade_create_product`,
+  `trade_unlist_product`, `trade_list_orders`, `trade_get_order`, `trade_order_decrypt`,
+  `trade_order_deliver`, `trade_order_read_delivery`. All are AI-only (iframe FORBIDDEN).
+- Config defines (rspack `createConfig`): `__COMM_ORIGIN__` (env `COMM_ORIGIN`, default
+  empty = `__HIVE_API_ORIGIN__`) and `__USER_HOST_TEMPLATE__` (env `USER_HOST_TEMPLATE`).

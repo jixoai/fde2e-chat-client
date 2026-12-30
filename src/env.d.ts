@@ -20,6 +20,12 @@ declare const __CHAT_CONFIG_URL__: string
 /** Hive API origin（chat 登录与专属 Key 接口）；空串禁用 Hive 登录，见 rspack.config.ts */
 declare const __HIVE_API_ORIGIN__: string
 
+/** 通讯 origin（WS/relay 域名推导）；空串=同 __HIVE_API_ORIGIN__，见 rspack.config.ts */
+declare const __COMM_ORIGIN__: string
+
+/** 用户子域模板（`{username}` 占位），默认 https://{username}.user.chat.fde2e.com，见 rspack.config.ts */
+declare const __USER_HOST_TEMPLATE__: string
+
 /** Prism 语言包通过副作用注册到全局 Prism */
 declare module 'prismjs/components/*' {}
 

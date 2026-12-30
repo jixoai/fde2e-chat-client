@@ -36,6 +36,8 @@ export * as hive from '../src/services/hive.js'
 export * as miniappManager from '../src/services/miniapp/managerTools.js'
 export * as sessionToolsMod from '../src/services/chat/sessionTools.js'
 export * as dmTools from '../src/services/dm/tools.js'
+export * as idbMock from './__idb-mock.js'
+export * as tradeDb from '../src/services/trade/tradeDb.js'
 `
 )
 
@@ -81,6 +83,7 @@ if (typeof globalThis.window === 'undefined') {
 }
 const mod = await import(pathToFileURL(path.join(outDir, 'scripts', '__registry-probe-entry.js')).href)
 const { registry, tradeTools, someevents, bridge, miniappManager, sessionToolsMod, dmTools } = mod
+mod.idbMock.__resetIdb()
 // 注册小程序管理工具与后台会话工具（chat store 的 initToolRegistry 在浏览器里会注册它们）
 miniappManager.registerMiniAppManagerTools()
 sessionToolsMod.registerSessionTools()
@@ -91,8 +94,8 @@ process.on('exit', () => {
   rmSync(entry, { force: true })
 })
 
-// 1. 垫片注册语义：trade_* (24) + someevents_* (5) + miniapp_* (14: 8 管理 + read_metadata/read_lines/replace/insert/append/screenshot) + session_* (5) + contacts_* (5) + dm_* (10) = 63
-assert.equal(registry.getRegisteredTools().length, 63, "trade(24)+someevents(5)+miniapp(14)+session(5)+contacts(5)+dm(10) tools registered")
+// 1. 垫片注册语义：trade_* (21) + someevents_* (5) + miniapp_* (14) + session_* (5) + contacts_* (8) + dm_* (10) = 63
+assert.equal(registry.getRegisteredTools().length, 63, "trade(21)+someevents(5)+miniapp(14)+session(5)+contacts(8)+dm(10) tools registered")
 const names = registry.getRegisteredTools().map((t) => t.name)
 for (const name of miniappManager.MINIAPP_MANAGER_TOOL_NAMES) {
   assert.ok(names.includes(name), `missing miniapp tool ${name}`)
@@ -154,7 +157,7 @@ const store = mod.tradeStore
 // 通过篡改 fetch 模拟 /api/chat/trade/transfers，验证 initiate_transfer 打开 confirmDialog
 const originalFetch = globalThis.fetch
 globalThis.fetch = async (url, init) => {
-  if (String(url).endsWith('/api/chat/trade/transfers')) {
+  if (String(url).endsWith('/api/chat/points/transfers')) {
     return new Response(
       JSON.stringify({
         intent: {
@@ -169,26 +172,34 @@ globalThis.fetch = async (url, init) => {
           toDisplayName: 'Bob',
           amountCents: 100,
           memo: '',
-          confirmNonce: 'nonce',
-          canonicalString: 'fde2e-trade-confirm-v2\nintent-1\ntransfer\nacct-a\nacct-b\n100\nnonce',
+          refId: null,
           createdAt: new Date().toISOString(),
           expiresAt: new Date(Date.now() + 600000).toISOString(),
-        },
-        counterparty: {
-          accountId: 'acct-b',
-          username: 'bob',
-          displayName: 'Bob',
-          publicKeyEnc: 'x',
-          publicKeySign: 'y',
-          keyFingerprint: 'z',
         },
       }),
       { status: 201, headers: { 'Content-Type': 'application/json' } }
     )
   }
+  if (String(url).endsWith('/api/chat/points/me')) {
+    return new Response(
+      JSON.stringify({
+        account: { id: 'acct-a', username: 'alice', displayName: 'Alice' },
+        points: { balanceCents: 100, groupKey: 'normal', groupName: '普通组', concurrency: 4 },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )
+  }
+  if (String(url).endsWith('/api/chat/points/intents')) {
+    return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  if (String(url).endsWith('/api/chat/points/ledger')) {
+    return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
   throw new Error('unexpected fetch ' + String(url) + ' ' + (init?.method ?? 'GET'))
 }
-// trade_publish / subscribe also use events API; ensure not called in this probe except transfer
+// 预置账号（points 保持 null，验证发起只打开确认图层不改积分）
+store.useTradeStore.setState({ account: { id: 'acct-a', username: 'alice', displayName: 'Alice' } })
+// 关键约束：发起类工具只创建 pending 并打开确认图层（不调用确认）
 const resultText = await registry.executeTool('trade_initiate_transfer', {
   toAccountId: 'acct-b',
   amountCents: 100,
@@ -209,34 +220,26 @@ const setPw = JSON.parse((await registry.executeTool('trade_request_set_password
 assert.equal(setPw.dialogOpened, true)
 assert.equal(store.useTradeStore.getState().passwordDialog?.mode, 'set')
 
-// 6. 未解锁：trade_order_decrypt 打开解锁对话框并返回 TRADE_LOCKED
-// getTradeOrder -> /api/chat/trade/orders/ord-1
-globalThis.fetch = async (url) => {
-  if (String(url).endsWith('/api/chat/trade/orders/ord-1')) {
-    return new Response(
-      JSON.stringify({
-        order: {
-          id: 'ord-1',
-          productId: 'p1',
-          productName: '测试商品',
-          sellerAccountId: 'acct-a',
-          sellerUsername: 'alice',
-          sellerDisplayName: 'Alice',
-          buyerAccountId: 'acct-b',
-          buyerUsername: 'bob',
-          buyerDisplayName: 'Bob',
-          priceCents: 10,
-          status: 'paid',
-          refIntentId: 'intent-1',
-          buyerInputCipher: { v: 2, alg: 'MLKEM768-HKDF-SHA3-AES256GCM', kemCt: 'x', iv: 'y', ct: 'z' },
-          buyerPublicKeyEnc: 'x',
-          createdAt: new Date().toISOString(),
-        },
-      }),
-      { status: 200, headers: { 'Content-Type': 'application/json' } }
-    )
-  }
-  throw new Error('unexpected fetch ' + String(url))
+// 6. 未解锁：trade_order_decrypt 打开解锁对话框并返回 TRADE_LOCKED（订单存本地 chat-demo.orders）
+{
+  await mod.tradeDb.localPutOrder({
+    id: 'ord-1',
+    productId: 'p1',
+    productName: '测试商品',
+    sellerAccountId: 'acct-a',
+    sellerUsername: 'alice',
+    sellerDisplayName: 'Alice',
+    buyerAccountId: 'acct-b',
+    buyerUsername: 'bob',
+    buyerDisplayName: 'Bob',
+    priceCents: 10,
+    status: 'paid',
+    role: 'seller',
+    buyerKemPub: 'x',
+    buyerInputCipher: { v: 2, alg: 'MLKEM768-HKDF-SHA3-AES256GCM', kemCt: 'x', iv: 'y', ct: 'z' },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  })
 }
 store.closeDialogs()
 const dec = await registry.executeTool('trade_order_decrypt', { orderId: 'ord-1' })
@@ -267,20 +270,20 @@ const resMsg = bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, resu
 assert.deepEqual(resMsg, { requestId: 'r1', ok: true, result: { a: 1 } })
 assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result: { big: 'x'.repeat(70000) } }), null)
 
-// 10. B-P1#1：401 E_TRADE_SIGNATURE_INVALID 不清 Hive 会话，保留错误码
+// 10. 401 区分：业务错误码保留 Hive 会话；E_UNAUTHENTICATED 清会话（新 points API）
 {
   const storageKey = 'chat-demo:hive-token'
   const savedToken = globalThis.localStorage.getItem(storageKey)
   assert.ok(savedToken, 'probe token exists')
   globalThis.fetch = async () =>
-    new Response(JSON.stringify({ code: 'E_TRADE_SIGNATURE_INVALID', message: '签名校验失败' }), {
+    new Response(JSON.stringify({ code: 'E_TRADE_INVALID_STATE', message: '交易状态已变化' }), {
       status: 401,
       headers: { 'Content-Type': 'application/json' },
     })
-  const err = await mod.api.confirmTradeIntent('intent-1', 'bad-sig').catch((e) => e)
-  assert.equal(err.code, 'E_TRADE_SIGNATURE_INVALID')
+  const err = await mod.api.confirmTradeIntent('intent-1').catch((e) => e)
+  assert.equal(err.code, 'E_TRADE_INVALID_STATE')
   assert.notEqual(err.name, 'HiveAuthError')
-  assert.equal(globalThis.localStorage.getItem(storageKey), savedToken, 'signature 401 must not clear session')
+  assert.equal(globalThis.localStorage.getItem(storageKey), savedToken, 'business 401 must not clear session')
   // 真 E_UNAUTHENTICATED 仍然清会话
   globalThis.fetch = async () =>
     new Response(JSON.stringify({ code: 'E_UNAUTHENTICATED', message: '请重新登录' }), {
@@ -346,7 +349,7 @@ assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result
   // initiate_transfer 在显式 origin='miniapp' 下写入 confirmDialog.source='miniapp'
   const keepFetch = globalThis.fetch
   globalThis.fetch = async (url) => {
-    if (String(url).endsWith('/api/chat/trade/transfers')) {
+    if (String(url).endsWith('/api/chat/points/transfers')) {
       return new Response(
         JSON.stringify({
           intent: {
@@ -366,7 +369,6 @@ assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result
             createdAt: new Date().toISOString(),
             expiresAt: new Date(Date.now() + 600000).toISOString(),
           },
-          counterparty: { accountId: 'acct-b', username: 'bob', displayName: 'Bob', publicKeyEnc: 'x', publicKeySign: 'y', keyFingerprint: 'z' },
         }),
         { status: 201, headers: { 'Content-Type': 'application/json' } }
       )
@@ -384,7 +386,7 @@ assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result
   assert.equal(ts.useTradeStore.getState().confirmDialog?.source, 'miniapp')
   // 默认（未指定 origin）为 tool
   globalThis.fetch = async (url) => {
-    if (String(url).endsWith('/api/chat/trade/transfers')) {
+    if (String(url).endsWith('/api/chat/points/transfers')) {
       return new Response(
         JSON.stringify({
           intent: {
@@ -399,12 +401,10 @@ assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result
             toDisplayName: 'Bob',
             amountCents: 5,
             memo: '',
-            confirmNonce: 'nonce',
-            canonicalString: 'fde2e-trade-confirm-v2\nintent-tool\ntransfer\nacct-a\nacct-b\n5\nnonce',
+            refId: null,
             createdAt: new Date().toISOString(),
             expiresAt: new Date(Date.now() + 600000).toISOString(),
           },
-          counterparty: { accountId: 'acct-b', username: 'bob', displayName: 'Bob', publicKeyEnc: 'x', publicKeySign: 'y', keyFingerprint: 'z' },
         }),
         { status: 201, headers: { 'Content-Type': 'application/json' } }
       )
@@ -417,7 +417,7 @@ assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result
   globalThis.fetch = keepFetch
 }
 
-// 13. B-P2-6：getUser 仅精确匹配；trade_list_products 始终先刷新
+// 13. B-P2-6：getUser 仅精确匹配；trade_list_products 读本地商品（并可用 seller 浏览子域）
 {
   const { tradeStore: ts } = mod
   const keepFetch = globalThis.fetch
@@ -425,99 +425,91 @@ assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result
   globalThis.fetch = async (url) => {
     const u = String(url)
     requested.push(u)
-    if (u.includes('/api/chat/trade/lookup')) {
+    if (u.includes('/api/chat/users')) {
       return new Response(
-        JSON.stringify({ items: [{ accountId: 'acct-b1', username: 'bobby', displayName: 'Bobby', tradeReady: true }], total: 1 }),
+        JSON.stringify({ items: [{ accountId: 'acct-b1', username: 'bobby', displayName: 'Bobby' }], total: 1 }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       )
     }
-    if (u.includes('/api/chat/trade/products')) {
+    if (u.includes('/goods/')) {
       return new Response(
-        JSON.stringify({ items: [{ id: 'p1', sellerAccountId: 's1', sellerUsername: 's', sellerDisplayName: 'S', name: '新商品', description: '', priceCents: 10, inputSchema: null, publicKeyEnc: 'x', sellerOnline: false, status: 'active', createdAt: new Date().toISOString() }] }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
+        JSON.stringify({ items: [{ id: 'remote-p1', name: '远程商品', description: '', priceCents: 20, inputSchema: null, publicKeyEnc: 'x', createdAt: new Date().toISOString() }], total: 1 }),
+        { status: 200, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } }
       )
     }
     throw new Error('unexpected fetch ' + u)
   }
   assert.equal(await ts.getUser('bob'), null, 'prefix query must not fallback to first item')
   assert.equal((await ts.getUser('bobby'))?.accountId, 'acct-b1')
+  await mod.tradeDb.localPutProduct({
+    id: 'p1', sellerAccountId: 'acct-a', sellerUsername: 'alice', sellerDisplayName: 'Alice',
+    name: '本地新商品', description: '', priceCents: 10, inputSchema: null, status: 'active', kemPub: 'x',
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  })
   const listOut = await registry.executeTool('trade_list_products', {})
   assert.equal(listOut.ok, true)
-  assert.ok(requested.some((u) => u.includes('/api/chat/trade/products')), 'list_products always refreshes remote')
-  assert.ok(JSON.parse(listOut.text).items.some((item) => item.id === 'p1'))
+  assert.ok(requested.every((u) => !u.includes('/api/chat/trade/')), 'no old /api/chat/trade endpoints')
+  assert.ok(JSON.parse(listOut.text).items.some((item) => item.id === 'p1'), 'local product listed')
+  const browseOut = await registry.executeTool('trade_browse_products', { username: 'bob' })
+  assert.equal(browseOut.ok, true, JSON.stringify(browseOut))
+  assert.ok(JSON.parse(browseOut.text).items.some((item) => item.id === 'remote-p1'), 'remote subdomain product browsed')
+  assert.ok(requested.some((u) => u.endsWith('/goods/') && u.includes('.user.chat.fde2e.com')), 'fetch seller subdomain /goods/')
   globalThis.fetch = keepFetch
 }
 
-// 14. B-P1#3：收到 order.paid 事件后自动刷新 orders（防抖）
+// 14. 卖家收到 order.paid relay 帧 → 本地订单更新 paid + 通知（无 SSE）
 {
-  const { tradeStore: ts, someevents } = mod
+  const { tradeStore: ts } = mod
   const keepFetch = globalThis.fetch
-  let ordersFetches = 0
-  const me = {
-    account: { id: 'acct-a', username: 'alice', displayName: 'Alice' },
-    points: { balanceCents: 100, groupKey: 'normal', groupName: '普通组', concurrency: 4 },
-    trade: { keyRegistered: false, keyFingerprint: null, publicKeyEnc: null, publicKeySign: null },
-  }
-  const order = {
-    id: 'ord-1', productId: 'p1', productName: '测试商品',
-    sellerAccountId: 's1', sellerUsername: 's', sellerDisplayName: 'S',
-    buyerAccountId: 'acct-a', buyerUsername: 'alice', buyerDisplayName: 'Alice',
-    priceCents: 10, status: 'paid', refIntentId: 'intent-1', buyerPublicKeyEnc: 'x',
-    createdAt: new Date().toISOString(),
-  }
   globalThis.fetch = async (url) => {
     const u = String(url)
-    if (u.includes('/api/chat/trade/orders')) {
-      ordersFetches += 1
-      return new Response(JSON.stringify({ items: [order] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    if (u.endsWith('/api/chat/points/me')) {
+      return new Response(JSON.stringify({
+        account: { id: 'acct-a', username: 'alice', displayName: 'Alice' },
+        points: { balanceCents: 100, groupKey: 'normal', groupName: '普通组', concurrency: 4 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }
-    if (u.endsWith('/api/chat/trade/me')) {
-      return new Response(JSON.stringify(me), { status: 200, headers: { 'Content-Type': 'application/json' } })
-    }
-    if (u.includes('/api/chat/trade/intents')) {
-      return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
-    }
-    if (u.includes('/api/chat/trade/ledger')) {
-      return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
-    }
-    if (u.includes('/api/chat/trade/products')) {
+    if (u.includes('/api/chat/points/intents')) {
       return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }
-    if (u.includes('/api/chat/events/subscriptions')) {
-      return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    if (u.includes('/api/chat/points/ledger')) {
+      return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }
     throw new Error('unexpected fetch ' + u)
   }
   await ts.refreshMe()
-  // 等事件订阅（动态 import）挂上
-  await new Promise((r) => setTimeout(r, 50))
-  await someevents.__handleLiveFrameForTest({
-    seq: 9100,
-    topic: 'product:p1:orders',
-    subid: 'sub-x',
-    from: 'miniapp:probe2',
-    data: { type: 'order.paid', orderId: 'ord-1' },
+  await ts.handleOrderRelayFrame('acct-b', {
+    type: 'order.paid',
+    orderId: 'ord-relay-1',
+    productId: 'p1',
+    buyer: { accountId: 'acct-b', username: 'bob' },
+    buyerKemPub: 'x',
+    priceCents: 10,
   })
-  await new Promise((r) => setTimeout(r, 450))
-  assert.equal(ordersFetches, 2, 'SSE order.paid triggered refreshOrders + refreshTrade (2 orders fetches)')
-  assert.ok(ts.useTradeStore.getState().orders.some((o) => o.id === 'ord-1'), 'orders state updated from SSE')
-
-  // 未登录（无 token）时事件不触发请求也不抛错
-  globalThis.localStorage.removeItem('chat-demo:hive-token')
-  mod.tradeStore.resetTradeStore()
-  const before = ordersFetches
-  await someevents.__handleLiveFrameForTest({
-    seq: 9101,
-    topic: 'product:p1:orders',
-    subid: 'sub-y',
-    from: 'miniapp:probe3',
-    data: { type: 'order.paid', orderId: 'ord-1' },
+  assert.ok(ts.useTradeStore.getState().orders.some((o) => o.id === 'ord-relay-1'), 'order.paid relay creates/updates local order')
+  assert.ok(ts.useTradeStore.getState().notices.length >= 1, 'local notice pushed for new order')
+  // order.deliver relay 帧：写入本地订单 deliveryCipher
+  await mod.tradeDb.localPutOrder({
+    id: 'ord-buyer-1', productId: 'p1', productName: '测试商品',
+    sellerAccountId: 's1', sellerUsername: 's', sellerDisplayName: 'S',
+    buyerAccountId: 'acct-a', buyerUsername: 'alice', buyerDisplayName: 'Alice',
+    priceCents: 10, status: 'paid', role: 'buyer', buyerKemPub: 'x',
+    buyerInputCipher: { v: 2, alg: 'MLKEM768-HKDF-SHA3-AES256GCM', kemCt: 'x', iv: 'y', ct: 'z' },
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   })
-  await new Promise((r) => setTimeout(r, 300))
-  assert.equal(ordersFetches, before, 'no refresh when unauthenticated')
+  await ts.handleOrderRelayFrame('s1', {
+    type: 'order.deliver',
+    orderId: 'ord-buyer-1',
+    productId: 'p1',
+    buyerAccountId: 'acct-a',
+    buyerKemPub: 'x',
+    deliveryCipher: { v: 2, alg: 'MLKEM768-HKDF-SHA3-AES256GCM', kemCt: 'x', iv: 'y', ct: 'z' },
+  })
+  const deliveredOrder = ts.useTradeStore.getState().orders.find((o) => o.id === 'ord-buyer-1')
+  assert.equal(deliveredOrder?.status, 'completed', 'order.deliver relay updates buyer order to delivered/completed')
   globalThis.fetch = keepFetch
 }
 
 globalThis.fetch = originalFetch
-assert.equal(names.length, 63, "tool count = 24 trade + 5 someevents + 14 miniapp + 5 session + 5 contacts + 10 dm")
+assert.equal(names.length, 63, "tool count = 21 trade + 5 someevents + 14 miniapp + 5 session + 8 contacts + 10 dm")
 console.log('PROBE PASS: registry/tools/events/bridge checks ok; tool count =', names.length)

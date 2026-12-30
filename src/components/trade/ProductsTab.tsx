@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useChatStore } from '../../services/chat/store.js'
 import {
+  browseSellerProducts,
   createOrder,
   createProduct,
   openSetPassword,
+  openUnlock,
   refreshProducts,
   relistProduct,
   subscribeTopic,
@@ -269,7 +271,8 @@ const CreateProductForm = () => {
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
 
-  const keyRegistered = trade?.keyRegistered === true
+  const unlocked = useTradeStore((state) => state.unlocked)
+  const keyRegistered = unlocked && trade?.keyRegistered === true
   const priceNumber = Number(price)
   const priceValid = /^\d+$/.test(price.trim()) && Number.isInteger(priceNumber) && priceNumber >= 1 && priceNumber <= 100000000
   const canSubmit = name.trim().length > 0 && priceValid && !submitting
@@ -279,8 +282,12 @@ const CreateProductForm = () => {
       return
     }
     if (!keyRegistered) {
-      setError('尚未设置交易密码，请先设置交易密码后上架商品')
-      openSetPassword('上架商品需要先设置交易密码（派生并注册卖家公钥）')
+      setError(trade?.keyRegistered === false ? '尚未设置交易密码，请先设置交易密码后上架商品' : '交易密码未解锁，请先输入交易密码解锁后上架商品')
+      if (trade?.keyRegistered === false) {
+        openSetPassword('上架商品需要先设置交易密码（本地校验口令 + 商户口令密钥）')
+      } else {
+        openUnlock({ reason: '上架商品需要先输入交易密码解锁（生成商户口令密钥）' })
+      }
       return
     }
     if (!canSubmit) {
@@ -334,9 +341,20 @@ const CreateProductForm = () => {
       <h3 className={styles.sectionTitle}>上架商品</h3>
       {!keyRegistered ? (
         <div className={styles.errorBox}>
-          <p className={styles.error}>尚未设置交易密码，请先设置交易密码并注册卖家公钥。</p>
-          <Button size="s" onClick={() => openSetPassword('上架商品需要先设置交易密码')}>
-            设置交易密码
+          <p className={styles.error}>
+            {trade?.keyRegistered === false
+              ? '尚未设置交易密码，请先设置交易密码（本地校验口令，无需服务端注册）。'
+              : '交易密码未解锁，上架商品前请输入交易密码解锁。'}
+          </p>
+          <Button
+            size="s"
+            onClick={() =>
+              trade?.keyRegistered === false
+                ? openSetPassword('上架商品需要先设置交易密码')
+                : openUnlock({ reason: '上架商品需要先输入交易密码解锁' })
+            }
+          >
+            {trade?.keyRegistered === false ? '设置交易密码' : '解锁交易密码'}
           </Button>
         </div>
       ) : null}
@@ -399,10 +417,10 @@ const CreateProductForm = () => {
       <div className={styles.buttonRow}>
         <Button
           data-testid="trade-product-create-submit"
-          disabled={keyRegistered && !canSubmit}
+          disabled={!keyRegistered || !canSubmit}
           onClick={() => void submit()}
         >
-          {submitting ? '上架中…' : keyRegistered ? '上架商品' : '先设置交易密码'}
+          {submitting ? '上架中…' : keyRegistered ? '上架商品' : trade?.keyRegistered === false ? '先设置交易密码' : '先解锁交易密码'}
         </Button>
       </div>
     </div>
@@ -411,19 +429,42 @@ const CreateProductForm = () => {
 
 export const ProductsTab = () => {
   const account = useTradeStore((state) => state.account)
-  const products = useTradeStore((state) => state.products)
   const myProducts = useTradeStore((state) => state.myProducts)
+  const marketProducts = useTradeStore((state) => state.marketProducts)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [sellerQuery, setSellerQuery] = useState('')
+  const [browsing, setBrowsing] = useState(false)
+  const [browseError, setBrowseError] = useState<string | null>(null)
+  const [browseMsg, setBrowseMsg] = useState<string | null>(null)
 
   useEffect(() => {
-    void refreshProducts({ includeMine: true })
+    void refreshProducts()
   }, [])
 
   const meId = account?.id ?? null
-  const activeProducts = products.filter(
-    (item) => item.status === 'active' && item.sellerAccountId !== meId
-  )
+  const activeProducts = marketProducts.filter((item) => item.status === 'active' && item.id !== '')
+
+  const browse = async () => {
+    if (browsing) {
+      return
+    }
+    const username = sellerQuery.trim().replace(/^@/, '')
+    if (!username) {
+      setBrowseError('请输入卖家用户名')
+      return
+    }
+    setBrowsing(true)
+    setBrowseError(null)
+    setBrowseMsg(null)
+    const result = await browseSellerProducts(username)
+    setBrowsing(false)
+    if (!result.ok) {
+      setBrowseError(result.error)
+      return
+    }
+    setBrowseMsg(`已加载 @${result.username} 的商品（${result.items.length}）`)
+  }
 
   const toggleStatus = async (product: TradeProductDTO) => {
     if (busyId) {
@@ -447,14 +488,14 @@ export const ProductsTab = () => {
         <div>
           <h3 className={styles.sectionTitle}>商品</h3>
           <p className={styles.sectionHint}>
-            浏览其他卖家的在线商品并购买；在下方管理我的商品。卖家在线状态由事件订阅决定。
+            输入任意卖家用户名浏览其子域商品并购买（卖家需在线）；在下方管理我的本地商品。
           </p>
         </div>
         <Button
           size="s"
           variant="outlined"
           data-testid="trade-products-refresh"
-          onClick={() => void refreshProducts({ includeMine: true })}
+          onClick={() => void refreshProducts()}
         >
           刷新
         </Button>
@@ -466,10 +507,48 @@ export const ProductsTab = () => {
         </div>
       ) : null}
 
+      <div className={styles.row} data-testid="trade-market-browse">
+        <label className={styles.field + ' ' + styles.rowGrow}>
+          <span className={styles.fieldLabel}>卖家用户名</span>
+          <input
+            className={styles.input}
+            data-testid="trade-market-seller-input"
+            aria-label="卖家用户名"
+            placeholder="输入卖家 username 浏览其子域商品"
+            value={sellerQuery}
+            onChange={(event) => setSellerQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                void browse()
+              }
+            }}
+          />
+        </label>
+        <Button
+          size="l"
+          variant="outlined"
+          data-testid="trade-market-browse-submit"
+          disabled={browsing}
+          onClick={() => void browse()}
+        >
+          {browsing ? '浏览中…' : '浏览商品'}
+        </Button>
+      </div>
+      {browseError ? (
+        <p className={styles.error} role="alert" data-testid="trade-market-browse-error">
+          {browseError}
+        </p>
+      ) : null}
+      {browseMsg ? (
+        <p className={styles.itemMeta} data-testid="trade-market-browse-msg">
+          {browseMsg}
+        </p>
+      ) : null}
+
       <h3 className={styles.sectionTitle}>可购买商品</h3>
       {activeProducts.length === 0 ? (
         <div className={styles.empty} data-testid="trade-products-empty">
-          暂无可购买商品。可以上架自己的商品，或等待其他卖家上架。
+          暂无可购买商品。输入卖家用户名浏览其子域商品，或上架自己的商品。
         </div>
       ) : (
         <div className={styles.list}>
