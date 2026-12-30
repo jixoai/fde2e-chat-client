@@ -50,6 +50,7 @@ export * as hive from '${root}/src/services/hive.ts'
 export * as dbMock from '${root}/scripts/__hostchat-db-mock.ts'
 export * as idbMock from '${root}/scripts/__idb-mock.ts'
 export * as frameHost from '${root}/src/services/miniapp/frameHost.ts'
+export * as panelLayout from '${root}/src/components/miniapp/panelLayout.ts'
 `
 )
 
@@ -119,7 +120,7 @@ globalThis.__API_ORIGIN__ = 'https://fde2e.test'
 globalThis.__CHAT_CONFIG_URL__ = ''
 
 const mod = requireProbe(path.join(outDir, 'probe.cjs'))
-const { chatStore, host, registry, runtime, bridge, miniappTools, manager, lintBridge, storage, config, hive, idbMock, frameHost } = mod
+const { chatStore, host, registry, runtime, bridge, miniappTools, manager, lintBridge, storage, config, hive, idbMock, frameHost, panelLayout } = mod
 void bridge
 void miniappTools
 void storage
@@ -937,7 +938,7 @@ const HTML_EDIT = `<!doctype html>
 
 // ===========================================================================
 // 8. Owner 2026-12-31：截屏时临时显示被隐藏的实例（frameHost 临时展示状态机 + 截图流程）
-// ===========================================================================
+// ====================================================================
 {
   // 8a. 纯函数：截屏临时展示矩形（上次槽位 > 运行 env > 默认 390×844；放在视口 (0,0)）
   const { resolveScreenshotTempRect, SCREENSHOT_DEFAULT_VIEWPORT } = frameHost
@@ -1288,5 +1289,127 @@ const HTML_EDIT = `<!doctype html>
   console.log('OK 8: 截屏临时显示被隐藏的实例（默认/上次槽位尺寸、恢复隐藏、可见实例不动、ref-count 并发、失败恢复）')
 }
 
-console.log('PROBE PASS: miniapp-shell（env/screenshot 协议 + 编辑工具 + lint 自动返回 + iframe 白名单 + 移动端 shell 静态 + 截屏临时显示）全部通过')
+=======
+// 9. 右侧面板布局：宽度 clamp/持久化/拖拽与键盘纯函数 + 并排列数 + 源码静态断言
+// ===========================================================================
+{
+  // 8a. 默认宽度 min(480px, 42vw)，按可用宽度 clamp
+  assert.equal(panelLayout.defaultPanelWidth(1440, 1440), 480, '1440 viewport → 480')
+  assert.equal(panelLayout.defaultPanelWidth(1000, 1000), 420, '1000 viewport → 42vw=420')
+  assert.equal(panelLayout.defaultPanelWidth(1000, 700), 340, 'available 700 → max=min(560,340)=340')
+  // bounds：min 固定 320；max = min(80% 可用, 可用-360)
+  assert.deepEqual(panelLayout.resolvePanelBounds(1440), { min: 320, max: 1080 })
+  assert.deepEqual(panelLayout.resolvePanelBounds(900), { min: 320, max: 540 })
+  assert.deepEqual(panelLayout.resolvePanelBounds(700), { min: 320, max: 340 })
+  assert.deepEqual(panelLayout.resolvePanelBounds(500), { min: 320, max: 320 }, 'narrow → max==min')
+  assert.deepEqual(panelLayout.resolvePanelBounds(NaN), { min: 320, max: 320 }, 'invalid → fallback available 680 (min+main)')
+  // clamp：低于最小 → 320；高于最大 → max；非有限 → 默认；±Infinity → min/max
+  assert.equal(panelLayout.clampPanelWidth(100, 1440, 1440), 320, 'below min clamps to 320')
+  assert.equal(panelLayout.clampPanelWidth(2000, 1440, 1440), 1080, 'above max clamps to 1080')
+  assert.equal(panelLayout.clampPanelWidth(640.4, 1440, 1440), 640, 'rounds to integer')
+  assert.equal(panelLayout.clampPanelWidth(NaN, 1440, 1440), 480, 'NaN → default 480')
+  assert.equal(panelLayout.clampPanelWidth(Number.POSITIVE_INFINITY, 1440, 1440), 1080, '+Inf → max')
+  assert.equal(panelLayout.clampPanelWidth(Number.NEGATIVE_INFINITY, 1440, 1440), 320, '-Inf → min')
+  // 8b. 持久化解析：合法值 clamp；空/非法/超大开销回退+clamp
+  assert.equal(panelLayout.parseStoredPanelWidth('600', 1440, 1440), 600)
+  assert.equal(panelLayout.parseStoredPanelWidth(' 600 ', 1440, 1440), 600, 'whitespace trimmed')
+  assert.equal(panelLayout.parseStoredPanelWidth('10', 1440, 1440), 320, 'too small clamps to 320')
+  assert.equal(panelLayout.parseStoredPanelWidth('99999', 1440, 1440), 1080, 'too large clamps to max')
+  assert.equal(panelLayout.parseStoredPanelWidth('abc', 1440, 1440), 480, 'garbage → default')
+  assert.equal(panelLayout.parseStoredPanelWidth('', 1440, 1440), 480, 'empty → default')
+  assert.equal(panelLayout.parseStoredPanelWidth(null, 1440, 1440), 480, 'missing → default')
+  assert.equal(panelLayout.parseStoredPanelWidth(undefined, 1440, 1440), 480, 'undefined → default')
+  assert.equal(panelLayout.parseStoredPanelWidth('NaN', 1440, 1440), 480, 'NaN string → default')
+  assert.equal(panelLayout.parseStoredPanelWidth('Infinity', 1440, 1440), 480, 'Infinity string → default')
+  // 8c. 读写 localStorage（探针 localStorage 垫片）
+  assert.equal(panelLayout.readStoredPanelWidth(1440, 1440), 480, 'unset → default')
+  panelLayout.writeStoredPanelWidth(720)
+  assert.equal(localStorage.getItem(panelLayout.MINIAPP_PANEL_WIDTH_KEY), '720', 'write persists string width')
+  assert.equal(panelLayout.readStoredPanelWidth(1440, 1440), 720, 'read returns persisted width')
+  assert.equal(panelLayout.readRawStoredPanelWidth(), 720, 'raw read returns persisted width')
+  localStorage.setItem(panelLayout.MINIAPP_PANEL_WIDTH_KEY, 'not-a-number')
+  assert.equal(panelLayout.readRawStoredPanelWidth(), null, 'raw read drops garbage (null)')
+  assert.equal(panelLayout.readStoredPanelWidth(1440, 1440), 480, 'garbage falls back to default 480')
+  localStorage.setItem(panelLayout.MINIAPP_PANEL_WIDTH_KEY, '50')
+  assert.equal(panelLayout.readRawStoredPanelWidth(), 320, 'raw read keeps min floor 320')
+  assert.equal(panelLayout.readStoredPanelWidth(1440, 1440), 320, 'stored below min clamps to 320')
+  panelLayout.clearStoredPanelWidth()
+  assert.equal(localStorage.getItem(panelLayout.MINIAPP_PANEL_WIDTH_KEY), null, 'clear removes key')
+  // 8d. 拖拽/键盘
+  // 面板在右侧，左边缘向左拖（clientX 减小）变宽
+  assert.equal(panelLayout.panelWidthForPointer(480, 1000, 900, 1440), 580, 'drag left 100 → +100')
+  assert.equal(panelLayout.panelWidthForPointer(480, 1000, 1100, 1440), 380, 'drag right 100 → -100')
+  assert.equal(panelLayout.panelWidthForPointer(480, 1000, 5000, 1440), 320, 'drag far right clamps to 320')
+  assert.equal(panelLayout.panelWidthForPointer(480, 1000, -5000, 1440), 1080, 'drag far left clamps to 1080')
+  assert.equal(panelLayout.adjustPanelWidthByKey(480, 'ArrowLeft', { availableWidth: 1440 }), 496)
+  assert.equal(panelLayout.adjustPanelWidthByKey(480, 'ArrowRight', { availableWidth: 1440 }), 464)
+  assert.equal(panelLayout.adjustPanelWidthByKey(480, 'ArrowLeft', { availableWidth: 1440, shift: true }), 544)
+  assert.equal(panelLayout.adjustPanelWidthByKey(320, 'ArrowRight', { availableWidth: 1440 }), 320, 'keyboard clamps min')
+  assert.equal(panelLayout.adjustPanelWidthByKey(1080, 'ArrowLeft', { availableWidth: 1440 }), 1080, 'keyboard clamps max')
+  assert.equal(panelLayout.adjustPanelWidthByKey(480, 'Home', { availableWidth: 1440 }), 320)
+  assert.equal(panelLayout.adjustPanelWidthByKey(480, 'End', { availableWidth: 1440 }), 1080)
+  assert.equal(panelLayout.adjustPanelWidthByKey(480, 'Enter', { availableWidth: 1440 }), null, 'unhandled key → null')
+  // 8e. 并排列数：移动端/单实例/窄面板 → 1；桌面 ≥2 且 ≥560 → 2
+  assert.equal(panelLayout.splitColumnCount(2, 720, false), 2)
+  assert.equal(panelLayout.splitColumnCount(4, 720, false), 2)
+  assert.equal(panelLayout.splitColumnCount(2, 559, false), 1, 'below split threshold → single column')
+  assert.equal(panelLayout.splitColumnCount(1, 720, false), 1, 'one instance → single column')
+  assert.equal(panelLayout.splitColumnCount(2, 720, true), 1, 'mobile → single column')
+  // split 持久化
+  assert.equal(panelLayout.readStoredSplit(), false, 'split default off')
+  panelLayout.writeStoredSplit(true)
+  assert.equal(localStorage.getItem(panelLayout.MINIAPP_PANEL_SPLIT_KEY), '1')
+  assert.equal(panelLayout.readStoredSplit(), true)
+  panelLayout.writeStoredSplit(false)
+  assert.equal(localStorage.getItem(panelLayout.MINIAPP_PANEL_SPLIT_KEY), null, 'split off removes key')
+  assert.equal(panelLayout.readStoredSplit(), false)
+
+  // 8f. 源码静态断言：resizer / 并排 / 移动端不渲染 / 槽位跟随
+  const panel = readFileSync(path.join(root, 'src/components/miniapp/MiniAppPanel.tsx'), 'utf8')
+  const panelCss = readFileSync(path.join(root, 'src/components/miniapp/MiniAppPanel.module.css'), 'utf8')
+  for (const id of [
+    'miniapp-panel-resizer',
+    'miniapp-split-toggle',
+    'miniapp-split-frames',
+    'miniapp-split-cell',
+    'miniapp-split-focus',
+    'miniapp-split-close',
+  ]) {
+    assert.ok(panel.includes(`"${id}"`), `MiniAppPanel missing data-testid ${id}`)
+  }
+  assert.ok(panel.includes('role="separator"') && panel.includes('aria-orientation="vertical"'), 'resizer is a vertical separator')
+  for (const attr of ['aria-valuemin', 'aria-valuemax', 'aria-valuenow', 'aria-valuetext', 'aria-controls']) {
+    assert.ok(panel.includes(attr), `resizer missing ${attr}`)
+  }
+  assert.ok(panel.includes('!isMobile && panelOpen ? (') && panel.includes('data-testid="miniapp-panel-resizer"'), 'resizer only rendered on desktop when open')
+  assert.ok(panel.includes('onPointerDown') && panel.includes('setPointerCapture') && panel.includes('requestAnimationFrame'), 'pointer drag with capture + rAF throttle')
+  assert.ok(panel.includes('onDoubleClick={resetPanelWidth}') && panel.includes('clearStoredPanelWidth'), 'double click resets width + clears storage')
+  assert.ok(panel.includes('onKeyDown={onResizerKeyDown}') && panel.includes('adjustPanelWidthByKey'), 'keyboard accessible resize')
+  assert.ok(panel.includes("style={\n        isMobile"), 'desktop width applied as inline style only when not mobile')
+  assert.ok(panel.includes('data-width=') && panel.includes('data-split=') && panel.includes('data-split-columns='), 'panel exposes width/split data attributes for probes')
+  assert.ok(panel.includes('scheduleFrameLayerSync()'), 'panel width change triggers frame layer sync fallback')
+  assert.ok(panel.includes('readRawStoredPanelWidth') && panel.includes('writeStoredPanelWidth'), 'width persistence wired into panel')
+  assert.ok(panel.includes('writeStoredSplit') && panel.includes('readStoredSplit'), 'split persistence wired into panel')
+  assert.ok(panel.includes('splitColumnCount(') && panel.includes('MINIAPP_PANEL_SPLIT_MIN_WIDE') === false, 'split columns derived via pure helper')
+  assert.ok(panel.includes('isMobile && styles.mobile'), 'mobile full-screen class kept')
+  assert.ok(panelCss.includes('cursor: col-resize'), 'resizer shows col-resize cursor')
+  assert.ok(panelCss.includes('.panelResizing') && panelCss.includes('user-select: none'), 'dragging disables text selection')
+  assert.ok(panelCss.includes('.framesSplit') && panelCss.includes('--miniapp-split-columns'), 'split grid CSS present')
+  assert.ok(panelCss.includes("@media not all and (min-width: 768px)"), 'mobile media query kept')
+  // frameHost：data: 引导页路径不参与 DPR 补偿观测（避免 resize 后滞后 env 触发缩放振荡/裁切）
+  const frameHostSrc2 = readFileSync(path.join(root, 'src/services/miniapp/frameHost.ts'), 'utf8')
+  assert.ok(
+    /const observeScale[\s\S]*?if \(entry\.dataMode\) \{\s*return\s*\}/.test(frameHostSrc2),
+    'observeScale skips compensation on data: bootstrap path'
+  )
+  // i18n keys present in both locales
+  const zh = readFileSync(path.join(root, 'src/i18n/zh.ts'), 'utf8')
+  const en = readFileSync(path.join(root, 'src/i18n/en.ts'), 'utf8')
+  for (const key of ['miniAppResizePanel', 'miniAppPanelWidthValue', 'miniAppSplitView', 'miniAppSingleView', 'miniAppFocus']) {
+    assert.ok(zh.includes(`${key}:`) && en.includes(`${key}:`), `i18n key ${key} in zh+en`)
+  }
+  console.log('OK 9: 面板 resize/并排（clamp/持久化/拖拽/键盘纯函数 + 源码静态断言）')
+}
+
+console.log('PROBE PASS: miniapp-shell（env/screenshot 协议 + 编辑工具 + lint 自动返回 + iframe 白名单 + 移动端 shell 静态 + 截屏临时显示 + 面板 resize/并排）全部通过')
 process.exit(0)

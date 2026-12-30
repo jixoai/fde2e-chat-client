@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import clsx from 'clsx'
 import { useTranslate } from '../../i18n/index.js'
@@ -25,6 +26,7 @@ import {
 } from '../../services/miniapp/host.js'
 import { openMobileSider } from '../sider/mobileSiderState.js'
 import { selectSession } from '../../services/chat/store.js'
+import { scheduleFrameLayerSync } from '../../services/miniapp/frameHost.js'
 import {
   importMiniAppFromText,
   updateMiniAppMetadata,
@@ -34,6 +36,7 @@ import { MINI_APP_PRESETS, type MiniAppPreset } from '../../services/miniapp/pre
 import {
   IconChevronRightOutline14,
   IconCloseOutline16,
+  IconColumnsOutline16,
   IconEditOutline16,
   IconLoadingOutline16,
   IconMenuOutline20,
@@ -41,9 +44,41 @@ import {
   IconUploadOutline14,
 } from '../base/icons.js'
 import styles from './MiniAppPanel.module.css'
+import {
+  adjustPanelWidthByKey,
+  clampPanelWidth,
+  clearStoredPanelWidth,
+  defaultPanelWidth,
+  panelWidthForPointer,
+  readRawStoredPanelWidth,
+  readStoredSplit,
+  resolvePanelBounds,
+  splitColumnCount,
+  writeStoredPanelWidth,
+  writeStoredSplit,
+} from './panelLayout.js'
 
 
 const EMPTY_INSTANCES: MiniAppInstance[] = []
+
+type PanelLayoutMetrics = {
+  /** 面板父容器（.content）宽度：左侧栏 + 聊天列 + 面板可用总宽 */
+  availableWidth: number
+  viewportWidth: number
+}
+
+const readPanelLayoutMetrics = (panel: HTMLElement | null): PanelLayoutMetrics => {
+  const rawViewport = typeof window !== 'undefined' ? window.innerWidth : 0
+  const viewportWidth = rawViewport > 0 ? rawViewport : 1280
+  const parentWidth =
+    panel?.parentElement && typeof panel.parentElement.getBoundingClientRect === 'function'
+      ? panel.parentElement.getBoundingClientRect().width
+      : 0
+  return {
+    viewportWidth,
+    availableWidth: parentWidth > 0 ? Math.round(parentWidth) : viewportWidth,
+  }
+}
 
 /** 运行失败错误码 → 可读文案（上限错误读 i18n，其余用 host 返回的 message） */
 const runErrorMessage = (
@@ -54,12 +89,16 @@ const runErrorMessage = (
 
 /**
  * 右侧 HTML 小程序面板：按当前会话实例分 tab（每会话最多 4 个），列表/预设/导入入口。
- * - 桌面端：右侧栏面板，可关闭（面板收起只隐藏，不停止实例）；
- * - 移动端：全屏 Shell（顶部栏「返回会话」+ 会话切换 + 运行实例 tab/列表入口），
+ * - 桌面端：右侧栏面板，可关闭（面板收起只隐藏，不停止实例）；左边缘可拖拽/键盘调整宽度
+ *   （宽度状态 + localStorage 持久化，clamp 见 panelLayout.ts；槽位尺寸随面板宽度变化，
+ *   frameHost 通过 ResizeObserver + syncFrameLayer 自动跟随）；
+ * - 桌面端同一会话 ≥2 实例时可切换「并排」（tab 栏右侧按钮，持久化）：每实例一格 2 列网格，
+ *   点击格子聚焦该实例（AI html_* 默认目标），宽度不足 560px 时自动单列堆叠；
+ * - 移动端：全屏 Shell（顶部栏「返回会话」+ 会话切换 + 运行实例 tab/列表入口），不提供 resize/并排，
  *   「返回会话」只隐藏面板（setMiniAppPanelOpen(false)），实例 iframe 由模块级保活层继续持有；
  * - 运行实例的 iframe 由 services/miniapp/frameHost.ts 永久持有（模块级固定层），
  *   本组件只渲染槽位（<MiniAppInstanceSlot>）并把槽位登记给 frameHost；因此收起面板、
- *   切会话、切列表、返回会话、切换 tab 都不会卸载/重建 iframe，也不重新加载页面。
+ *   切会话、切列表、返回会话、切换 tab/并排都不会卸载/重建 iframe，也不重新加载页面。
  */
 export const MiniAppPanel = () => {
   const t = useTranslate()
@@ -75,8 +114,192 @@ export const MiniAppPanel = () => {
   const focusedInstanceId = useMiniApp((state) => state.focusedInstanceId)
   const [showList, setShowList] = useState(false)
   const [sessionPickerAnchor, setSessionPickerAnchor] = useState<{ top: number; left: number; width: number } | null>(null)
+  const [splitView, setSplitView] = useState(() => readStoredSplit())
+  const [resizing, setResizing] = useState(false)
+  const [layoutMetrics, setLayoutMetrics] = useState<PanelLayoutMetrics>(() => ({
+    availableWidth: typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280,
+    viewportWidth: typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280,
+  }))
+  const [panelWidth, setPanelWidth] = useState(() => {
+    const raw = readRawStoredPanelWidth()
+    const viewport = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280
+    return raw !== null
+      ? clampPanelWidth(raw, viewport, viewport)
+      : defaultPanelWidth(viewport, viewport)
+  })
+  const dragRef = useRef<{
+    pointerId: number
+    startX: number
+    startWidth: number
+    rafId: number | null
+    latestX: number
+    moved: boolean
+  } | null>(null)
+  const panelRef = useRef<HTMLElement>(null)
   const headerRef = useRef<HTMLDivElement>(null)
   const showSessionPicker = sessionPickerAnchor !== null
+
+  // 用户最终选择的宽度（null=跟随默认 min(480px,42vw)）；窗口/侧栏宽度变化时按此偏好重新 clamp
+  const preferredWidthRef = useRef<number | null>(readRawStoredPanelWidth())
+
+  // 面板父容器（.content）宽度变化（窗口 resize / 左侧栏展开收起）时更新可用宽度并重新 clamp 面板宽度
+  useLayoutEffect(() => {
+    const panel = panelRef.current
+    if (!panel) {
+      return
+    }
+    const update = () => {
+      const metrics = readPanelLayoutMetrics(panel)
+      setLayoutMetrics(metrics)
+      setPanelWidth(() => {
+        const preferred =
+          preferredWidthRef.current ??
+          defaultPanelWidth(metrics.viewportWidth, metrics.availableWidth)
+        return clampPanelWidth(preferred, metrics.availableWidth, metrics.viewportWidth)
+      })
+    }
+    update()
+    let observer: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined' && panel.parentElement) {
+      observer = new ResizeObserver(update)
+      observer.observe(panel.parentElement)
+    }
+    window.addEventListener('resize', update)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', update)
+    }
+  }, [])
+
+  // 面板宽度变化时槽位 rect 自动变化 → frameHost 的 ResizeObserver / syncFrameLayer 跟随；
+  // 这里再兜底触发一次（React 提交后布局变化，避免依赖 ResizeObserver 的异步时机）
+  useLayoutEffect(() => {
+    if (panelOpen && !isMobile) {
+      scheduleFrameLayerSync()
+    }
+  }, [panelWidth, panelOpen, isMobile])
+
+  const applyPanelWidth = (width: number, persist: boolean) => {
+    const clamped = clampPanelWidth(width, layoutMetrics.availableWidth, layoutMetrics.viewportWidth)
+    preferredWidthRef.current = clamped
+    setPanelWidth(clamped)
+    if (persist) {
+      writeStoredPanelWidth(clamped)
+    }
+  }
+
+  const resetPanelWidth = () => {
+    preferredWidthRef.current = null
+    const fallback = defaultPanelWidth(layoutMetrics.viewportWidth, layoutMetrics.availableWidth)
+    setPanelWidth(fallback)
+    clearStoredPanelWidth()
+  }
+
+  const isSplitActive = !isMobile && splitView && instances.length >= 2
+  const splitColumns = isSplitActive
+    ? splitColumnCount(instances.length, panelWidth, isMobile)
+    : 1
+  const widthBounds = resolvePanelBounds(layoutMetrics.availableWidth)
+
+  const toggleSplitView = () => {
+    const next = !splitView
+    setSplitView(next)
+    writeStoredSplit(next)
+  }
+
+  const onResizerPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) {
+      return
+    }
+    event.preventDefault()
+    event.currentTarget.focus()
+    setResizing(true)
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    } catch {
+      // 老浏览器/测试环境无 pointer capture 时降级为普通 pointermove
+    }
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth: panelWidth,
+      rafId: null,
+      latestX: event.clientX,
+      moved: false,
+    }
+  }
+
+  const onResizerPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return
+    }
+    drag.latestX = event.clientX
+    if (drag.latestX !== drag.startX) {
+      drag.moved = true
+    }
+    if (drag.rafId !== null) {
+      return
+    }
+    const flush = () => {
+      const active = dragRef.current
+      if (!active) {
+        return
+      }
+      active.rafId = null
+      const width = panelWidthForPointer(
+        active.startWidth,
+        active.startX,
+        active.latestX,
+        layoutMetrics.availableWidth
+      )
+      preferredWidthRef.current = width
+      setPanelWidth(width)
+    }
+    drag.rafId = requestAnimationFrame(flush)
+  }
+
+  const finishResizerDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return
+    }
+    if (drag.rafId !== null) {
+      cancelAnimationFrame(drag.rafId)
+      drag.rafId = null
+    }
+    const width = panelWidthForPointer(
+      drag.startWidth,
+      drag.startX,
+      drag.latestX,
+      layoutMetrics.availableWidth
+    )
+    dragRef.current = null
+    setResizing(false)
+    try {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    } catch {
+      // ignore
+    }
+    if (!drag.moved) {
+      return
+    }
+    preferredWidthRef.current = width
+    setPanelWidth(clampPanelWidth(width, layoutMetrics.availableWidth, layoutMetrics.viewportWidth))
+    writeStoredPanelWidth(width)
+  }
+
+  const onResizerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const next = adjustPanelWidthByKey(panelWidth, event.key, {
+      availableWidth: layoutMetrics.availableWidth,
+      shift: event.shiftKey,
+    })
+    if (next === null) {
+      return
+    }
+    event.preventDefault()
+    applyPanelWidth(next, true)
+  }
 
   useEffect(() => {
     if (panelOpen) {
@@ -190,18 +413,54 @@ export const MiniAppPanel = () => {
 
   return (
     <aside
+      ref={panelRef}
       className={clsx(
         styles.panel,
         isMobile && styles.mobile,
-        !panelOpen && styles.panelHidden
+        !panelOpen && styles.panelHidden,
+        resizing && styles.panelResizing
       )}
+      style={
+        isMobile
+          ? undefined
+          : {
+              width: `${panelWidth}px`,
+              // CSS 变量供内部/子元素使用；宽度唯一来源是 panelWidth 状态（已 clamp）
+              ['--miniapp-panel-width' as string]: `${panelWidth}px`,
+            }
+      }
       aria-label={t('miniAppPanelTitle')}
       aria-hidden={!panelOpen}
+      id="miniapp-panel"
       data-testid="miniapp-panel"
       data-open={panelOpen ? '1' : '0'}
       data-mobile={isMobile ? '1' : '0'}
       data-active-session={activeSessionId ?? ''}
+      data-width={isMobile ? '' : String(panelWidth)}
+      data-split={isSplitActive ? '1' : '0'}
+      data-split-columns={String(splitColumns)}
     >
+      {!isMobile && panelOpen ? (
+        <div
+          className={styles.resizer}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t('miniAppResizePanel')}
+          aria-controls="miniapp-panel"
+          aria-valuemin={widthBounds.min}
+          aria-valuemax={widthBounds.max}
+          aria-valuenow={panelWidth}
+          aria-valuetext={t('miniAppPanelWidthValue', { width: panelWidth })}
+          tabIndex={0}
+          data-testid="miniapp-panel-resizer"
+          onPointerDown={onResizerPointerDown}
+          onPointerMove={onResizerPointerMove}
+          onPointerUp={finishResizerDrag}
+          onPointerCancel={finishResizerDrag}
+          onKeyDown={onResizerKeyDown}
+          onDoubleClick={resetPanelWidth}
+        />
+      ) : null}
       <div className={styles.header} data-testid="miniapp-panel-header" ref={headerRef}>
         {isMobile ? (
           <button
@@ -271,6 +530,19 @@ export const MiniAppPanel = () => {
               }}
             >
               <IconRefreshOutline16 />
+            </button>
+          ) : null}
+          {showInstances && !isMobile && instances.length >= 2 ? (
+            <button
+              type="button"
+              className={clsx(styles.iconButton, splitView && styles.iconButtonActive)}
+              aria-label={splitView ? t('miniAppSingleView') : t('miniAppSplitView')}
+              aria-pressed={splitView}
+              title={splitView ? t('miniAppSingleView') : t('miniAppSplitView')}
+              data-testid="miniapp-split-toggle"
+              onClick={toggleSplitView}
+            >
+              <IconColumnsOutline16 />
             </button>
           ) : null}
           {instances.length > 0 ? (
@@ -417,15 +689,79 @@ export const MiniAppPanel = () => {
               +
             </button>
           </div>
-          <div className={styles.frames}>
-            {instances.map((instance) => (
-              <MiniAppInstanceSlot
-                key={instance.instanceId}
-                instance={instance}
-                visible={instance.instanceId === effectiveSelectedId}
-              />
-            ))}
-          </div>
+          {isSplitActive ? (
+            <div
+              className={styles.framesSplit}
+              data-testid="miniapp-split-frames"
+              data-columns={String(splitColumns)}
+              style={{ ['--miniapp-split-columns' as string]: String(splitColumns) }}
+            >
+              {instances.map((instance) => {
+                const label = appName(instance.appId) ?? instance.title ?? instance.appId
+                const active = instance.instanceId === effectiveSelectedId
+                return (
+                  <div
+                    key={instance.instanceId}
+                    className={clsx(
+                      styles.splitCell,
+                      active && styles.splitCellActive,
+                      splitColumns === 1 && styles.splitCellStacked
+                    )}
+                    data-testid="miniapp-split-cell"
+                    data-instance-id={instance.instanceId}
+                    data-active={active ? '1' : '0'}
+                    onPointerDown={() => {
+                      setSelectedInstanceId(instance.instanceId)
+                      focusMiniAppInstance(instance.instanceId)
+                    }}
+                  >
+                    <div className={styles.splitCellHeader}>
+                      <button
+                        type="button"
+                        className={styles.splitCellFocus}
+                        aria-label={`${t('miniAppFocus')} ${label}`}
+                        aria-pressed={active}
+                        title={label}
+                        data-testid="miniapp-split-focus"
+                        onClick={() => {
+                          setSelectedInstanceId(instance.instanceId)
+                          focusMiniAppInstance(instance.instanceId)
+                        }}
+                      >
+                        {instance.status === 'loading' ? (
+                          <span className={styles.tabSpinner} aria-hidden="true">
+                            <IconLoadingOutline16 />
+                          </span>
+                        ) : null}
+                        <span className={styles.splitCellName}>{label}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.tabClose}
+                        aria-label={`${t('miniAppStop')} ${label}`}
+                        title={t('miniAppStop')}
+                        data-testid="miniapp-split-close"
+                        onClick={() => stopMiniAppInstance(instance.instanceId)}
+                      >
+                        <IconCloseOutline16 />
+                      </button>
+                    </div>
+                    <MiniAppInstanceSlot instance={instance} visible />
+                  </div>
+                )
+              })}
+            </div>
+          ) : (
+            <div className={styles.frames}>
+              {instances.map((instance) => (
+                <MiniAppInstanceSlot
+                  key={instance.instanceId}
+                  instance={instance}
+                  visible={instance.instanceId === effectiveSelectedId}
+                />
+              ))}
+            </div>
+          )}
         </>
       ) : (
         <MiniAppList activeSessionId={activeSessionId} />
