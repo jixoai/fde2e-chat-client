@@ -1,5 +1,5 @@
 /**
- * IndexedDB `fde2e-dm`（v1）：contacts / threads / messages / logs / inbox。
+ * IndexedDB `fde2e-dm:<ownerAccountId>`（v1，按登录账号分库）：contacts / threads / messages / logs / inbox。
  *
  * - contacts：key accountId（联系人本地目录，服务端不存关系）
  * - threads：key accountId（每个联系人一条线程，未读/最近消息时间）

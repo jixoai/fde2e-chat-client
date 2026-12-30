@@ -241,6 +241,7 @@ const flushRelayQueue = async () => {
       relayQueue.unshift(item)
       break
     }
+    // 'lost-response' 模式下帧已入队（服务端受理），照常投递
     await deliverTo(item.frame, item.fromAccountId, item.toAccountId, item.createdAt)
   }
 }
@@ -270,6 +271,10 @@ globalThis.fetch = async (url, init = {}) => {
     }
     // 在线：入队，稍后由 flushRelayQueue 投递
     relayQueue.push({ fromAccountId, toAccountId, frame, createdAt: new Date().toISOString() })
+    if (relayMode === 'lost-response') {
+      // P1-新A-残留：服务端已受理（帧已入队/将投递给 B），但 HTTP 响应在回程丢失 → 客户端拿网络错误
+      throw new TypeError('response lost')
+    }
     return jsonResponse(200, { delivered: true, online: true, relaySeq: 1000000000 + relayLog.length })
   }
   if (u.includes('/api/chat/message-keys/')) {
@@ -504,7 +509,7 @@ let textMessageId = null
   // B markThreadRead → unread=0、追加 read 日志（seq=2, signer=B）→ 回 dm.read（投给 A）→ A read
   const mark = await dmService.markThreadRead(A_ID)
   assert.equal(mark.ok, true)
-  assert.ok(mark.count >= 1, `markThreadRead counted ${mark.count}`)
+  assert.equal(mark.count, 1, 'B markThreadRead adds exactly one read log')
   assert.equal((await dmService.listThreads())[0].unread, 0)
   assert.equal(await dmService.getUnreadTotal(), 0)
   const bStatus2 = await dmService.getMessageStatus(textMessageId)
@@ -1786,7 +1791,16 @@ let editTargetId = null
     // 清理
     relayQueue.length = 0
     capturedAckTimer = null
-    console.log('OK 14: P1-新A NO_ACK 后 delete/recall/edit 均拒 E_STATE，A 链 0:anchor，B 链 0:anchor,1:sent 不分叉')
+    // P2-新F：anchor 已 delivered=true 但 failed（非 NO_ACK 原因）也须拒绝 delete/recall。
+  // 用服务层同口径 helper 直接断言（白名单语义：仅 OFFLINE/DROPPED 且 anchor 未 delivered 允许）
+  assert.equal(dmService.isFailedAckConfirmedUndelivered({ state: 'failed', failedReason: 'NO_ACK' }, false), false, 'NO_ACK is uncertain')
+  assert.equal(dmService.isFailedAckConfirmedUndelivered({ state: 'failed', failedReason: 'DM_NETWORK' }, false), false, 'DM_NETWORK is uncertain')
+  assert.equal(dmService.isFailedAckConfirmedUndelivered({ state: 'failed', failedReason: 'DROPPED' }, true), false, 'anchor delivered true overrides DROPPED')
+  assert.equal(dmService.isFailedAckConfirmedUndelivered({ state: 'failed', failedReason: 'OFFLINE' }, true), false, 'anchor delivered true overrides OFFLINE')
+  assert.equal(dmService.isFailedAckConfirmedUndelivered({ state: 'failed', failedReason: 'OFFLINE' }, false), true, 'OFFLINE + anchor not delivered allowed')
+  assert.equal(dmService.isFailedAckConfirmedUndelivered({ state: 'failed', failedReason: 'DROPPED' }, false), true, 'DROPPED + anchor not delivered allowed')
+  assert.equal(dmService.isFailedAckConfirmedUndelivered({ state: 'sent', failedReason: undefined }, false), false, 'non-failed not applicable')
+  console.log('OK 14: P1-新A NO_ACK 后 delete/recall/edit 均拒 E_STATE，A 链 0:anchor，B 链 0:anchor,1:sent 不分叉')
   } finally {
     globalThis.setTimeout = realSetTimeout
     relayFailTypes.clear()
@@ -1915,9 +1929,19 @@ let editTargetId = null
   relayFailTypes.clear()
   relayQueue.length = 0
   relayMode = 'auto'
+  const expectedMarkCount = await (async () => {
+    let n = 0
+    for (const m of await dmService.getMessages(A_ID)) {
+      if (m.direction !== 'in') continue
+      if (m.state === 'deleted' || m.state === 'recalled' || m.state === 'failed' || m.state === 'sending') continue
+      const st = await dmService.getMessageStatus(m.id)
+      if (!st.logs.some((l) => l.type === 'read')) n += 1
+    }
+    return n
+  })()
   const mark = await dmService.markThreadRead(A_ID)
   assert.equal(mark.ok, true)
-  assert.ok(mark.count >= 1, `markThreadRead counted ${mark.count}`)
+  assert.equal(mark.count, expectedMarkCount, `markThreadRead appends read for every in-message lacking read (${expectedMarkCount})`)
   const bAfterMark = await dmService.getMessageStatus(recvId)
   assert.deepEqual(bAfterMark.logs.map((l) => `${l.seq}:${l.type}:d=${l.delivered}`), [
     '0:anchor:d=true', '1:sent:d=true', '2:read:d=true',
@@ -1953,7 +1977,8 @@ let editTargetId = null
   relayFailTypes.clear()
   relayQueue.length = 0
   const realMark = await dmService.markThreadRead(A_ID)
-  assert.ok(realMark.count >= 1, `real markThreadRead counted ${realMark.count}`)
+  // 该 realId 是本轮唯一新增消息（此前消息均已 read），精确为 1
+  assert.equal(realMark.count, 1, `real markThreadRead exact count (${realMark.count})`)
   const bRealAfter = await dmService.getMessageStatus(realId)
   assert.equal(bRealAfter.logs.every((l) => l.delivered === true), true, 'B all logs delivered after ordered markThreadRead')
   assert.deepEqual(
@@ -2068,8 +2093,100 @@ let editTargetId = null
 }
 
 // ---------------------------------------------------------------------------
+// 16. P1-新A-残留：failed/DM_NETWORK（响应丢失但 B 已签 sent）后 delete/recall 被拒；OFFLINE/DROPPED 不误伤
+// ---------------------------------------------------------------------------
+{
+  // (1) 服务端已受理并投递给 B（B 签 seq=1 sent），但 A 的 HTTP 响应丢失 → A failed/DM_NETWORK + anchor.delivered=false
+  loginAs(A_ACCOUNT, 'A')
+  resetCurrentClient()
+  relayMode = 'lost-response'
+  relayQueue.length = 0
+  relayFailTypes.clear()
+  const lostRes = await dmService.sendTextMessage(B_ID, 'lost-response-fork')
+  assert.equal(lostRes.ok, false, 'lost response → send not acked')
+  assert.equal(lostRes.message.state, 'failed', 'state failed on network error')
+  assert.equal(lostRes.message.failedReason, 'DM_NETWORK', 'failedReason DM_NETWORK')
+  const lostId = lostRes.message.id
+  // anchor.delivered 仍 false（客户端没拿到 delivered 响应）
+  const aLostStatus = await dmService.getMessageStatus(lostId)
+  assert.deepEqual(aLostStatus.logs.map((l) => `${l.seq}:${l.type}:d=${l.delivered}`), ['0:anchor:d=false'], 'A anchor delivered false on lost response')
+  assert.equal(relayQueue.length, 1, 'server accepted frame and queued to B')
+  // 投递到 B（只投 anchor；B 回 ack 留在队列但绝不投回 A，模拟 ack 丢失/响应丢失）
+  const lostAnchorItem = relayQueue.shift()
+  relayMode = 'auto'
+  await deliverTo(lostAnchorItem.frame, lostAnchorItem.fromAccountId, lostAnchorItem.toAccountId, lostAnchorItem.createdAt)
+  relayQueue.length = 0
+  loginAs(B_ACCOUNT, 'B')
+  resetCurrentClient()
+  const bLost = await dmService.getMessageStatus(lostId)
+  assert.deepEqual(bLost.logs.map((l) => `${l.seq}:${l.type}`), ['0:anchor', '1:sent'], 'B received and signed seq=1 sent')
+  assert.equal(bLost.chainValid, true)
+  assert.equal((await dmService.getMessages(A_ID)).find((m) => m.id === lostId).text, 'lost-response-fork', 'B shows plaintext')
+  // A delete/recall/edit 全部被拒 E_STATE
+  loginAs(A_ACCOUNT, 'A')
+  resetCurrentClient()
+  const expectState = (label) => (error) => {
+    assert.equal(error.code, 'E_STATE', `${label} must reject with E_STATE`)
+    return true
+  }
+  await assert.rejects(() => dmService.deleteMessage(lostId), expectState('DM_NETWORK delete'))
+  await assert.rejects(() => dmService.recallMessage(lostId), expectState('DM_NETWORK recall'))
+  await assert.rejects(() => dmService.editMessage(lostId, 'x'), expectState('DM_NETWORK edit'))
+  const aAfter = await dmService.getMessageStatus(lostId)
+  assert.deepEqual(aAfter.logs.map((l) => `${l.seq}:${l.type}`), ['0:anchor'], 'A chain stays 0:anchor (no seq=1 delete collision)')
+  // 工具层同样拒绝
+  const toolDelete = await registry.executeTool('dm_delete_message', { messageId: lostId })
+  assert.equal(toolDelete.ok, false)
+  assert.equal(toolDelete.error, 'E_STATE')
+  const toolRecall = await registry.executeTool('dm_recall_message', { messageId: lostId })
+  assert.equal(toolRecall.ok, false)
+  assert.equal(toolRecall.error, 'E_STATE')
+  // 重试在线 → 收到 B 的 ack → sent（链与 B 一致）
+  relayMode = 'auto'
+  relayQueue.length = 0
+  await dmService.retryMessage(lostId)
+  await flushRelayQueue()
+  loginAs(A_ACCOUNT, 'A')
+  resetCurrentClient()
+  await flushRelayQueue()
+  assert.equal((await dmService.getMessages(B_ID)).find((m) => m.id === lostId).state, 'sent', 'retry acks and recovers')
+  assert.deepEqual((await dmService.getMessageStatus(lostId)).logs.map((l) => `${l.seq}:${l.type}`), ['0:anchor', '1:sent'])
+
+  // (2) OFFLINE / DROPPED 明确未投递 → delete/recall 仍允许（不误伤）
+  relayMode = 'offline'
+  relayQueue.length = 0
+  const offRes = await dmService.sendTextMessage(B_ID, 'offline-deletable')
+  assert.equal(offRes.message.state, 'failed')
+  assert.equal(offRes.message.failedReason, 'OFFLINE')
+  const offId = offRes.message.id
+  const offDel = await dmService.deleteMessage(offId)
+  assert.equal(offDel.ok, true, 'OFFLINE failed message can be deleted')
+  assert.equal(offDel.message.state, 'deleted')
+  assert.deepEqual((await dmService.getMessageStatus(offId)).logs.map((l) => `${l.seq}:${l.type}`), ['0:anchor', '1:delete'], 'OFFLINE delete appends seq=1 without peer collision')
+
+  relayMode = 'dropped'
+  relayQueue.length = 0
+  const dropRes = await dmService.sendTextMessage(B_ID, 'dropped-recallable')
+  assert.equal(dropRes.message.state, 'failed')
+  assert.equal(dropRes.message.failedReason, 'DROPPED')
+  const dropId = dropRes.message.id
+  const dropRecall = await dmService.recallMessage(dropId)
+  assert.equal(dropRecall.ok, true, 'DROPPED failed message can be recalled')
+  assert.equal(dropRecall.message.state, 'recalled')
+  assert.deepEqual((await dmService.getMessageStatus(dropId)).logs.map((l) => `${l.seq}:${l.type}`), ['0:anchor', '1:recall'], 'DROPPED recall appends seq=1')
+  // 但 edit 仍拒绝（failed 不可编辑）
+  relayMode = 'offline'
+  const offRes2 = await dmService.sendTextMessage(B_ID, 'offline-no-edit')
+  await assert.rejects(() => dmService.editMessage(offRes2.message.id, 'x'), (error) => error.code === 'E_STATE')
+  relayMode = 'auto'
+  relayQueue.length = 0
+  relayFailTypes.clear()
+  console.log('OK 16: P1-新A-残留 DM_NETWORK（响应丢失/B 已签 sent）删改撤全拒、链不分叉；OFFLINE/DROPPED 仍可删/撤；retry 恢复 sent')
+}
+
+// ---------------------------------------------------------------------------
 // 清理
 // ---------------------------------------------------------------------------
 globalThis.fetch = baseFetch
 dmService.stopDmService()
-console.log('PROBE PASS: dm service (contacts/QR/online/offline/retry/edit/delete/recall/tamper/miniapp/locked-inbox/tools/SSE/clamp/trade-sync/sending-reject/status-flush/owner-isolation/noack-reject/ordered-flush)')
+console.log('PROBE PASS: dm service (contacts/QR/online/offline/retry/edit/delete/recall/tamper/miniapp/locked-inbox/tools/SSE/clamp/trade-sync/sending-reject/status-flush/owner-isolation/noack-reject/ordered-flush/network-fail-reject)')

@@ -1345,6 +1345,25 @@ export const sendMiniAppMessage = async (contactId: string, appId: string): Prom
 // 本地状态变更 actions（发送方编辑/删除/撤回/重试；接收方 markThreadRead）
 // ---------------------------------------------------------------------------
 
+/**
+ * P1-新A（白名单）：failed 消息仅当「失败原因是服务端明确返回 delivered:false → ONLINE/OFFLINE」
+ * 即 OFFLINE / DROPPED，且锚点未标记 delivered 时，才视为确认未投递（可删除/撤回）。
+ * NO_ACK、DM_NETWORK、限流/超时/5xx/未知 code、DECRYPT_FAILED、INVALID_MINIAPP、DM_FRAME_TOO_LARGE
+ * 等一律视为「响应未知 / 可能已送达」→ 拒绝 delete/recall；UI 与服务层共用本判定避免口径漂移。
+ */
+export const isFailedAckConfirmedUndelivered = (
+  message: Pick<DmMessage, 'state' | 'failedReason'>,
+  anchorDelivered?: boolean
+): boolean => {
+  if (message.state !== 'failed') {
+    return false
+  }
+  if (anchorDelivered === true) {
+    return false
+  }
+  return message.failedReason === 'OFFLINE' || message.failedReason === 'DROPPED'
+}
+
 const requireOwnOutMessage = async (
   messageId: string,
   action: 'edit' | 'delete' | 'recall'
@@ -1369,12 +1388,12 @@ const requireOwnOutMessage = async (
     throw new DmError('E_STATE', '发送失败的消息不能编辑，请先重试或删除')
   }
   if (message.state === 'failed') {
-    // P1-新A：failed 但锚点可能已被对端收到（NO_ACK 或锚点 delivered=true）时，对端很可能已签署
-    // seq=1 sent；此时追加本地 seq=1 的 delete/recall 会与对端 sent 碰撞，导致双端链分叉与撤回失效。
+    // P1-新A：只有服务端明确确认未投递（OFFLINE/DROPPED 且锚点未 delivered）的 failed 才允许
+    // delete/recall；其余失败（NO_ACK、DM_NETWORK、限流/超时/5xx 等响应未知）对端可能已收到并
+    // 签署 seq=1 sent，本地追加 seq=1 的 delete/recall 会与对端 sent 碰撞导致双端链分叉。
     const logs = await loadStoredLogs(messageId)
     const anchor = logs.find((log) => log.seq === 0 && log.type === 'anchor')
-    const ackUncertain = message.failedReason === 'NO_ACK' || anchor?.delivered === true
-    if (ackUncertain) {
+    if (!isFailedAckConfirmedUndelivered(message, anchor?.delivered)) {
       throw new DmError('E_STATE', '消息可能已被对方收到但未确认送达，请先重试确认后再操作')
     }
   }

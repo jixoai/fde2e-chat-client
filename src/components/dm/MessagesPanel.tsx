@@ -8,6 +8,7 @@ import {
   dmErrorMessage,
   editMessage,
   isContactOnline,
+  isFailedAckConfirmedUndelivered,
   markThreadRead,
   recallMessage,
   refreshDmStore,
@@ -881,7 +882,8 @@ const MessageBubble = ({
               </Button>
             </>
           ) : null}
-          {/* P1-1/P1-新A：sending 或 failed（含 NO_ACK）态禁止编辑；撤回/删除仅在非 sending/failed 时显示（避免 seq=1 链分叉） */}
+          {/* P1-1/P1-新A：sending 或 failed 态禁止编辑；撤回/删除对 sending 与「响应未知 failed」隐藏，
+              仅服务端明确确认未投递的 failed（OFFLINE/DROPPED）允许删除/撤回（P2-新G，与服务层共用判定） */}
           {message.state !== 'failed' && message.state !== 'sending' && message.type === 'text' ? (
             <IconButton
               icon={<IconEditOutline16 />}
@@ -891,7 +893,8 @@ const MessageBubble = ({
               onClick={() => setEditingId(message.id)}
             />
           ) : null}
-          {message.state !== 'sending' && message.state !== 'failed' ? (
+          {message.state !== 'sending' &&
+          (message.state !== 'failed' || isFailedAckConfirmedUndelivered(message)) ? (
             <>
               <IconButton
                 icon={<IconRecallOutline16 />}

@@ -26,6 +26,7 @@ export {
   getMessageStatus,
   getMessages,
   getUnreadTotal,
+  isFailedAckConfirmedUndelivered,
   handleDmRelayEvent,
   initDmService,
   isContactOnline,

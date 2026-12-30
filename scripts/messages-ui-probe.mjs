@@ -260,7 +260,14 @@ assert.ok(allDmUi.includes('listMiniApps'), '小程序选择器应读取本地�
 // P1-1：sending 态隐藏/禁用编辑/撤回/删除按钮
 const panelSrc = readDm('MessagesPanel.tsx')
 assert.ok(panelSrc.includes("message.state !== 'sending'"), 'P1-1 panel hides edit/recall/delete during sending')
-assert.ok(panelSrc.includes("message.state !== 'sending' && message.state !== 'failed'"), 'P1-新A panel hides recall/delete during failed (e.g. NO_ACK)')
+// P2-新G：recall/delete 对 sending 与「响应未知 failed」隐藏；仅 OFFLINE/DROPPED 等明确未投递 failed 显示
+assert.ok(panelSrc.includes("isFailedAckConfirmedUndelivered(message)"), 'P2-新G panel uses shared ack-confirmed-undelivered helper for failed recall/delete')
+assert.ok(panelSrc.includes("isFailedAckConfirmedUndelivered,"), 'P2-新G panel imports helper from dm service (single source of truth)')
+assert.ok(
+  panelSrc.includes("message.state !== 'sending' &&") &&
+    panelSrc.includes("message.state !== 'failed' || isFailedAckConfirmedUndelivered(message)"),
+  'P2-新G recall/delete hidden for sending and uncertain failed, shown for confirmed-undelivered failed'
+)
 assert.ok(
   !/message\.state !== 'failed' && message\.type === 'text'/.test(panelSrc) ||
     panelSrc.includes("message.state !== 'failed' && message.state !== 'sending' && message.type === 'text'"),
