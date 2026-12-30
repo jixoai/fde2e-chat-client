@@ -1203,6 +1203,70 @@ background.closeBackgroundSession(S1)
   console.log('OK 19: pushChat 显式目标会话未加载时自动加载')
 }
 
+// ---------------------------------------------------------------------------
+// 20. Owner 2026-12-31：miniapp_run 激活对应会话右侧面板（panelOpen + 切 activeId + 聚焦实例）
+// ---------------------------------------------------------------------------
+{
+  chatStore.newChat()
+  const actA = await chatStore.runHostChat('激活面板会话 A')
+  assert.equal(actA.ok, true)
+  const SA = actA.sessionId
+  chatStore.newChat()
+  const actB = await chatStore.runHostChat('激活面板会话 B')
+  assert.equal(actB.ok, true)
+  const SB = actB.sessionId
+  assert.notEqual(SA, SB)
+  host.stopAllMiniApps()
+  // 当前活跃 = SB、面板关闭；在非活跃会话 SA 运行小程序
+  chatStore.selectSession(SB)
+  host.setMiniAppPanelOpen(false)
+  assert.equal(chat.getState().activeId, SB)
+  const createdAct = JSON.parse((await registry.executeTool('miniapp_create', { html: HTML_A.replace('Agent Probe', 'Activate Panel'), name: 'activate-panel' })).text)
+  assert.equal(createdAct.ok, true, JSON.stringify(createdAct))
+  const runAct = JSON.parse((await registry.executeTool('miniapp_run', { id: createdAct.id, sessionId: SA })).text)
+  assert.equal(runAct.ok, true, JSON.stringify(runAct))
+  assert.equal(runAct.sessionId, SA)
+  assert.equal(host.useMiniApp.getState().panelOpen, true, 'miniapp_run opens right-side panel (panelOpen=true)')
+  assert.equal(chat.getState().activeId, SA, 'miniapp_run switches activeId to target session')
+  assert.equal(host.getActiveMiniAppSessionId(), SA, 'host active session synced to target session')
+  assert.equal(host.getFocusedMiniAppInstanceId(), runAct.instanceId, 'new instance focused')
+  assert.equal(host.useMiniApp.getState().focusedInstanceId, runAct.instanceId, 'reactive focusedInstanceId points to instance')
+  assert.equal(host.useMiniApp.getState().instances[SA]?.some((i) => i.instanceId === runAct.instanceId), true)
+  // 幂等重开（已存在实例）同样激活面板 + 切换会话 + 聚焦
+  chatStore.selectSession(SB)
+  host.setMiniAppPanelOpen(false)
+  host.focusMiniAppInstance(null)
+  const rerun = JSON.parse((await registry.executeTool('miniapp_run', { id: createdAct.id, sessionId: SA })).text)
+  assert.equal(rerun.ok, true, JSON.stringify(rerun))
+  assert.equal(rerun.instanceId, runAct.instanceId, 'idempotent rerun same instance')
+  assert.equal(host.useMiniApp.getState().panelOpen, true, 'idempotent miniapp_run opens panel')
+  assert.equal(chat.getState().activeId, SA, 'idempotent miniapp_run switches activeId')
+  assert.equal(host.getFocusedMiniAppInstanceId(), runAct.instanceId, 'idempotent miniapp_run focuses instance')
+  // 同一会话多个实例：运行第二个实例后聚焦切到新实例（面板 tab 跟随）
+  const createdAct2 = JSON.parse((await registry.executeTool('miniapp_create', { html: HTML_A.replace('Agent Probe', 'Activate Panel 2'), name: 'activate-panel-2' })).text)
+  const runAct2 = JSON.parse((await registry.executeTool('miniapp_run', { id: createdAct2.id, sessionId: SA })).text)
+  assert.equal(runAct2.ok, true, JSON.stringify(runAct2))
+  assert.equal(host.getFocusedMiniAppInstanceId(), runAct2.instanceId, 'second run focuses its instance')
+  assert.equal(host.useMiniApp.getState().focusedInstanceId, runAct2.instanceId)
+  // 失败路径（不存在的会话）不切换 activeId、不打开面板
+  chatStore.selectSession(SB)
+  host.setMiniAppPanelOpen(false)
+  const badAct = JSON.parse((await registry.executeTool('miniapp_run', { id: createdAct.id, sessionId: 'no-such-activation' })).text)
+  assert.equal(badAct.error, 'SESSION_NOT_FOUND')
+  assert.equal(chat.getState().activeId, SB, 'failed run does not switch activeId')
+  assert.equal(host.useMiniApp.getState().panelOpen, false, 'failed run does not open panel')
+  // 其它路径（runMiniAppInSession 直调，非 miniapp_run）不自行切 activeId/面板（由调用方决定）
+  chatStore.selectSession(SB)
+  host.setMiniAppPanelOpen(false)
+  const directRun = await host.runMiniAppInSession(createdAct.id, SA, { record: { id: createdAct.id, name: 'activate-panel', html: '', injectedHtml: '', originalHash: 'h', injectedHash: 'h', runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 } })
+  assert.equal(directRun.ok, true, JSON.stringify(directRun))
+  assert.equal(chat.getState().activeId, SB, 'direct runMiniAppInSession does not switch activeId')
+  assert.equal(host.useMiniApp.getState().panelOpen, false, 'direct runMiniAppInSession does not open panel')
+  host.stopAllMiniApps()
+  host.setMiniAppPanelOpen(false)
+  console.log('OK 20: miniapp_run 激活对应会话面板（panelOpen + 切 activeId + 聚焦实例；幂等/失败路径）')
+}
+
 globalThis.fetch = baseFetch
 console.log('PROBE PASS: agent-runtime（后台会话/多小程序/管理工具/跨会话消息与全局订阅）全部通过')
 // 清理：停止事件流/重连定时器（避免 SSE 指数退避定时器和 hold 流让进程不退出）

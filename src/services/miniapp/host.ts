@@ -75,6 +75,7 @@ import { useSettings } from '../settings.js'
 import { pushMiniAppDebugLog, summarizeValue } from './debugLog.js'
 import {
   applyInstanceEnv,
+  beginInstanceTempShow,
   ensureInstanceFrame,
   getInstanceFrame,
   isInstanceFrameReady,
@@ -83,6 +84,7 @@ import {
   removeInstanceFrame,
   syncInstanceFrameRecord,
   waitForFrameReady,
+  waitForTempShowPaint,
   type MiniAppFrameEnv,
 } from './frameHost.js'
 import { SNAPDOM_SOURCE } from '../../assets/snapdom-inline.js'
@@ -122,6 +124,8 @@ type MiniAppState = {
   state: unknown
   /** 最近一次操作提示（导入/打开/删除反馈） */
   notice: { text: string; error?: boolean } | null
+  /** 最近聚焦的运行实例（响应式镜像；面板据此选中 tab；与模块内 lastFocusedInstanceId 同步） */
+  focusedInstanceId: string | null
 }
 
 const LEGACY_CLOSED = {
@@ -141,6 +145,7 @@ export const useMiniApp = create<MiniAppState>(() => ({
   instances: {},
   ...LEGACY_CLOSED,
   notice: null,
+  focusedInstanceId: null,
 }))
 
 export const setMiniAppPanelOpen = (open: boolean) => useMiniApp.setState({ panelOpen: open })
@@ -220,6 +225,13 @@ const staleFrames = new WeakMap<Window, string>()
 let activeSessionId: string | null = null
 /** 最近操作 / 最近 ready 的实例 id（默认目标解析与旧 UI 镜像） */
 let lastFocusedInstanceId: string | null = null
+/** 同步聚焦实例到 zustand（面板 tab 选中跟随 AI 运行/通知卡聚焦） */
+const setFocusedInstanceId = (id: string | null): void => {
+  lastFocusedInstanceId = id
+  if (useMiniApp.getState().focusedInstanceId !== id) {
+    useMiniApp.setState({ focusedInstanceId: id })
+  }
+}
 
 /** 同一 sessionId + appId → 内部幂等键（仅用于查找已有实例，不再作为对外 UUID） */
 const instanceKey = (sessionId: string, appId: string): string => `${sessionId}::${appId}`
@@ -275,6 +287,9 @@ export const getRunningInstances = (sessionId?: string): MiniAppInstance[] => {
 
 /** 当前活跃会话 id（由 chat store 同步；未设置时为 null） */
 export const getActiveMiniAppSessionId = (): string | null => activeSessionId
+
+/** 当前聚焦的运行实例 id（探针/调试用） */
+export const getFocusedMiniAppInstanceId = (): string | null => lastFocusedInstanceId
 
 /** 当前活跃会话中的运行实例（无活跃会话时返回空数组，不泄漏旧会话实例） */
 export const getActiveMiniAppInstances = (): MiniAppInstance[] => {
@@ -351,13 +366,13 @@ export const setActiveMiniAppSession = (sessionId: string | null): void => {
   activeSessionId = sessionId
   if (sessionId === null) {
     // 无活跃会话：清除聚焦并清空旧单实例镜像（不回退到其它会话的实例）
-    lastFocusedInstanceId = null
+    setFocusedInstanceId(null)
     syncLegacyFromInstance(null)
     return
   }
   const list = getSessionInstances(sessionId)
   if (lastFocusedInstanceId && !list.some((item) => item.instanceId === lastFocusedInstanceId)) {
-    lastFocusedInstanceId = list[list.length - 1]?.instanceId ?? null
+    setFocusedInstanceId(list[list.length - 1]?.instanceId ?? null)
   }
   syncLegacyToActive()
 }
@@ -445,7 +460,7 @@ const currentMirrorInstance = (): MiniAppInstance | null => {
  */
 export const focusMiniAppInstance = (instanceId: string | null | undefined): boolean => {
   if (!instanceId) {
-    lastFocusedInstanceId = null
+    setFocusedInstanceId(null)
     syncLegacyToActive()
     return false
   }
@@ -453,7 +468,7 @@ export const focusMiniAppInstance = (instanceId: string | null | undefined): boo
   if (!instance) {
     return false
   }
-  lastFocusedInstanceId = instanceId
+  setFocusedInstanceId(instanceId)
   // P2-9：无活跃会话时保持旧单实例镜像为空（不 syncLegacyFromInstance）；仅记录聚焦
   if (activeSessionId && instance.sessionId === activeSessionId) {
     syncLegacyFromInstance(instance)
@@ -463,6 +478,32 @@ export const focusMiniAppInstance = (instanceId: string | null | undefined): boo
 
 const syncLegacyToActive = (): void => {
   syncLegacyFromInstance(currentMirrorInstance())
+}
+
+/**
+ * 运行小程序后激活对应会话的右侧面板（Owner 2026-12-31）：
+ * - 打开面板（桌面右侧展开；移动端进入小程序 Shell）；
+ * - 目标会话不是当前 activeId 时切换过去（面板/侧栏都按 activeId 取实例）；
+ * - 聚焦实例（面板 tab 选中并刷新旧单实例镜像）。
+ * 仅由 miniapp_run 工具等「显式运行」入口调用；runHostChat/session_send_message 等不切换 activeId。
+ */
+export const activateMiniAppSessionPanel = async (
+  instanceId: string,
+  sessionId: string
+): Promise<void> => {
+  if (sessionId) {
+    try {
+      const chatStore = await import('../chat/store.js')
+      const current = chatStore.useChatStore.getState().activeId
+      if (current !== sessionId && typeof chatStore.selectSession === 'function') {
+        chatStore.selectSession(sessionId)
+      }
+    } catch {
+      // 会话不可用：仍打开面板并聚焦（不阻塞运行结果）
+    }
+  }
+  setMiniAppPanelOpen(true)
+  focusMiniAppInstance(instanceId)
 }
 
 const pickFallbackFocused = (): string | null => {
@@ -576,7 +617,7 @@ export const runMiniAppInSession = async (
     // 同会话幂等重开也要恢复后台运行（清除手动关闭 dismissed）；仅命中已存在实例时触发
     noteSessionMiniApp(targetSessionId)
     if (activeSessionId === targetSessionId) {
-      lastFocusedInstanceId = existing.instanceId
+      setFocusedInstanceId(existing.instanceId)
       syncLegacyFromInstance(existing)
     }
     return { ok: true, instanceId: existing.instanceId, sessionId: targetSessionId, appId: existing.appId, name: record.name }
@@ -608,7 +649,7 @@ export const runMiniAppInSession = async (
     return { ...state, [targetSessionId]: [...current, instance] }
   })
   if (activeSessionId === targetSessionId) {
-    lastFocusedInstanceId = instanceId
+    setFocusedInstanceId(instanceId)
     syncLegacyFromInstance(instance)
   }
   debugLog({
@@ -673,7 +714,7 @@ export const stopMiniAppInstance = (instanceId: string): boolean => {
     )
   })
   if (lastFocusedInstanceId === instanceId) {
-    lastFocusedInstanceId = pickFallbackFocused()
+    setFocusedInstanceId(pickFallbackFocused())
   }
   syncLegacyToActive()
   debugLog({
@@ -1246,9 +1287,24 @@ export const requestMiniAppScreenshot = (
       })
     })
   }
-  return isInstanceFrameReady(instanceId)
-    ? send()
-    : waitForInstanceReady(instanceId, SCREENSHOT_TIMEOUT_MS).then(send)
+  // 被隐藏（display:none / 面板收起 / 切会话 / 槽位不在 DOM）时 iframe 布局尺寸为 0，
+  // SnapDOM 会截出空白/0×0：截图前临时把 holder 挂到视口内按原槽位尺寸渲染，截完（成功/失败/超时）
+  // 一律 finally 恢复原隐藏状态；本来可见的实例不动可见状态。
+  const withTempVisible = async (): Promise<MiniAppScreenshotResult> => {
+    const temp = beginInstanceTempShow(instanceId)
+    try {
+      if (temp.active) {
+        await waitForTempShowPaint()
+      }
+      return await send()
+    } finally {
+      temp.restore()
+    }
+  }
+  const readyPromise = isInstanceFrameReady(instanceId)
+    ? Promise.resolve()
+    : waitForInstanceReady(instanceId, SCREENSHOT_TIMEOUT_MS)
+  return readyPromise.then(withTempVisible)
 }
 
 /** 停止实例时拒绝其 pending 截图（HTML_APP_STALE） */
@@ -1348,7 +1404,15 @@ const handleEnvMessage = (instanceId: string, value: unknown): void => {
   }
 }
 
-export { attachMiniAppSlot, getFrameHostSnapshot, getInstanceOverlayContainer, disposeAllInstanceFrames } from './frameHost.js'
+export {
+  attachMiniAppSlot,
+  beginInstanceTempShow,
+  getFrameHostSnapshot,
+  getInstanceOverlayContainer,
+  disposeAllInstanceFrames,
+  resolveScreenshotTempRect,
+  SCREENSHOT_DEFAULT_VIEWPORT,
+} from './frameHost.js'
 
 // ---------------------------------------------------------------------------
 // host-call: FDE2E_HOST.call("chat", …)
@@ -2263,7 +2327,7 @@ const onWindowMessage = (event: MessageEvent) => {
         lastFocusedInstanceId !== null &&
         list.some((item) => item.instanceId === lastFocusedInstanceId)
       if (!hasValidFocus) {
-        lastFocusedInstanceId = resolvedInstanceId
+        setFocusedInstanceId(resolvedInstanceId)
       }
     }
     patchInstanceState(resolvedInstanceId, {

@@ -72,6 +72,7 @@ export const MiniAppPanel = () => {
     activeSessionId ? state.instances[activeSessionId] : undefined
   ) ?? EMPTY_INSTANCES
   const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null)
+  const focusedInstanceId = useMiniApp((state) => state.focusedInstanceId)
   const [showList, setShowList] = useState(false)
   const [sessionPickerAnchor, setSessionPickerAnchor] = useState<{ top: number; left: number; width: number } | null>(null)
   const headerRef = useRef<HTMLDivElement>(null)
@@ -125,6 +126,18 @@ export const MiniAppPanel = () => {
     }
     knownIdsRef.current = current
   }, [instances])
+
+  // 外部聚焦（AI 工具 miniapp_run 激活 / 通知卡点击）时自动切到对应 tab 并回到实例视图
+  useEffect(() => {
+    if (!focusedInstanceId) {
+      return
+    }
+    if (!instances.some((item) => item.instanceId === focusedInstanceId)) {
+      return
+    }
+    setSelectedInstanceId(focusedInstanceId)
+    setShowList(false)
+  }, [focusedInstanceId, instances, activeSessionId])
 
   // 面板关闭/移动端返回会话时收起会话选择浮层（仅 UI 状态）
   useEffect(() => {
