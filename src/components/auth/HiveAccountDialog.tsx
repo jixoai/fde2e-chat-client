@@ -6,6 +6,7 @@ import { HIVE_ENABLED, logoutHive, startHiveOidcLogin } from '../../services/hiv
 import { reloadRuntimeConfig, useRuntimeConfig } from '../../services/config.js'
 import { closeHiveAccount, formatBalance, openHiveLogin, useHiveAuthDialog } from './hiveAuthState.js'
 import { openTradePanel } from '../trade/tradeUiState.js'
+import { IdentityQrBlock } from '../dm/IdentityQr.js'
 import styles from './HiveAuth.module.css'
 
 /** 登录者账户与专属 Magpie Key 状态弹窗（含退出登录/切换账号）。 */
@@ -152,11 +153,15 @@ export const HiveAccountDialog = () => {
                 </span>
               </div>
               <p className={styles.note}>{t('hiveKeyTopUpHint')}</p>
+              <IdentityQrBlock accountId={account.id} />
             </>
           ) : (
-            <p className={styles.error} role="alert">
-              {keyError || t('hiveKeyNotBound')}
-            </p>
+            <>
+              <p className={styles.error} role="alert">
+                {keyError || t('hiveKeyNotBound')}
+              </p>
+              <IdentityQrBlock accountId={account.id} />
+            </>
           )}
         </div>
       ) : (
