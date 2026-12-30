@@ -879,7 +879,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
 @media (max-width: 1023px) {
   .layout {
     grid-template-columns: minmax(0, 1fr);
-    padding: 0 12px calc(190px + var(--host-clear, 0px));
+    padding: 0 12px calc(104px + env(safe-area-inset-bottom) + var(--host-clear, 0px));
     gap: 12px;
   }
   .stage { min-height: auto; padding: 8px 4px 12px; }

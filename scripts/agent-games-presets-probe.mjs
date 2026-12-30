@@ -11,6 +11,7 @@
  * 4) 浏览器内实测（存在 playwright-core + Chromium 时）：iframe srcdoc + 最小 FDE2E_HOST 桩，
  *    验证 window.FDE2E_GAME.apply('analyze') 结构、💡 按钮点击不改变 getState().fen、
  *    以及 AI notify 回合 + 语义工具 move/place 的端到端走子与重复调用幂等拒绝；
+ * 5) 命名区分：本地算法统一称「机器人」、经工具调用的称「智能体（AI）」（用户可见文案无「本地 AI」「人工智能」）；
  *    如果环境无浏览器则跳过浏览器段（打印 SKIP 并说明）。
  */
 import assert from 'node:assert/strict'
@@ -112,6 +113,27 @@ assert.ok(!/buildAiPrompt\(|parseAiJson\(/.test(xq), 'xiangqi 主线程不应再
 assert.ok(!/buildAiPrompt|parseAiMove/.test(gm), 'gomoku 不应保留文本 JSON 解析函数')
 console.log('OK static: 4 个棋牌预设 notify+kind:move+command+analyze+提示按钮 协议检查通过')
 
+// 2b) 命名区分：本地算法 → 机器人；工具调用 → 智能体（AI）
+for (const [id, html] of [['xiangqi-3d', xq], ['gomoku-3d', gm], ['doudizhu-3d', dd], ['guandan-3d', gd]]) {
+  assert.ok(!html.includes('本地 AI'), `${id}: 用户可见文案不得再出现「本地 AI」`)
+  assert.ok(!html.includes('人工智能'), `${id}: 用户可见文案不得再出现「人工智能」`)
+  assert.ok(html.includes('智能体（AI）'), `${id}: 工具调用对手应称「智能体（AI）」`)
+}
+assert.ok(gm.includes('>机器人<') && gm.includes('机器人棋力'), 'gomoku: 本地算法应称「机器人」/「机器人棋力」')
+assert.ok(dd.includes('<option value="local">机器人</option>') && dd.includes('<option value="ai">智能体（AI）</option>'), 'doudizhu: 引擎选项应为 机器人 / 智能体（AI）')
+assert.ok(gd.includes('<option value="local">机器人</option>') && gd.includes('<option value="ai">智能体（AI）</option>'), 'guandan: 引擎选项应为 机器人 / 智能体（AI）')
+assert.ok(gd.includes('电脑玩家引擎（机器人 / 智能体（AI））'), 'guandan: 引擎标签应区分机器人与智能体（AI）')
+assert.ok(gm.includes('本地 AI 棋力') === false && gm.includes('本地启发式') === false, 'gomoku: 不残留本地 AI 文案')
+const presetById = (id) => presets.MINI_APP_PRESETS.find((item) => item.id === id)
+for (const id of ['xiangqi-3d', 'gomoku-3d', 'doudizhu-3d', 'guandan-3d']) {
+  const desc = presetById(id).description
+  assert.ok(!desc.includes('本地 AI') && !desc.includes('人工智能'), `${id} 描述不得含旧称谓: ${desc}`)
+  assert.ok(desc.includes('智能体（AI）'), `${id} 描述应含「智能体（AI）」: ${desc}`)
+}
+assert.ok(presetById('guandan-3d').description.includes('机器人'), 'guandan 描述应说明机器人对手')
+assert.ok(presetById('gomoku-3d').description.includes('机器人'), 'gomoku 描述应说明机器人对手')
+console.log('OK naming: 本地算法=机器人 / 工具调用=智能体（AI），无旧称谓残留')
+
 // 3) 象棋 worker analyze（vm）
 const workerMatch = /<script id="engine-worker" type="text\/plain">([\s\S]*?)<\/script>/.exec(xq)
 assert.ok(workerMatch, 'xiangqi 应含 engine-worker 源码')
@@ -179,7 +201,7 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
   /* 本地极简宿主页：srcdoc 写入预设 + 注入 runtime（仅 localStorage 桩），避免 about:blank 的 site_instance 限制 */
   const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-    res.end('<!doctype html><html><body style="margin:0"></body></html>')
+    res.end('<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"></head><body style="margin:0"></body></html>')
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const baseUrl = `http://127.0.0.1:${server.address().port}/`
@@ -695,6 +717,70 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
     assert.ok(!/FDE2E_HOST/.test(dice), 'dice 预设不应调用宿主 AI')
     assert.ok(!/FDE2E_HOST/.test(math), 'math 预设不应调用宿主 AI')
     console.log('OK dice/math: 无 host-chat AI 调用（保持原样）')
+
+    // ---- 移动端竖屏（390×844 全屏 + 480×900 面板宽）：无横向溢出，关键控件在视口内 ----
+    {
+      const portraitDir = '/private/tmp/preset-portrait-e2e/shots'
+      mkdirSync(portraitDir, { recursive: true })
+      const viewports = [
+        { width: 390, height: 844, isMobile: true },
+        { width: 480, height: 900, isMobile: false },
+      ]
+      const controls = {
+        'xiangqi-3d': ['#dock-new', '#dock-more', '#settings-toggle', '#more-toggle'],
+        'gomoku-3d': ['.dock .btn.gold', '#settings-btn'],
+        'doudizhu-3d': ['[data-testid="doudizhu-hint-button"]', '#settings-btn'],
+        'guandan-3d': ['[data-testid="guandan-hint-button"]', '#settings-btn'],
+        'dice-3d': ['#dock-roll', '#settings-btn'],
+        'math-3d': ['[data-key="1"]', '[data-key="submit"]', '#settings-btn'],
+      }
+      for (const vp of viewports) {
+        const p = await browser.newPage({ viewport: { width: vp.width, height: vp.height }, deviceScaleFactor: 1, isMobile: vp.isMobile, hasTouch: vp.isMobile })
+        try {
+          p.on('pageerror', (error) => console.log('PORTRAIT PAGEERROR', error.message.slice(0, 160)))
+          for (const preset of presets.MINI_APP_PRESETS) {
+            await p.goto(baseUrl, { waitUntil: 'load' })
+            await p.evaluate(({ html }) => {
+              document.body.innerHTML = ''
+              const iframe = document.createElement('iframe')
+              iframe.id = 'portrait-frame'
+              iframe.style.cssText = 'display:block;width:100vw;height:100vh;border:0'
+              iframe.setAttribute('sandbox', 'allow-scripts')
+              iframe.srcdoc = html
+              document.body.appendChild(iframe)
+            }, { html: preset.html })
+            await p.waitForTimeout(600)
+            const frame = p.frames().find((f) => f !== p.mainFrame())
+            const metrics = await frame.evaluate((selectors) => {
+              const vw = window.innerWidth
+              const vh = window.innerHeight
+              const de = document.documentElement
+              const rects = selectors.map((sel) => {
+                const el = document.querySelector(sel)
+                if (!el) return { sel, missing: true }
+                const r = el.getBoundingClientRect()
+                return {
+                  sel,
+                  inView: r.width >= 20 && r.height >= 20 && r.left >= -1 && r.right <= vw + 1 && r.top >= -1 && r.bottom <= vh + 1,
+                  rect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) },
+                }
+              })
+              return { vw, vh, scrollWidth: de.scrollWidth, scrollHeight: de.scrollHeight, rects }
+            }, controls[preset.id])
+            assert.ok(metrics.scrollWidth <= metrics.vw + 1, `${preset.id} @${vp.width}x${vp.height}: 横向溢出 scrollWidth=${metrics.scrollWidth} > ${metrics.vw}`)
+            assert.ok(metrics.scrollHeight <= metrics.vh + 1, `${preset.id} @${vp.width}x${vp.height}: 纵向溢出 scrollHeight=${metrics.scrollHeight} > ${metrics.vh}`)
+            for (const item of metrics.rects) {
+              assert.ok(!item.missing, `${preset.id} @${vp.width}x${vp.height}: 缺少控件 ${item.sel}`)
+              assert.ok(item.inView, `${preset.id} @${vp.width}x${vp.height}: 控件不在视口内 ${item.sel} ${JSON.stringify(item.rect)}`)
+            }
+            await p.screenshot({ path: path.join(portraitDir, `${preset.id.replace('-3d', '')}-${vp.width}x${vp.height}-probe.png`) })
+          }
+        } finally {
+          await p.close()
+        }
+      }
+      console.log('OK portrait: 6 个预设 390×844/480×900 无溢出且关键控件在视口内')
+    }
   } finally {
     if (browser) await browser.close()
     server.close()
@@ -704,4 +790,4 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
 }
 
 rmSync(outDir, { recursive: true, force: true })
-console.log('PROBE PASS: agent-games-presets（预设校验/协议静态检查/象棋 analyze vm/浏览器 analyze+提示+AI notify 链路）全部通过')
+console.log('PROBE PASS: agent-games-presets（预设校验/协议静态检查/命名区分/象棋 analyze vm/浏览器 analyze+提示+AI notify 链路/移动端竖屏）全部通过')

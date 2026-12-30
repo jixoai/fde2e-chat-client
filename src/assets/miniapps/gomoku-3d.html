@@ -1161,7 +1161,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
   .status-pill { min-height: 34px; padding: 0 10px; font-size: 11.5px; margin-left: 0; max-width: 190px; }
   .top-actions { gap: 5px; }
   .icon-btn { width: 44px; height: 44px; border-radius: 13px; }
-  .board-rotor { --board-tilt: 47deg; width: min(94vw, 58vh); }
+  .board-rotor { --board-tilt: 47deg; width: min(88vw, 54vh); }
   .board-scene { padding: 8px 0 4px; }
   .grid-svg .coord { font-size: 22px; }
   .stage-chip { min-height: 32px; padding: 0 10px; }
@@ -1192,7 +1192,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
 @media (max-width: 430px) {
   .brand h1 { font-size: 15px; }
   .status-pill { max-width: 200px; }
-  .board-rotor { --board-tilt: 45deg; width: min(96vw, 56vh); }
+  .board-rotor { --board-tilt: 45deg; width: min(86vw, 52vh); }
   .dock { left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom) + var(--host-clear, 0px)); padding: 7px; }
   .dock .btn { font-size: 13px; padding: 0 8px; }
   .moves-list { max-height: 148px; }
@@ -1278,15 +1278,15 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
         <button class="hint-close" type="button" data-action="hint" aria-label="关闭提示">✕</button>
       </div>
       <button class="mobile-summary" id="mobile-summary" type="button" data-action="open-sheet" aria-haspopup="dialog" aria-controls="sheet">
-        <span id="mobile-summary-text">本地 AI · 进阶 · 第 1 手</span>
+        <span id="mobile-summary-text">机器人 · 进阶 · 第 1 手</span>
         <span class="summary-chevron" aria-hidden="true">更多设置 ›</span>
       </button>
 
       <div class="ai-error-bar glass" id="ai-error-bar" role="alert" hidden>
         <svg class="ic alert-ic" aria-hidden="true"><use href="#i-alert"></use></svg>
-        <span class="error-copy" id="ai-error-text">AI 暂时无法落子</span>
+        <span class="error-copy" id="ai-error-text">智能体（AI）暂时无法落子</span>
         <button class="btn soft" type="button" data-action="retry-ai">重试</button>
-        <button class="btn ghost" type="button" data-action="use-local">改用本地 AI</button>
+        <button class="btn ghost" type="button" data-action="use-local">改用机器人</button>
       </div>
 
       <div class="settlement" id="settlement" hidden>
@@ -1311,7 +1311,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
       <section class="pcard match-card">
         <div class="pcard-head">
           <h2>对局</h2>
-          <span class="mini-badge" id="mode-badge">本地 AI</span>
+          <span class="mini-badge" id="mode-badge">机器人</span>
         </div>
         <div class="player-row">
           <span class="player-seal black" aria-hidden="true">黑</span>
@@ -1320,30 +1320,30 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
         </div>
         <div class="player-row">
           <span class="player-seal white" aria-hidden="true">白</span>
-          <div class="player-copy"><b>白方</b><small id="opponent-sub">本地 AI · 进阶</small></div>
+          <div class="player-copy"><b>白方</b><small id="opponent-sub">机器人 · 进阶</small></div>
           <span class="turn-tag" id="white-tag">等待</span>
         </div>
         <div class="field-label">白方对手</div>
         <div class="mode-group" role="group" aria-label="白方对手">
           <button type="button" data-mode="human" aria-pressed="false">人类</button>
-          <button type="button" data-mode="local" aria-pressed="true">本地 AI</button>
-          <button type="button" data-mode="ai" aria-pressed="false">人工智能 · AI</button>
+          <button type="button" data-mode="local" aria-pressed="true">机器人</button>
+          <button type="button" data-mode="ai" aria-pressed="false">智能体（AI）</button>
         </div>
-        <p class="field-note" id="mode-note">本地启发式：先赢、再挡、再按攻防评分选点。</p>
-        <p class="ai-unavailable-note" id="ai-unavailable-note" hidden>人工智能 · AI 需要连接宿主；当前可先用本地 AI 或人类对弈。</p>
+        <p class="field-note" id="mode-note">机器人策略：先赢、再挡、再按攻防评分选点。</p>
+        <p class="ai-unavailable-note" id="ai-unavailable-note" hidden>智能体（AI）需要连接宿主；当前可先用机器人或人类对弈。</p>
         <div class="tier-block" id="tier-block">
-          <div class="field-label">本地 AI 棋力</div>
-          <div class="tier-group" role="group" aria-label="本地 AI 棋力">
+          <div class="field-label">机器人棋力</div>
+          <div class="tier-group" role="group" aria-label="机器人棋力">
             <button type="button" data-tier="easy" aria-pressed="false">入门</button>
             <button type="button" data-tier="normal" aria-pressed="true">进阶</button>
             <button type="button" data-tier="hard" aria-pressed="false">大师</button>
           </div>
         </div>
         <div class="ai-error-card" id="ai-error-card" hidden>
-          <p id="ai-error-card-text">AI 暂时无法落子，请重试。</p>
+          <p id="ai-error-card-text">智能体（AI）暂时无法落子，请重试。</p>
           <div class="row">
             <button class="btn soft" type="button" data-action="retry-ai">重试</button>
-            <button class="btn ghost" type="button" data-action="use-local">改用本地 AI</button>
+            <button class="btn ghost" type="button" data-action="use-local">改用机器人</button>
           </div>
         </div>
       </section>
@@ -1385,18 +1385,18 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     <h3>白方对手</h3>
     <div class="mode-group" role="group" aria-label="白方对手">
       <button type="button" data-mode="human" aria-pressed="false">人类</button>
-      <button type="button" data-mode="local" aria-pressed="true">本地 AI</button>
-      <button type="button" data-mode="ai" aria-pressed="false">人工智能 · AI</button>
+      <button type="button" data-mode="local" aria-pressed="true">机器人</button>
+      <button type="button" data-mode="ai" aria-pressed="false">智能体（AI）</button>
     </div>
     <div class="tier-block" id="sheet-tier-block">
-      <div class="field-label">本地 AI 棋力</div>
-      <div class="tier-group" role="group" aria-label="本地 AI 棋力">
+      <div class="field-label">机器人棋力</div>
+      <div class="tier-group" role="group" aria-label="机器人棋力">
         <button type="button" data-tier="easy" aria-pressed="false">入门</button>
         <button type="button" data-tier="normal" aria-pressed="true">进阶</button>
         <button type="button" data-tier="hard" aria-pressed="false">大师</button>
       </div>
     </div>
-    <p class="sheet-note" id="sheet-mode-note">本地启发式：先赢、再挡、再按攻防评分选点。</p>
+    <p class="sheet-note" id="sheet-mode-note">机器人策略：先赢、再挡、再按攻防评分选点。</p>
   </section>
   <section class="sheet-section">
     <h3>规则</h3>
@@ -1424,6 +1424,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
       <button class="btn soft" type="button" data-action="undo">悔棋</button>
       <button class="btn ghost" type="button" data-action="resign">认输</button>
       <button class="btn ghost" type="button" data-action="draw">和棋</button>
+      <button class="btn ghost btn-hint" type="button" data-action="hint">💡 提示</button>
     </div>
     <p class="sheet-note">认输需要再点一次确认；和棋会立即结束本局。</p>
   </section>
@@ -2094,7 +2095,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
         var moveIndex = chooseLocalMove();
         state.aiThinking = false;
         if (moveIndex === null) {
-          state.aiError = "本地 AI 没有合法落点，请重开一局。";
+          state.aiError = "机器人没有合法落点，请重开一局。";
           render();
           return;
         }
@@ -2118,18 +2119,18 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     var code = "";
     try { code = String((error && error.message) || "").split(/[:\s]/)[0].toUpperCase(); } catch (ignored) { code = ""; }
     switch (code) {
-      case "HOST_UNAVAILABLE": return "宿主 AI 通道不可用，请重试或改用本地 AI。";
-      case "HOST_TIMEOUT": return "AI 思考超时，可以重试或改用本地 AI。";
-      case "VAULT_LOCKED": return "密钥库尚未解锁，解锁后可重试，或改用本地 AI。";
-      case "CARD_NOT_READY": return "积分卡尚未就绪，稍后重试或改用本地 AI。";
-      case "PIN_REQUIRED": return "需要先输入支付密码，或改用本地 AI。";
-      case "INSUFFICIENT_POINTS": return "积分不足，暂时无法调用 AI；可改用本地 AI。";
-      case "API_KEY_FAILED": return "AI 服务密钥不可用，请重试或改用本地 AI。";
-      case "RATE_LIMITED": return "AI 请求过于频繁，请稍后重试或改用本地 AI。";
-      case "CHAT_FAILED": return "AI 没有给出合法落点，请重试或改用本地 AI。";
-      case "CHAT_BUSY": return "当前会话正在处理其它请求，请稍后重试或改用本地 AI。";
+      case "HOST_UNAVAILABLE": return "智能体（AI）通道不可用，请重试或改用机器人。";
+      case "HOST_TIMEOUT": return "智能体（AI）思考超时，可以重试或改用机器人。";
+      case "VAULT_LOCKED": return "密钥库尚未解锁，解锁后可重试，或改用机器人。";
+      case "CARD_NOT_READY": return "积分卡尚未就绪，稍后重试或改用机器人。";
+      case "PIN_REQUIRED": return "需要先输入支付密码，或改用机器人。";
+      case "INSUFFICIENT_POINTS": return "积分不足，暂时无法调用智能体（AI）；可改用机器人。";
+      case "API_KEY_FAILED": return "智能体（AI）服务密钥不可用，请重试或改用机器人。";
+      case "RATE_LIMITED": return "智能体（AI）请求过于频繁，请稍后重试或改用机器人。";
+      case "CHAT_FAILED": return "智能体（AI）没有给出合法落点，请重试或改用机器人。";
+      case "CHAT_BUSY": return "当前会话正在处理其它请求，请稍后重试或改用机器人。";
       case "HTML_APP_STALE": return "小程序已关闭或切换，请重新打开后再试。";
-      default: return "AI 暂时无法落子，请重试或改用本地 AI。";
+      default: return "智能体（AI）暂时无法落子，请重试或改用机器人。";
     }
   }
 
@@ -2195,7 +2196,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     if (state.status !== "playing" || state.mode !== "ai" || state.turn !== "w") return;
     if (!hostNotifyAvailable()) {
       state.aiThinking = false;
-      state.aiError = "宿主 AI 通道不可用，请重试或改用本地 AI。";
+      state.aiError = "智能体（AI）通道不可用，请重试或改用机器人。";
       render();
       return;
     }
@@ -2227,7 +2228,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
         render();
         return;
       }
-      state.aiError = "AI 未通过工具落子，请重试或改用本地 AI。";
+      state.aiError = "智能体（AI）未通过工具落子，请重试或改用机器人。";
       render();
     }).catch(function (error) {
       if (token !== aiToken) return;
@@ -2250,7 +2251,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
 
   function retryAi() {
     if (state.status !== "playing" || state.turn !== "w") {
-      showToast("现在不需要 AI 落子");
+      showToast("现在不需要对手落子");
       return;
     }
     if (state.mode === "local") {
@@ -2268,7 +2269,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
       return;
     }
     setMode("local");
-    showToast("已改用本地 AI");
+    showToast("已改用机器人");
   }
 
   function setMode(mode) {
@@ -2276,7 +2277,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     if (mode === "ai" && !hostAvailable()) {
       state.aiUnavailableHint = true;
       render();
-      showToast("人工智能 · AI 需要连接宿主，可先用本地 AI 或人类对弈");
+      showToast("智能体（AI）需要连接宿主，可先用机器人或人类对弈");
       return { ok: false, error: "HOST_UNAVAILABLE" };
     }
     state.aiUnavailableHint = false;
@@ -2291,8 +2292,8 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     render();
     playToggleSound();
     if (mode === "human") showToast("已切换为人类对弈：黑先，双方轮流落子");
-    else if (mode === "local") showToast("已切换为本地 AI 执白");
-    else showToast("已切换为人工智能 · AI 执白");
+    else if (mode === "local") showToast("已切换为机器人执白");
+    else showToast("已切换为智能体（AI）执白");
     if (state.status === "playing" && state.mode !== "human" && state.turn === "w") scheduleAi();
     return { ok: true, mode: state.mode, aiTier: state.aiTier };
   }
@@ -2303,7 +2304,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     render();
     playSelectSound();
     var names = { easy: "入门", normal: "进阶", hard: "大师" };
-    showToast("本地 AI 棋力：" + names[tier]);
+    showToast("机器人棋力：" + names[tier]);
     return { ok: true, aiTier: state.aiTier };
   }
 
@@ -2466,7 +2467,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
       label = "和棋 · 棋盘已满";
       tone = "var(--muted)";
     } else if (state.aiThinking) {
-      label = "白方 AI 思考中 · 第 " + (moves + 1) + " 手";
+      label = "白方机器人思考中 · 第 " + (moves + 1) + " 手";
       tone = "var(--brand)";
     } else {
       label = colorName(state.turn) + "行棋 · 第 " + (moves + 1) + " 手 · " + formatDuration(elapsedMsNow());
@@ -2482,7 +2483,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     var chip = $("#last-move-chip");
     if (chip) {
       if (state.lastMove) {
-        var lastText = state.lastMove.label + " · " + colorName(state.lastMove.color) + (state.lastMove.actor === "ai" ? (state.mode === "local" ? "（本地 AI）" : "（AI）") : "");
+        var lastText = state.lastMove.label + " · " + colorName(state.lastMove.color) + (state.lastMove.actor === "ai" ? (state.mode === "local" ? "（机器人）" : "（智能体（AI））") : "");
         chip.innerHTML = '<span class="stone-dot ' + (state.lastMove.color === "b" ? "black" : "white") + '"></span>最后一手：<b>' + lastText + "</b>";
       } else {
         chip.innerHTML = '<span class="stone-dot black"></span>黑方先行 · 点击交叉点落子';
@@ -2496,8 +2497,8 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     if (whiteTag) { whiteTag.textContent = whiteActive ? (state.aiThinking ? "思考中" : "行棋") : (state.status !== "playing" ? "—" : "等待"); whiteTag.classList.toggle("active", whiteActive); }
     if ($("#black-name")) $("#black-name").textContent = state.mode === "human" ? "黑方 · 玩家一" : "你 · 黑方";
     if ($("#black-sub")) $("#black-sub").textContent = state.mode === "human" ? "先行 · 与玩家二轮流落子" : "先行 · 点击交叉点落子";
-    if ($("#opponent-sub")) $("#opponent-sub").textContent = state.mode === "human" ? "人类 · 同屏对弈" : state.mode === "local" ? "本地 AI · " + ({ easy: "入门", normal: "进阶", hard: "大师" })[state.aiTier] : "人工智能 · AI";
-    if ($("#mode-badge")) $("#mode-badge").textContent = state.mode === "human" ? "人类" : state.mode === "local" ? "本地 AI" : "人工智能";
+    if ($("#opponent-sub")) $("#opponent-sub").textContent = state.mode === "human" ? "人类 · 同屏对弈" : state.mode === "local" ? "机器人 · " + ({ easy: "入门", normal: "进阶", hard: "大师" })[state.aiTier] : "智能体（AI）";
+    if ($("#mode-badge")) $("#mode-badge").textContent = state.mode === "human" ? "人类" : state.mode === "local" ? "机器人" : "智能体（AI）";
     var hostOk = hostAvailable();
     $$("[data-mode]").forEach(function (button) {
       var mode = button.getAttribute("data-mode");
@@ -2505,7 +2506,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
       button.setAttribute("aria-pressed", String(mode === state.mode));
       button.setAttribute("aria-disabled", String(blocked));
       button.classList.toggle("needs-host", blocked);
-      button.title = blocked ? "人工智能 · AI 需要连接宿主；当前可先用本地 AI 或人类对弈" : (mode === "ai" ? "由宿主 AI 执白" : "");
+      button.title = blocked ? "智能体（AI）需要连接宿主；当前可先用机器人或人类对弈" : (mode === "ai" ? "由智能体（AI）执白" : "");
     });
     $$("[data-tier]").forEach(function (button) {
       button.setAttribute("aria-pressed", String(button.getAttribute("data-tier") === state.aiTier));
@@ -2516,14 +2517,14 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     var note = state.mode === "human"
       ? "同屏双人：黑方先行，双方轮流点击交叉点落子。"
       : state.mode === "local"
-        ? "本地启发式：先赢、再挡、再按攻防评分选点。"
-        : "由宿主「人工智能 · AI」执白；失败时可重试或改用本地 AI。";
+        ? "机器人策略：先赢、再挡、再按攻防评分选点。"
+        : "由宿主「智能体（AI）」执白；失败时可重试或改用机器人。";
     if ($("#mode-note")) $("#mode-note").textContent = note;
     if ($("#sheet-mode-note")) $("#sheet-mode-note").textContent = note;
     var unavailable = $("#ai-unavailable-note");
     if (unavailable) unavailable.hidden = !(state.aiUnavailableHint && !hostOk);
     if ($("#mobile-summary-text")) {
-      var modeLabel = state.mode === "human" ? "人类对弈" : state.mode === "local" ? "本地 AI · " + ({ easy: "入门", normal: "进阶", hard: "大师" })[state.aiTier] : "人工智能 · AI";
+      var modeLabel = state.mode === "human" ? "人类对弈" : state.mode === "local" ? "机器人 · " + ({ easy: "入门", normal: "进阶", hard: "大师" })[state.aiTier] : "智能体（AI）";
       if (state.status === "playing") {
         $("#mobile-summary-text").innerHTML = "<b>" + modeLabel + "</b> · 第 " + (moves + 1) + " 手";
       } else {
@@ -2540,7 +2541,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     var list = $("#moves-list");
     if (!list) return;
     if (state.history.length === 0) {
-      list.innerHTML = '<p class="moves-empty">落子后在此记录。方向键移动光标，回车落子；AI 模式下你执黑先行。</p>';
+      list.innerHTML = '<p class="moves-empty">落子后在此记录。方向键移动光标，回车落子；机器人 / 智能体（AI）模式下你执黑先行。</p>';
       return;
     }
     var start = Math.max(0, state.history.length - 8);
@@ -2549,7 +2550,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
       var move = state.history[i];
       var actor = move.color === "b"
         ? (state.mode === "human" ? "你 · 黑方" : "你 · 黑方")
-        : (state.mode === "human" ? "白方" : move.actor === "ai" ? (state.mode === "local" ? "本地 AI" : "AI") : "白方");
+        : (state.mode === "human" ? "白方" : move.actor === "ai" ? (state.mode === "local" ? "机器人" : "智能体（AI）") : "白方");
       html += '<div class="move-row"><span class="num">' + (i + 1) + '</span><span class="stone-dot ' + (move.color === "b" ? "black" : "white") + '"></span><b>' + move.label + '</b><span class="actor">' + actor + '</span></div>';
     }
     list.innerHTML = html;
@@ -2600,7 +2601,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
       $$("[data-mode='ai']").forEach(function (button) {
         button.setAttribute("aria-disabled", String(!hostOk));
         button.classList.toggle("needs-host", !hostOk);
-        button.title = hostOk ? "由宿主 AI 执白" : "人工智能 · AI 需要连接宿主；当前可先用本地 AI 或人类对弈";
+        button.title = hostOk ? "由智能体（AI）执白" : "智能体（AI）需要连接宿主；当前可先用机器人或人类对弈";
       });
     }
     var bar = $("#ai-error-bar");
@@ -2835,9 +2836,12 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
       if (barEl) barEl.hidden = true;
       var btnEl = $("#gomoku-hint-button");
       if (btnEl) { btnEl.setAttribute("aria-pressed", "false"); btnEl.textContent = "💡 提示"; }
+      $$(".btn-hint[data-action=\x27hint\x27]").forEach(function (b) { b.setAttribute("aria-pressed", "false"); if (b !== btnEl) b.textContent = "💡 提示"; });
       syncBoard(-1);
       return;
     }
+    var sheetEl = $("#sheet");
+    if (sheetEl && sheetEl.classList.contains("open")) closeSheet();
     var result = applyAnalyze({});
     if (!result || result.ok !== true || !result.analysis) {
       showToast("当前无法给出提示，请重试");
@@ -2861,6 +2865,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     if (barEl2) { barEl2.hidden = false; barEl2.setAttribute("data-hint-open", "true"); }
     var btnEl2 = $("#gomoku-hint-button");
     if (btnEl2) { btnEl2.setAttribute("aria-pressed", "true"); btnEl2.textContent = "💡 收起提示"; }
+    $$(".btn-hint[data-action=\x27hint\x27]").forEach(function (b) { b.setAttribute("aria-pressed", "true"); if (b !== btnEl2) b.textContent = "💡 收起提示"; });
     syncBoard(-1);
   }
 
@@ -2870,7 +2875,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
       return;
     }
     if (state.mode !== "human" && state.turn === "w") {
-      showToast(state.aiThinking ? "白方 AI 正在思考，稍候片刻" : "轮到白方落子");
+      showToast(state.aiThinking ? "白方机器人正在思考，稍候片刻" : "轮到白方落子");
       return;
     }
     var index = row * SIZE + col;
@@ -3017,7 +3022,7 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
           $$("[data-mode='ai']").forEach(function (button) {
             button.setAttribute("aria-disabled", String(!nowHost));
             button.classList.toggle("needs-host", !nowHost);
-            button.title = nowHost ? "由宿主 AI 执白" : "人工智能 · AI 需要连接宿主；当前可先用本地 AI 或人类对弈";
+            button.title = nowHost ? "由智能体（AI）执白" : "智能体（AI）需要连接宿主；当前可先用机器人或人类对弈";
           });
         }
       }, 500);
@@ -3098,14 +3103,14 @@ svg.ic { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: currentC
     listActions: function () {
       return [
         { name: "place", description: "在五子棋棋盘落一子（args: row 0–14 自上而下，col 0–14 自左而右；黑先，横竖斜连续五子即胜）。" },
-        { name: "undo", description: "悔棋：撤销最近一步；人机模式会撤回到你的回合（通常撤回 AI 与你各一子）。" },
+        { name: "undo", description: "悔棋：撤销最近一步；人机模式会撤回到你的回合（通常撤回对手与你各一子）。" },
         { name: "reset", description: "重开一局：清空棋盘与记录，黑方先行，保留当前对手与棋力设置。" },
         { name: "new_game", description: "同 reset：开始全新一局。" },
         { name: "resign", description: "认输：人机模式下你执黑认输；双人模式下当前行棋方认输。" },
         { name: "draw", description: "和棋：双方同意，本局立即判和。" },
-        { name: "set_mode", description: "设置白方对手：args.mode 为 human（人类）/ local（本地 AI）/ ai（人工智能 · AI，需宿主支持）。" },
-        { name: "set_tier", description: "设置本地 AI 棋力：args.tier 为 easy（入门）/ normal（进阶）/ hard（大师）。" },
-        { name: "analyze", description: "只读演算：默认当前棋盘（或 args.cells 指定 15×15 数组/225 字符字符串，args.side 指定 b/w），返回双方威胁、自己成五/必防点（winNow/mustBlock）与推荐落点 topN；不改变棋盘，不触发 AI。" }
+        { name: "set_mode", description: "设置白方对手：args.mode 为 human（人类）/ local（机器人）/ ai（智能体（AI），需宿主支持）。" },
+        { name: "set_tier", description: "设置机器人棋力：args.tier 为 easy（入门）/ normal（进阶）/ hard（大师）。" },
+        { name: "analyze", description: "只读演算：默认当前棋盘（或 args.cells 指定 15×15 数组/225 字符字符串，args.side 指定 b/w），返回双方威胁、自己成五/必防点（winNow/mustBlock）与推荐落点 topN；不改变棋盘，不触发智能体（AI）。" }
       ];
     },
     getState: function () { return currentSnapshot(); },

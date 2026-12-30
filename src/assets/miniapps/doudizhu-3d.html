@@ -7,7 +7,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#F6F4EE">
   <meta name="fde2e-app-id" content="html-dd2b00000001">
-  <meta name="description" content="斗地主 · 3D：单机三人斗地主，完整叫分、出牌、炸弹倍数与本地 AI；规则来自内置引擎。">
+  <meta name="description" content="斗地主 · 3D：单机三人斗地主，完整叫分、出牌、炸弹倍数与机器人/智能体（AI）；规则来自内置引擎。">
   <title>斗地主 · 3D</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%230C3A2B'/%3E%3Crect x='9' y='9' width='46' height='46' rx='11' fill='%231B6B50' stroke='%23E8BF7A' stroke-width='2'/%3E%3Ctext x='32' y='44' font-size='28' text-anchor='middle' fill='%23FFE9C4' font-family='Songti SC,serif'%3E斗%3C/text%3E%3C/svg%3E">
   <script>
@@ -3669,15 +3669,9 @@ body[data-ready="true"] .loading-veil {
   }
 }
 
-/* Embedded inside the sandboxed iframe: leave room for the host AI bar. */
+/* Embedded inside the sandboxed iframe: dock sits at the safe-area bottom (no stale host bar gap). */
 html.is-embedded .app {
   padding-bottom: 0;
-}
-
-@media (max-width: 560px) {
-  html.is-embedded .dock {
-    padding-bottom: calc(76px + env(safe-area-inset-bottom));
-  }
 }
 
 @media (max-width: 380px) {
@@ -4263,7 +4257,7 @@ html.is-embedded .app {
           <span class="err-text" id="engine-error-text"></span>
           <span class="err-actions">
             <button class="btn" type="button" id="engine-retry">重试</button>
-            <button class="btn btn-gold" type="button" id="engine-fallback">回退本地 AI</button>
+            <button class="btn btn-gold" type="button" id="engine-fallback">回退机器人</button>
           </span>
         </div>
       </main>
@@ -4290,8 +4284,8 @@ html.is-embedded .app {
     </div>
     <div class="sheet-body">
       <label class="field">
-        <span class="field-label">对手引擎</span>
-        <select class="select" id="engine-select-sheet" aria-label="对手引擎"></select>
+        <span class="field-label">对手引擎（机器人 / 智能体（AI））</span>
+        <select class="select" id="engine-select-sheet" aria-label="对手引擎（机器人 / 智能体（AI））"></select>
         <p class="field-hint" id="engine-hint-sheet"></p>
       </label>
       <div class="field">
@@ -5751,23 +5745,23 @@ html.is-embedded .app {
     return out + "\u2026";
   }
   var HOST_ERROR_TEXT = {
-    HOST_UNAVAILABLE: "宿主 AI 不可用",
-    HOST_TIMEOUT: "AI 响应超时",
+    HOST_UNAVAILABLE: "智能体（AI）不可用",
+    HOST_TIMEOUT: "智能体（AI）响应超时",
     VAULT_LOCKED: "保险库未解锁",
     CARD_NOT_READY: "积分卡未就绪",
     PIN_REQUIRED: "需要 PIN 验证",
     INSUFFICIENT_POINTS: "积分不足",
     API_KEY_FAILED: "模型密钥无效",
     RATE_LIMITED: "请求过于频繁",
-    CHAT_FAILED: "AI 回复失败",
+    CHAT_FAILED: "智能体（AI）回复失败",
     CHAT_BUSY: "当前会话正在处理其它请求",
-    HOST_STALE: "AI 通知已过时",
+    HOST_STALE: "智能体（AI）通知已过时",
     HTML_APP_STALE: "小程序已关闭或切换"
   };
   function humanizeHostError(error) {
     const message = error && typeof error.message === "string" ? error.message : String(error ?? "");
     const code = (message.match(/^([A-Z][A-Z_]+)/) || [])[1] || "";
-    return HOST_ERROR_TEXT[code] || "AI 暂不可用";
+    return HOST_ERROR_TEXT[code] || "智能体（AI）暂不可用";
   }
   var SUIT_GLYPH = { spades: "♠", hearts: "♥", clubs: "♣", diamonds: "♦" };
   function cardHtml(card, options = {}) {
@@ -6142,23 +6136,23 @@ html.is-embedded .app {
     return [
       {
         name: "bid",
-        description: "叫分：args.value 为 0（不叫）或 1/2/3 的整数，必须高于当前最高叫分。轮到人类时由人类叫分；轮到 AI（智能体）且本回合已发出通知时，为当前 AI 座位叫分（同一回合幂等，重复调用返回 busy）。"
+        description: "叫分：args.value 为 0（不叫）或 1/2/3 的整数，必须高于当前最高叫分。轮到人类时由人类叫分；轮到智能体（AI）且本回合已发出通知时，为当前智能体（AI）座位叫分（同一回合幂等，重复调用返回 busy）。"
       },
       {
         name: "play",
-        description: "按手牌 id 出牌：args.cards 为手牌 id 数组（如 S3、H10、joker-big），须组成合法牌型且压过上一手（首出需为任意合法牌型）。轮到人类时由人类出牌；轮到 AI 且本回合已发出通知时，为当前 AI 座位出牌（同一回合幂等，重复调用返回 busy）。可选 args.seat（0=人类，1/2=AI 座位，仅 AI 座位且轮到它时有效）。"
+        description: "按手牌 id 出牌：args.cards 为手牌 id 数组（如 S3、H10、joker-big），须组成合法牌型且压过上一手（首出需为任意合法牌型）。轮到人类时由人类出牌；轮到智能体（AI）且本回合已发出通知时，为当前智能体（AI）座位出牌（同一回合幂等，重复调用返回 busy）。可选 args.seat（0=人类，1/2=智能体（AI）座位，仅智能体（AI）座位且轮到它时有效）。"
       },
       {
         name: "pass",
-        description: "选择不出：已有上一手时可用；首家必须出牌。轮到人类或 AI（本回合通知后）均按当前行牌座位执行；AI 回合同一动作幂等。"
+        description: "选择不出：已有上一手时可用；首家必须出牌。轮到人类或智能体（AI）（本回合通知后）均按当前行牌座位执行；智能体（AI）回合同一动作幂等。"
       },
       {
         name: "suggest",
-        description: "只读建议：按本地 AI 口径给出当前轮到人类的合法动作（叫分 / 一手牌 / 不出），不改变牌局状态，并在界面高亮建议牌。"
+        description: "只读建议：按机器人口径给出当前轮到人类的合法动作（叫分 / 一手牌 / 不出），不改变牌局状态，并在界面高亮建议牌。"
       },
       {
         name: "analyze",
-        description: "只读演算：返回当前轮到者的合法牌型/最佳建议（也叫 suggest）与手牌数量提示（各座位剩余张数、是否轮到人类）；不改变牌局状态、不高亮、不触发 AI。可选 args.seat 指定座位（默认当前行牌座位）。"
+        description: "只读演算：返回当前轮到者的合法牌型/最佳建议（也叫 suggest）与手牌数量提示（各座位剩余张数、是否轮到人类）；不改变牌局状态、不高亮、不触发智能体（AI）。可选 args.seat 指定座位（默认当前行牌座位）。"
       },
       {
         name: "restart",
@@ -6655,7 +6649,7 @@ html.is-embedded .app {
         /* 通知回合结束但牌局未推进：AI 未调用语义工具（或只回了文本），保持轮次可重试 */
         if (aiTurn && aiTurn.token === token) aiTurn = null;
         state.aiBusy = null;
-        state.pendingAiError = { seat: actor, reason: "AI 未通过工具出牌，请重试或改用本地 AI" };
+        state.pendingAiError = { seat: actor, reason: "智能体（AI）未通过工具出牌，请重试或改用机器人" };
         renderEngineError();
         renderStatus();
         audio.play("error");
@@ -6699,7 +6693,7 @@ html.is-embedded .app {
       : "phase=playing：请调用 play 语义工具（工具列表里的 app_*_play，参数 {\"cards\":[\"手牌id\"]}，牌型须合法且压过上一手）或 pass 语义工具（工具列表里的 app_*_pass，无参数，首家不可 pass）";
     const head = [
       "请调用本小程序的语义工具出牌（工具列表里的 app_*_bid/app_*_play/app_*_pass），不要只输出文本 JSON。",
-      "你是斗地主单机牌局的 AI 玩家，当前座位 seat=" + actor + "（" + seatName(actor) + "），" + actionHint + "。",
+      "你是斗地主单机牌局的智能体（AI）玩家，当前座位 seat=" + actor + "（" + seatName(actor) + "），" + actionHint + "。",
       "当前局面 JSON（含你的手牌 id、合法动作 legalActions、各家手数 handCounts）："
     ].join("\n");
     let body = JSON.stringify(payload);
@@ -6729,7 +6723,7 @@ html.is-embedded .app {
     await window.FDE2E_HOST.notify({
       app: "doudizhu-3d",
       title: "斗地主 · 3D",
-      text: seatName(actor) + "（AI）思考中",
+      text: seatName(actor) + " 智能体（AI）思考中",
       kind: "move",
       command
     });
@@ -6751,7 +6745,7 @@ html.is-embedded .app {
       }
     }
     if (!action) {
-      state.pendingAiError = { seat: actor, reason: "本地 AI 没有可执行的动作" };
+      state.pendingAiError = { seat: actor, reason: "机器人没有可执行的动作" };
       renderEngineError();
       return;
     }
@@ -6777,7 +6771,7 @@ html.is-embedded .app {
       meta = { pass: { seat: actor } };
     }
     if (!result.ok) {
-      state.pendingAiError = { seat: actor, reason: "本地 AI 未能完成动作" };
+      state.pendingAiError = { seat: actor, reason: "机器人未能完成动作" };
       renderEngineError();
       return;
     }
@@ -6810,7 +6804,7 @@ html.is-embedded .app {
     } else if (game.phase === "playing") {
       text = game.turn === HUMAN ? `轮到你出牌 · 第 ${game.dealNumber + 1} 局` : `${seatName(game.turn)}出牌中 · 第 ${game.dealNumber + 1} 局`;
     }
-    if (state.pendingAiError) text = "人工智能出牌失败 · 等待处理";
+    if (state.pendingAiError) text = "出牌失败 · 等待处理";
     els.statusText.textContent = text;
     els.statusPill.classList.toggle("is-thinking", actor !== null && actor !== HUMAN && game.phase !== "finished" && !state.pendingAiError);
     els.statusPill.classList.toggle("is-finished", game.phase === "finished");
@@ -7142,7 +7136,7 @@ html.is-embedded .app {
       els.engineError.hidden = true;
       return;
     }
-    els.engineErrorText.textContent = `${seatName(state.pendingAiError.seat)} 的 AI 出牌失败：${state.pendingAiError.reason}。可以重试，或改用本地 AI 继续牌局。`;
+    els.engineErrorText.textContent = `${seatName(state.pendingAiError.seat)} 出牌失败：${state.pendingAiError.reason}。可以重试，或改用机器人继续牌局。`;
     els.engineError.hidden = false;
   }
   function syncSoundLabels() {
@@ -7156,7 +7150,7 @@ html.is-embedded .app {
     for (const select of [els.engineSelectSheet]) {
       if (!select) continue;
       if (select.dataset.ready !== "1") {
-        select.innerHTML = '<option value="local">本地 AI</option><option value="ai">人工智能 · AI</option>';
+        select.innerHTML = '<option value="local">机器人</option><option value="ai">智能体（AI）</option>';
         select.dataset.ready = "1";
         select.addEventListener("change", () => setEngineMode(select.value));
       }
@@ -7164,10 +7158,10 @@ html.is-embedded .app {
       const aiOption = select.querySelector('option[value="ai"]');
       if (aiOption) {
         aiOption.disabled = !available;
-        aiOption.textContent = available ? "人工智能 · AI" : "人工智能 · AI（暂不可用）";
+        aiOption.textContent = available ? "智能体（AI）" : "智能体（AI）（暂不可用）";
       }
     }
-    const hint = available ? "AI 服务已连接：人工智能由宿主出牌；本地 AI 离线也能完整对局。" : "AI 服务未连接时牌局会自动使用本地 AI，离线也能完整对局。";
+    const hint = available ? "智能体（AI）已连接：由宿主出牌；机器人离线也能完整对局。" : "智能体（AI）服务未连接时牌局会自动使用机器人，离线也能完整对局。";
     if (els.engineHintSheet) els.engineHintSheet.textContent = hint;
   }
   function setBubble(seat, text, tone, duration = 1600) {
@@ -7224,7 +7218,7 @@ html.is-embedded .app {
   function setEngineMode(mode) {
     if (mode !== "local" && mode !== "ai") return;
     if (mode === "ai" && !hostNotifyAvailable()) {
-      toast("AI 服务暂不可用，继续使用本地 AI", "info", 2200);
+      toast("智能体（AI）服务暂不可用，继续使用机器人", "info", 2200);
       syncEngineControls();
       return;
     }
@@ -7237,7 +7231,7 @@ html.is-embedded .app {
     clearAiTimer();
     scheduleAi();
     audio.play("chip");
-    toast(mode === "ai" ? "已切换为人工智能 · AI（失败可回退本地）" : "已切换为本地 AI", "success", 1800);
+    toast(mode === "ai" ? "已切换为智能体（AI）（失败可回退机器人）" : "已切换为机器人", "success", 1800);
   }
   function retryEngine() {
     if (!state.pendingAiError) return;
@@ -7263,7 +7257,7 @@ html.is-embedded .app {
     syncEngineControls();
     renderEngineError();
     renderStatus();
-    toast("已回退本地 AI", "success", 1800);
+    toast("已回退机器人", "success", 1800);
     const game = state.game;
     if (!game || actorOf(game) !== seat) return;
     state.turnToken += 1;
