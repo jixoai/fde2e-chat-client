@@ -21,10 +21,12 @@ import {
   hasHiveOidcCallbackParams,
   hasHiveRechargeReturnParams,
   startHiveOidcLogin,
+  takeRechargeBaseline,
   stripHiveRechargeReturnParams,
   type HiveOidcCallbackResult,
 } from '../services/hive.js'
 import { showToast } from '../components/base/toastState.js'
+import { formatBalance } from '../components/auth/hiveAuthState.js'
 import { setMiniAppPanelOpen, stopAllMiniApps, useMiniApp } from '../services/miniapp/host.js'
 import { resetBackgroundSessions } from '../services/chat/backgroundSessions.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
@@ -157,7 +159,13 @@ export const App = () => {
           return
         }
         showToast(translate('hiveRechargeReturnSuccess'))
-        checkoutRefresh = scheduleRechargeReturnRefresh()
+        const baseline = takeRechargeBaseline()
+        checkoutRefresh = scheduleRechargeReturnRefresh({
+          ...(baseline !== null ? { baselineBalance: baseline } : {}),
+          onCredited: (balance) => {
+            showToast(translate('hiveRechargeReturnRefreshed', { balance: formatBalance(balance) }))
+          },
+        })
       })
     }
     return () => {

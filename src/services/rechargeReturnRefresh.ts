@@ -12,8 +12,9 @@ export const scheduleRechargeReturnRefresh = (options: {
   refresh: () => Promise<void>
   readBalance: () => number | null
   delaysMs?: number[]
+  onCredited?: (balance: number) => void
 }): RechargeReturnRefreshHandle => {
-  const { initialBalance, refresh, readBalance } = options
+  const { initialBalance, refresh, readBalance, onCredited } = options
   const delaysMs = options.delaysMs && options.delaysMs.length > 0
     ? options.delaysMs
     : [2000, 5000, 10000, 20000, 30000, 30000]
@@ -27,16 +28,25 @@ export const scheduleRechargeReturnRefresh = (options: {
       if (cancelled) {
         return
       }
-      void refresh().then(() => {
-        if (cancelled) {
-          return
+      // refresh 自身不应 reject；若万一 reject 也继续后续尝试而不留未处理拒绝。
+      void refresh().then(
+        () => {
+          if (cancelled) {
+            return
+          }
+          const current = readBalance()
+          if (initialBalance !== null && current !== null && current > initialBalance) {
+            onCredited?.(current)
+            return
+          }
+          attempt(index + 1)
+        },
+        () => {
+          if (!cancelled) {
+            attempt(index + 1)
+          }
         }
-        const current = readBalance()
-        if (initialBalance !== null && current !== null && current > initialBalance) {
-          return
-        }
-        attempt(index + 1)
-      })
+      )
     }, delaysMs[index])
     timers.push(timer)
   }

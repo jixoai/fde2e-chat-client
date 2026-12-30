@@ -543,13 +543,20 @@ import {
 
 export type { RechargeReturnRefreshHandle }
 
-/** 收银台回跳后的补刷新：绑定当前会话余额与 refreshHiveMeta，默认退避序列见纯调度模块。 */
-export const scheduleRechargeReturnRefresh = (delaysMs?: number[]): RechargeReturnRefreshHandle =>
+/** 收银台回跳后的补刷新：绑定当前会话余额与 refreshHiveMeta，默认退避序列见纯调度模块。
+ * 基线（baselineBalance）由调用方在跳转收银台前记录；未传时退回当前余额。 */
+export const scheduleRechargeReturnRefresh = (
+  options: { baselineBalance?: number | null; delaysMs?: number[]; onCredited?: (balance: number) => void } = {}
+): RechargeReturnRefreshHandle =>
   scheduleReturnRefreshPure({
-    initialBalance: useRuntimeConfig.getState().hiveKey?.balanceCents ?? null,
+    initialBalance:
+      typeof options.baselineBalance === 'number'
+        ? options.baselineBalance
+        : (useRuntimeConfig.getState().hiveKey?.balanceCents ?? null),
     refresh: refreshHiveMeta,
     readBalance: () => useRuntimeConfig.getState().hiveKey?.balanceCents ?? null,
-    ...(delaysMs ? { delaysMs } : {}),
+    ...(options.delaysMs ? { delaysMs: options.delaysMs } : {}),
+    ...(options.onCredited ? { onCredited: options.onCredited } : {}),
   })
 
 let pointsRechargeSubscribed = false

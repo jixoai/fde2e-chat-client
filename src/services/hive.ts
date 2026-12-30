@@ -512,6 +512,41 @@ export type HiveOidcCallbackResult = {
   error?: string
 }
 
+const RECHARGE_BASELINE_KEY = 'chat-demo:recharge-baseline'
+
+/** 下单前记下当前积分（sessionStorage；回跳后作为「已到账」判定的基线）。 */
+export const rememberRechargeBaseline = (balanceCents: number | null | undefined): void => {
+  try {
+    if (typeof sessionStorage === 'undefined') {
+      return
+    }
+    if (typeof balanceCents === 'number') {
+      sessionStorage.setItem(RECHARGE_BASELINE_KEY, String(balanceCents))
+    } else {
+      sessionStorage.removeItem(RECHARGE_BASELINE_KEY)
+    }
+  } catch {
+    // 存储不可用时不阻断充值
+  }
+}
+
+/** 读取并清除回跳基线（无基线返回 null）。 */
+export const takeRechargeBaseline = (): number | null => {
+  try {
+    if (typeof sessionStorage === 'undefined') {
+      return null
+    }
+    const raw = sessionStorage.getItem(RECHARGE_BASELINE_KEY)
+    sessionStorage.removeItem(RECHARGE_BASELINE_KEY)
+    if (raw === null || !/^\d+$/.test(raw)) {
+      return null
+    }
+    return Number(raw)
+  } catch {
+    return null
+  }
+}
+
 /** PAY 收银台回跳标记（return_url 追加 `?recharge=return`）。 */
 export const HiveRechargeReturnParam = 'recharge'
 export const HiveRechargeReturnValue = 'return'

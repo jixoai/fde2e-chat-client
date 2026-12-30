@@ -8,6 +8,7 @@ import {
   getHiveToken,
   isAllowedCheckoutUrl,
   logoutHive,
+  rememberRechargeBaseline,
   startHiveOidcLogin,
 } from '../../services/hive.js'
 import { refreshHiveMeta, reloadRuntimeConfig, useRuntimeConfig } from '../../services/config.js'
@@ -49,6 +50,8 @@ export const HiveAccountDialog = () => {
   const [rechargeError, setRechargeError] = useState<string | null>(null)
   // 同一积分包选品期间复用同一幂等键：超时/网络错误后重试落到同一 PAY 订单，不会重复下单。
   const rechargeIdemRef = useRef<{ packId: string; key: string } | null>(null)
+  // 在途下单请求序号：账号切换/关闭后忽略迟到的结果，避免旧请求回写弹窗状态。
+  const rechargeSeqRef = useRef(0)
 
   useEffect(() => {
     if (!open) {
@@ -68,6 +71,7 @@ export const HiveAccountDialog = () => {
   // 账号/会话变化（退出、401 清会话、切换账号）时关闭内层充值弹窗，避免外层「未登录」仍显示积分包。
   const accountKey = account?.id ?? ''
   useEffect(() => {
+    rechargeSeqRef.current += 1
     setRechargeOpen(false)
     setRechargePackId(null)
     setRechargeBusy(false)
@@ -95,16 +99,25 @@ export const HiveAccountDialog = () => {
     }
     setRechargeBusy(true)
     setRechargeError(null)
+    const seq = ++rechargeSeqRef.current
     try {
       if (!rechargeIdemRef.current || rechargeIdemRef.current.packId !== packId) {
         rechargeIdemRef.current = { packId, key: newRechargeIdempotencyKey() }
       }
       const order = await createHiveRechargeOrder(getHiveToken(), packId, rechargeIdemRef.current.key)
+      if (seq !== rechargeSeqRef.current) {
+        return
+      }
       if (!order.checkoutUrl || !isAllowedCheckoutUrl(order.checkoutUrl)) {
         throw new Error('充值订单的收银台链接无效')
       }
+      // 跳转前记下当前积分：回跳后作为「是否已到账」基线（重载可能已取到新余额）。
+      rememberRechargeBaseline(useRuntimeConfig.getState().hiveKey?.balanceCents)
       window.location.assign(order.checkoutUrl)
     } catch (err) {
+      if (seq !== rechargeSeqRef.current) {
+        return
+      }
       setRechargeError(err instanceof Error ? err.message : String(err))
       setRechargeBusy(false)
     }
@@ -271,6 +284,7 @@ export const HiveAccountDialog = () => {
           closable
           onClose={() => {
             if (!rechargeBusy) {
+              rechargeSeqRef.current += 1
               setRechargeOpen(false)
             }
           }}

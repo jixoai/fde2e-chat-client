@@ -291,6 +291,54 @@ const assertEq = (actual, expected, label) => {
     handle3.cancel()
     await new Promise((resolve) => setTimeout(resolve, 100))
     assert.equal(afterCancel, 0, 'cancel 后不应再刷新')
+    // refresh reject 时仍继续后续尝试（不留未处理拒绝、不中断退避）
+    let rejectedAttempts = 0
+    const handle4 = mod2.rechargeRefresh.scheduleRechargeReturnRefresh({
+      initialBalance: 0,
+      delaysMs: [3, 3, 3],
+      refresh: async () => {
+        rejectedAttempts += 1
+        if (rejectedAttempts === 1) {
+          throw new Error('transient')
+        }
+      },
+      readBalance: () => 0,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    assert.equal(rejectedAttempts, 3, 'refresh reject 后应继续尝试到次数用尽')
+    handle4.cancel()
+    // 到账回调 onCredited 仅触发一次并带新余额
+    let credited = []
+    const handle5 = mod2.rechargeRefresh.scheduleRechargeReturnRefresh({
+      initialBalance: 50,
+      delaysMs: [3, 3, 3, 3],
+      refresh: async () => { balance = 250 },
+      readBalance: () => balance,
+      onCredited: (b) => credited.push(b),
+    })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    assert.deepEqual(credited, [250], 'onCredited 应在余额增长时回调一次新余额')
+    handle5.cancel()
+  }
+
+  // 6e. 基线存取：下单前记住余额，回跳后读取并清除
+  {
+    const store = new Map()
+    globalThis.sessionStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    }
+    hive2.rememberRechargeBaseline(120)
+    assert.equal(hive2.takeRechargeBaseline(), 120, '应取回基线 120')
+    assert.equal(hive2.takeRechargeBaseline(), null, '基线读取后应清除')
+    delete globalThis.sessionStorage
   }
 }
+
+// 清理探针产物与全局 stub（避免污染后续脚本/CI 工作区）
+delete globalThis.window
+delete globalThis.localStorage
+delete globalThis.fetch
+rmSync(outDir, { recursive: true, force: true })
 console.log('PROBE PASS: presets 校验/注入 + UI 选择器/文案/挂载探针 + 充值行为探针全部通过；testids =', requiredTestIds.length)
