@@ -16,7 +16,7 @@ import { clampToolResult } from '../miniapp/bridge.js'
 import { bridgeMessage } from '../miniapp/tools.js'
 import type { ToolExecContext, ToolOrigin } from './context.js'
 
-export type WebMcpToolSource = 'html' | 'app' | 'trade' | 'events' | 'contacts' | 'dm' | 'custom'
+export type WebMcpToolSource = 'html' | 'app' | 'trade' | 'events' | 'contacts' | 'dm' | 'comm' | 'custom'
 
 export type WebMcpTool = {
   name: string
@@ -270,6 +270,9 @@ const inferSource = (name: string): WebMcpToolSource => {
   }
   if (name.startsWith('dm_')) {
     return 'dm'
+  }
+  if (name.startsWith('channel_') || name.startsWith('host_')) {
+    return 'comm'
   }
   return 'custom'
 }

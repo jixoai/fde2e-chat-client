@@ -17,29 +17,14 @@
  *   - 订单写入后：emitLocalOrder（本地订单通知/UI）+ 本地事件总线发布 `product:<id>:orders`（type=order.created）；
  * - 所有响应带 CORS 头（浏览器直接 fetch 卖家子域；无 cookie/credentials）。
  */
-import { registerHostHandler, type HostRequest, type HostResponse } from '../comm/index.js'
+import { hasHostHandler, registerHostHandler, type HostRequest, type HostResponse } from '../comm/index.js'
+import { userHostTemplate, userHostUrl } from '../comm/userHost.js'
 import { getHiveToken, useHiveSession } from '../hive.js'
 import { validatePublicKey } from './crypto.js'
 import { localGetOrder, localGetProduct, localListProducts, localPutOrder, newId } from './tradeDb.js'
 import type { LocalOrderRecord, LocalProductRecord } from '../chat/schema.js'
 import { emitLocalOrder } from './localEvents.js'
 
-/** 用户子域模板（`__USER_HOST_TEMPLATE__`，默认 `https://{username}.user.chat.fde2e.com`） */
-export const userHostTemplate = (): string => {
-  const template = typeof __USER_HOST_TEMPLATE__ === 'string' ? __USER_HOST_TEMPLATE__.trim() : ''
-  return template || 'https://{username}.user.chat.fde2e.com'
-}
-
-/** 生成卖家子域 URL：`userHostUrl('alice', '/goods/')` */
-export const userHostUrl = (username: string, path = '/goods/'): string => {
-  const safe = typeof username === 'string' ? username.trim().toLowerCase() : ''
-  if (!safe) {
-    throw new Error('username 不能为空')
-  }
-  const base = userHostTemplate().replace('{username}', safe).replace(/\/+$/, '')
-  const normalizedPath = path.startsWith('/') ? path : `/${path}`
-  return `${base}${normalizedPath}`
-}
 
 const CORS_HEADERS: Record<string, string> = {
   'access-control-allow-origin': '*',
@@ -282,7 +267,7 @@ export const registerGoodsHostHandlers = (): (() => void) => {
 
 /** 幂等注册（模块加载 / 登录初始化时调用） */
 export const ensureGoodsHostHandlers = (): void => {
-  if (registered) {
+  if (registered && hasHostHandler('/goods/*') && hasHostHandler('/goods')) {
     return
   }
   registered = true
@@ -297,4 +282,4 @@ export const currentAccountUsername = (): string | null => {
   return useHiveSession.getState().account?.username ?? null
 }
 
-export { CORS_HEADERS }
+export { CORS_HEADERS, userHostTemplate, userHostUrl }

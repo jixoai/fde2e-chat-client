@@ -8,6 +8,12 @@
  */
 import { create } from 'zustand'
 import { getHiveToken, useHiveSession, type HiveChatAccount } from '../hive.js'
+import { channelIdFromSignPub, CHANNEL_SETTINGS_TYPE, verifyChannelFrame } from './channel.js'
+import {
+  appendChannelRecent,
+  getChannelAllow,
+  markChannelFrameSeen,
+} from './channelRuntime.js'
 import {
   COMM_SAFE_FRAME_BYTES,
   CommError,
@@ -244,8 +250,16 @@ const bytesToB64 = (bytes: Uint8Array): string => {
   return btoa(binary)
 }
 
+/**
+ * 按注册顺序线性匹配 host 处理器：精确/前缀 `/*` 先注册先命中；
+ * 泛用兜底 `/*`（root 分发器）永远最后匹配——即使它先于其它处理器注册，也不遮挡更具体的路由
+ * （例如内置 `/goods/*` 与后续 `registerHostHandler('/probe/*')`）。
+ */
 const matchHandler = (path: string): HostHandler | null => {
   for (const entry of hostHandlers) {
+    if (entry.path === '/*') {
+      continue
+    }
     if (entry.path.endsWith('/*')) {
       const prefix = entry.path.slice(0, -1)
       if (path === prefix || path.startsWith(prefix)) {
@@ -255,7 +269,8 @@ const matchHandler = (path: string): HostHandler | null => {
       return entry.handler
     }
   }
-  return null
+  const fallback = hostHandlers.find((entry) => entry.path === '/*')
+  return fallback ? fallback.handler : null
 }
 
 const usernameFromHostHeader = (headers: Record<string, string>): string | undefined => {
@@ -482,6 +497,55 @@ const enqueueRelayDispatch = (envelope: RelayEnvelope): void => {
     .catch(() => {})
 }
 
+/**
+ * 入站频道帧管线（P0 安全边界）：
+ * 1) 先验签（优先用原始 payload 字节文本）；失败丢弃、不通知 listener；
+ * 2) 本地 allow 白名单过滤（未设置/空=不限制）；
+ * 3) `channel.settings` 帧（频道主签名）验签通过后更新本地 allow 并持久化（若本地有该频道身份记录）；
+ * 4) `(signPubKey, seq)` 去重（每频道有界）；通过后分发 `channelListeners` + 记录 `channelRecent` 有界列表。
+ */
+const acceptInboundChannelFrame = async (frame: ChannelFrame, rawPayload = ''): Promise<void> => {
+  const options = typeof rawPayload === 'string' ? { rawPayloadText: rawPayload } : {}
+  if (!verifyChannelFrame(frame, options)) {
+    return
+  }
+  const payload = frame.payload
+  const isSettings =
+    payload !== null && typeof payload === 'object' && !Array.isArray(payload) &&
+    (payload as { type?: unknown }).type === CHANNEL_SETTINGS_TYPE
+  const isOwnerSettings = isSettings && channelIdFromSignPub(frame.signPubKey) === frame.channel
+  if (isSettings) {
+    // settings 帧仅频道主签名才生效（帧该频道派生的公钥即频道主身份）；篡改/非频道主一律丢弃，不更新本地 allow
+    if (!isOwnerSettings) {
+      return
+    }
+    // 频道主 settings 帧：更新本地 allow（内存）；持久化在 channels.ts 的 acceptChannelSettingsFrame 中（动态导入避免循环依赖）
+    const { acceptChannelSettingsFrame } = await import('./channels.js')
+    const accepted = await acceptChannelSettingsFrame(frame.channel, frame.signPubKey, frame)
+    if (!accepted) {
+      return
+    }
+  } else {
+    const allow = getChannelAllow(frame.channel)
+    if (allow && allow.length > 0 && !allow.includes(frame.signPubKey)) {
+      return
+    }
+  }
+  if (!markChannelFrameSeen(frame)) {
+    return
+  }
+  appendChannelRecent(frame)
+  for (const entry of [...channelListeners]) {
+    if (entry.channel === null || entry.channel === frame.channel) {
+      try {
+        entry.fn(frame)
+      } catch {
+        // 监听器异常忽略
+      }
+    }
+  }
+}
+
 const handleMessage = (raw: unknown): void => {
   let text: string
   if (typeof raw === 'string') {
@@ -536,6 +600,10 @@ const handleMessage = (raw: unknown): void => {
       retryAttempt: 0,
     })
     void registerHost().catch(() => {})
+    // 恢复本地持久化的频道 allow 白名单（页面重载/重连后继续生效）
+    void import('./channels.js')
+      .then((mod) => mod.loadLocalChannelAllowState())
+      .catch(() => {})
     for (const channel of [...subscribedChannels]) {
       void subscribeChannel(channel).catch(() => {})
     }
@@ -654,15 +722,7 @@ const handleMessage = (raw: unknown): void => {
     if (typeof rawPayload === 'string') {
       channelFrameRawPayloads.set(frame, rawPayload)
     }
-    for (const entry of [...channelListeners]) {
-      if (entry.channel === null || entry.channel === frame.channel) {
-        try {
-          entry.fn(frame)
-        } catch {
-          // 监听器异常忽略
-        }
-      }
-    }
+    void acceptInboundChannelFrame(frame, rawPayload)
     return
   }
   if (type === 'host.request') {
@@ -974,6 +1034,12 @@ export const __injectRelayFrameForTest = (fromAccountId: string, frame: Record<s
 // ---------------------------------------------------------------------------
 // host 处理器
 // ---------------------------------------------------------------------------
+
+/** 是否已注册指定路径的 host 处理器（供 ensure* 在测试重置后恢复注册） */
+export const hasHostHandler = (path: string): boolean => {
+  const normalized = path.startsWith('/') ? path : `/${path}`
+  return hostHandlers.some((entry) => entry.path === normalized)
+}
 
 /** 注册 host 子域网关处理器（path 精确匹配，或以 `/*` 结尾的前缀通配）；返回注销函数 */
 export const registerHostHandler = (path: string, handler: HostHandler): (() => void) => {

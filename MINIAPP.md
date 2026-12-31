@@ -493,11 +493,23 @@ never restricted by the iframe whitelist):
     `someevents_*` + 16 `miniapp_*` (`list/get/create/update/delete/run/stop/list_running/
     suspend/resume` + `read_metadata/read_lines/replace/insert/append/screenshot`) + 9
     `session_*` (incl. `session_request_user_input`, `session_interrupt`, `session_resume`)
-    + 7 `html_*` + 8 `contacts_*` + 10 `dm_*` = **76 tools** with `html_*`, **69** without the
-    `html_*` registrations (`trade-registry-probe` expects 69; `agent-runtime-probe` expects
-    76 including `html_*`, `contacts_*` and `dm_*`). Zero-storage v1 removed the old trade
+    + 7 `html_*` + 8 `contacts_*` + 10 `dm_*` + 12 `comm` (`channel_create`, `channel_list`,
+    `channel_publish`, `channel_subscribe`, `channel_unsubscribe`,
+    `channel_set_allowlist`, `channel_recent`, `host_status`, `host_routes_list`,
+    `host_route_set`, `host_route_delete`, `host_invoke`; `source:'comm'`) = **88 tools**
+    with `html_*`, **81** without the `html_*` registrations (`trade-registry-probe` expects 81;
+    `agent-runtime-probe` expects 88 including `html_*`, `contacts_*`, `dm_*` and `comm`).
+    Zero-storage v1 removed the old trade
     key/event tools (`trade_register_key`/`trade_rotate_key`/`trade_subscribe`/
     `trade_query_subscriptions`/`trade_unsubscribe`/`trade_publish`).
+  - `channel_*`/`host_*` are local channel identity + subdomain routes: `channel_create`
+    (random ML-DSA-65 identity, KEK-wrapped at rest in IndexedDB `channels`; requires
+    unlocked trade password → `TRADE_LOCKED`), `channel_set_allowlist` (owner-signed
+    `channel.settings` frame + local allow persistence), inbound `channel.frame` pipeline
+    (verify → local allow → `(signPubKey, seq)` dedupe → bounded recent), and
+    `hostRoutes` static routes served by the fallback `/*` host dispatcher (below
+    `/goods/`, CORS no-cookie). `host_invoke` self-tests a registered host handler
+    locally without network.
 
 ### Cross-session inbox (`session:inbox`)
 

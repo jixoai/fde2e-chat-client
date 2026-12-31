@@ -82,7 +82,8 @@ import {
   type MiniAppInstance,
 } from '../miniapp/host.js'
 import { registerTradeTools } from '../trade/tools.js'
-import { startCommBridge } from '../comm/index.js'
+import { ensureGoodsHostHandlers } from '../trade/hostGateway.js'
+import { ensureCommHostHandlers, registerCommTools, startCommBridge } from '../comm/index.js'
 import { registerDmTools } from '../dm/tools.js'
 import { registerSomeEventsTools } from '../events/someevents.js'
 import { registerMiniAppManagerTools } from '../miniapp/managerTools.js'
@@ -1757,7 +1758,7 @@ export const bindMiniAppFrameToolBridge = (): (() => void) => {
 
 let toolRegistryReady = false
 
-/** 初始化统一工具注册表：html_ + app_ + trade_ + contacts_/dm_ + someevents_ + miniapp_ + session_（幂等；聊天循环与 iframe 共用） */
+/** 初始化统一工具注册表：html_ + app_ + trade_ + contacts_/dm_ + channel_* 与 host_ + someevents_ + miniapp_ + session_（幂等；聊天循环与 iframe 共用） */
 export const initToolRegistry = () => {
   if (toolRegistryReady) {
     return
@@ -1766,9 +1767,13 @@ export const initToolRegistry = () => {
   registerHtmlTools()
   registerTradeTools()
   registerDmTools()
+  registerCommTools()
   registerSomeEventsTools()
   registerMiniAppManagerTools()
   registerSessionTools()
+  // host 处理器注册顺序：内置 `/goods/` 必须早于通用 `/*` 兜底分发器（matchHandler 线性先注册先命中）
+  ensureGoodsHostHandlers()
+  ensureCommHostHandlers()
   syncAppTools()
   // 活跃会话变化时同步给小程序宿主（按会话多实例：getOpenMiniApp/默认工具目标/旧 UI 兼容字段）
   setActiveMiniAppSession(useChatStore.getState().activeId)

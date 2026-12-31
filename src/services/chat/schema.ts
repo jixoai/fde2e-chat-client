@@ -8,8 +8,8 @@
 import type { DBSchema } from 'idb'
 
 export const CHAT_DEMO_DB_NAME = 'chat-demo'
-/** v13：分块消息/消息索引/压缩摘要（sessionChunks/messageIndex/sessionCompactions）+ 零存储本地交易（products/orders/deliveries/goodsKeys） */
-export const CHAT_DEMO_DB_VERSION = 13
+/** v14：分块消息/消息索引/压缩摘要 + 零存储本地交易 + 本地频道身份（channels）/本地子域路由（hostRoutes） */
+export const CHAT_DEMO_DB_VERSION = 14
 
 export type LocalProductRecord = {
   id: string
@@ -81,6 +81,36 @@ export type LocalDeliveryRecord = {
   receivedAt: number
 }
 
+/** 本地频道身份（随机 ML-DSA-65 签名密钥对；私钥交易密码 KEK 包裹存本机） */
+export type LocalChannelRecord = {
+  /** channelId = base64url(sha3_256(signPubRaw))（无 padding） */
+  channelId: string
+  /** ML-DSA-65 公钥（base64url） */
+  signPubKey: string
+  /** 签名私钥（交易密码 KEK AES-256-GCM 包裹） */
+  wrappedSignSecretKey: string
+  label?: string
+  /** 本地持久化的 settings 白名单（null/缺省/空数组=不限制；仅本地存在频道记录时持久化） */
+  allow?: string[] | null
+  createdAt: string
+  updatedAt: string
+}
+
+export type HostRouteMethod = 'GET' | 'POST' | 'OPTIONS'
+
+/** 本地子域自定义路由（key = "<METHOD> <path>"） */
+export type LocalHostRouteRecord = {
+  key: string
+  method: HostRouteMethod
+  path: string
+  status: number
+  headers: Record<string, string>
+  /** 静态 JSON 响应体（已校验可序列化且 ≤64KB） */
+  body: unknown
+  createdAt: string
+  updatedAt: string
+}
+
 export interface ChatDemoDB extends DBSchema {
   sessions: { key: string; value: unknown }
   sessionSummaries: {
@@ -95,6 +125,8 @@ export interface ChatDemoDB extends DBSchema {
   orders: { key: string; value: LocalOrderRecord }
   deliveries: { key: string; value: LocalDeliveryRecord }
   goodsKeys: { key: string; value: LocalGoodsKeyRecord }
+  channels: { key: string; value: LocalChannelRecord }
+  hostRoutes: { key: string; value: LocalHostRouteRecord }
 }
 
 /** 幂等建表（供两个 openDB 的 upgrade 共用） */
@@ -144,5 +176,12 @@ export const ensureChatDemoSchema = (
     if (!db.objectStoreNames.contains(name)) {
       db.createObjectStore(name, { keyPath: 'key' })
     }
+  }
+  // v14：本地频道身份（keyPath channelId）与本地子域路由（keyPath key="<METHOD> <path>"）
+  if (!db.objectStoreNames.contains('channels')) {
+    db.createObjectStore('channels', { keyPath: 'channelId' })
+  }
+  if (!db.objectStoreNames.contains('hostRoutes')) {
+    db.createObjectStore('hostRoutes', { keyPath: 'key' })
   }
 }

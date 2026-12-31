@@ -228,8 +228,8 @@ config.useRuntimeConfig.setState({
   }
   // 工具数：21 trade（零存储本地交易）+ 5 someevents + 16 miniapp（含 suspend/resume）+ 9 session
   //       （含 session_interrupt/session_resume）+ 7 html（chat store 注册）+ 8 contacts（含 pending/accept/reject）
-  //       + 10 dm = 76
-  assert.equal(registry.getRegisteredTools().length, 76, 'tool count 76 (21 trade + 5 events + 16 miniapp + 9 session + 7 html + 8 contacts + 10 dm)')
+  //       + 10 dm + 12 comm（channel_* 7 + host_* 5）= 88
+  assert.equal(registry.getRegisteredTools().length, 88, 'tool count 88 (21 trade + 5 events + 16 miniapp + 9 session + 7 html + 8 contacts + 10 dm + 12 comm)')
   assert.ok(summaries.some((t) => t.name === 'miniapp_list' && t.source === 'custom'))
   console.log('OK 2: 注册表工具清单与 listTools 可见')
 }

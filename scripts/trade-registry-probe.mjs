@@ -36,6 +36,7 @@ export * as hive from '../src/services/hive.js'
 export * as miniappManager from '../src/services/miniapp/managerTools.js'
 export * as sessionToolsMod from '../src/services/chat/sessionTools.js'
 export * as dmTools from '../src/services/dm/tools.js'
+export * as commTools from '../src/services/comm/tools.js'
 export * as idbMock from './__idb-mock.js'
 export * as tradeDb from '../src/services/trade/tradeDb.js'
 `
@@ -82,20 +83,21 @@ if (typeof globalThis.window === 'undefined') {
   }
 }
 const mod = await import(pathToFileURL(path.join(outDir, 'scripts', '__registry-probe-entry.js')).href)
-const { registry, tradeTools, someevents, bridge, miniappManager, sessionToolsMod, dmTools } = mod
+const { registry, tradeTools, someevents, bridge, miniappManager, sessionToolsMod, dmTools, commTools } = mod
 mod.idbMock.__resetIdb()
 // 注册小程序管理工具与后台会话工具（chat store 的 initToolRegistry 在浏览器里会注册它们）
 miniappManager.registerMiniAppManagerTools()
 sessionToolsMod.registerSessionTools()
 dmTools.registerDmTools()
+commTools.registerCommTools()
 rmSync(entry, { force: true })
 process.on('exit', () => {
   rmSync(outDir, { recursive: true, force: true })
   rmSync(entry, { force: true })
 })
 
-// 1. 垫片注册语义：trade_* (21) + someevents_* (5) + miniapp_* (16: 8 管理 + suspend/resume + read_metadata/read_lines/replace/insert/append/screenshot) + session_* (9: list/send/stop/interrupt/resume/set_background/request_user_input/messages/message_get) + contacts_* (8: list/get/add/remove/my_card/pending/accept/reject) + dm_* (10) = 69
-assert.equal(registry.getRegisteredTools().length, 69, "trade(21)+someevents(5)+miniapp(16)+session(9)+contacts(8)+dm(10) tools registered")
+// 1. 垫片注册语义：trade_* (21) + someevents_* (5) + miniapp_* (16: 管理 10 含 suspend/resume + read_metadata/read_lines/replace/insert/append/screenshot) + session_* (9: list/send/stop/interrupt/resume/set_background/request_user_input/messages/message_get) + contacts_* (8: list/get/add/remove/my_card/pending/accept/reject) + dm_* (10) + comm_* (12: channel_* 7 + host_* 5) = 81
+assert.equal(registry.getRegisteredTools().length, 81, "trade(21)+someevents(5)+miniapp(16)+session(9)+contacts(8)+dm(10)+comm(12) tools registered")
 const names = registry.getRegisteredTools().map((t) => t.name)
 for (const name of miniappManager.MINIAPP_MANAGER_TOOL_NAMES) {
   assert.ok(names.includes(name), `missing miniapp tool ${name}`)
@@ -115,8 +117,11 @@ for (const name of dmTools.CONTACTS_TOOL_NAMES) {
 for (const name of dmTools.DM_TOOL_NAMES) {
   assert.ok(names.includes(name), `missing dm tool ${name}`)
 }
-// contacts_*/dm_* 不可被 iframe 调用（负向）
-for (const tool of registry.getRegisteredTools().filter((t) => t.source === 'contacts' || t.source === 'dm')) {
+for (const name of commTools.COMM_TOOL_NAMES) {
+  assert.ok(names.includes(name), `missing comm tool ${name}`)
+}
+// contacts_*/dm_*/channel_*/host_* 不可被 iframe 调用（负向）
+for (const tool of registry.getRegisteredTools().filter((t) => t.source === 'contacts' || t.source === 'dm' || t.source === 'comm')) {
   assert.equal(registry.isIframeCallable(tool), false, `${tool.name} must not be iframe-callable`)
 }
 const defs = registry.getChatToolDefs()
@@ -544,5 +549,5 @@ assert.equal(bridge.buildWebMcpResultMessage({ requestId: 'r1', ok: true, result
 }
 
 globalThis.fetch = originalFetch
-assert.equal(names.length, 69, "tool count = 21 trade + 5 someevents + 16 miniapp + 9 session + 8 contacts + 10 dm")
+assert.equal(names.length, 81, "tool count = 21 trade + 5 someevents + 16 miniapp + 9 session + 8 contacts + 10 dm + 12 comm")
 console.log('PROBE PASS: registry/tools/events/bridge checks ok; tool count =', names.length)

@@ -1694,7 +1694,7 @@ const footnote = (session) => session.messages.map((m) => m.content ?? m.blocks?
 // 8. v12 -> v13 chat-demo schema upgrade (union stores, idempotent)
 // ===========================================================================
 {
-  assert.equal(schemaMod.CHAT_DEMO_DB_VERSION, 13, 'schema version bumped to 13')
+  assert.equal(schemaMod.CHAT_DEMO_DB_VERSION, 14, 'schema version bumped to 14')
   const created = new Set(['sessions', 'files', 'sessionsStaging', 'filesStaging', 'sessionSummaries', 'products', 'orders', 'deliveries', 'goodsKeys'])
   const keyPaths = new Map([['sessions', 'id'], ['files', 'id'], ['sessionsStaging', 'id'], ['filesStaging', 'id'], ['sessionSummaries', 'id'], ['products', 'id'], ['orders', 'id'], ['deliveries', 'orderId'], ['goodsKeys', 'accountId']])
   const indexes = new Map([['sessionSummaries', new Set(['fileIds'])]])
@@ -1720,8 +1720,13 @@ const footnote = (session) => session.messages.map((m) => m.content ?? m.blocks?
     assert.equal(created.has(name), true, `v13 upgrade creates ${name}`)
     assert.equal(keyPaths.get(name), 'key', `${name} uses keyPath "key"`)
   }
+  for (const name of ['channels', 'hostRoutes']) {
+    assert.equal(created.has(name), true, `v14 upgrade creates ${name}`)
+  }
+  assert.equal(keyPaths.get('channels'), 'channelId', 'channels uses keyPath channelId')
+  assert.equal(keyPaths.get('hostRoutes'), 'key', 'hostRoutes uses keyPath key')
   for (const name of ['sessions', 'files', 'sessionsStaging', 'filesStaging', 'sessionSummaries', 'products', 'orders', 'deliveries', 'goodsKeys']) {
-    assert.equal(created.has(name), true, `v13 upgrade keeps ${name}`)
+    assert.equal(created.has(name), true, `v14 upgrade keeps ${name}`)
   }
   assert.equal(keyPaths.get('products'), 'id')
   assert.equal(keyPaths.get('deliveries'), 'orderId')
@@ -1731,16 +1736,24 @@ const footnote = (session) => session.messages.map((m) => m.content ?? m.blocks?
   const spy = { ...fakeDb, createObjectStore: (n, o) => { createdCalls += 1; return fakeDb.createObjectStore(n, o) } }
   schemaMod.ensureChatDemoSchema(spy, fakeTx)
   assert.equal(createdCalls, 0, 'ensureChatDemoSchema idempotent on fully migrated store set')
-  // simulate v12 DB opened through real db.openDB: v13 schema creates both chunk stores and trade stores
+  // simulate v12 DB opened through real db.openDB: v14 schema creates chunk/trade/channel/host stores
   const probeDb = await idbMock.openDB('chat-demo', 13, {
     upgrade(udb, _oldVersion, _newVersion, tx) {
       schemaMod.ensureChatDemoSchema(udb, tx)
     },
   })
-  for (const name of ['sessionChunks', 'messageIndex', 'sessionCompactions', 'products', 'orders', 'deliveries', 'goodsKeys', 'sessionSummaries', 'sessions', 'files', 'sessionsStaging', 'filesStaging']) {
-    assert.equal(probeDb.objectStoreNames.contains(name), true, `openDB v13 upgrade creates ${name}`)
+  for (const name of ['sessionChunks', 'messageIndex', 'sessionCompactions', 'products', 'orders', 'deliveries', 'goodsKeys', 'sessionSummaries', 'sessions', 'files', 'sessionsStaging', 'filesStaging', 'channels', 'hostRoutes']) {
+    assert.equal(probeDb.objectStoreNames.contains(name), true, `openDB v14 upgrade creates ${name}`)
   }
-  console.log('OK 8: v12->v13 schema union upgrade (chunk/compaction stores + zero-storage trade stores, idempotent)')
+  // v13 已有数据经 v14 升级不丢：旧 store 数据保留、新 store 可写
+  await probeDb.put('products', { id: 'p-v13', name: 'kept' })
+  await probeDb.put('channels', { channelId: 'chan-v14', signPubKey: 'pub', wrappedSignSecretKey: 'w', createdAt: '2026', updatedAt: '2026' })
+  await probeDb.put('hostRoutes', { key: 'GET /status', method: 'GET', path: '/status', status: 200, headers: {}, body: { ok: true }, createdAt: '2026', updatedAt: '2026' })
+  const afterV14 = await idbMock.openDB('chat-demo', 14, {})
+  assert.equal((await afterV14.get('products', 'p-v13'))?.name, 'kept', 'v13 products survive v14 upgrade')
+  assert.equal((await afterV14.get('channels', 'chan-v14'))?.channelId, 'chan-v14', 'channels store writable after v14 upgrade')
+  assert.equal((await afterV14.get('hostRoutes', 'GET /status'))?.path, '/status', 'hostRoutes store writable after v14 upgrade')
+  console.log('OK 8: v13->v14 schema union upgrade (chunk/compaction/trade + channels/hostRoutes stores, old data preserved, idempotent)')
 }
 
 function chatHelpersReset() {}

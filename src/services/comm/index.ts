@@ -15,6 +15,7 @@ export {
   rawChannelPayload,
   getCommAccount,
   getSubscribedChannels,
+  hasHostHandler,
   invokeHostHandler,
   isCommOnline,
   publishChannel,
@@ -50,3 +51,49 @@ export {
   type RelaySendResult,
 } from './client.js'
 export type { CommErrorCode, CommPhase, CommSocketLike } from './types.js'
+export {
+  CHANNEL_DEDUPE_LIMIT,
+  CHANNEL_RECENT_LIMIT,
+  appendChannelRecent,
+  getChannelAllow,
+  getChannelRecent,
+  markChannelFrameSeen,
+  resetChannelRuntimeState,
+  setChannelAllow,
+} from './channelRuntime.js'
+export {
+  ChannelError,
+  createLocalChannel,
+  getLocalChannelSignSecretKey,
+  listLocalChannels,
+  loadLocalChannelAllowState,
+  publishLocalChannel,
+  recentChannelFrames,
+  setLocalChannelAllowlist,
+} from './channels.js'
+export {
+  BUILTIN_HOST_ROUTES,
+  HostRouteError,
+  HOST_ROUTE_MAX_BODY_BYTES,
+  HOST_ROUTE_MAX_PATH_LENGTH,
+  HOST_ROUTE_METHODS,
+  __disposeCommHostHandlersForTest,
+  deleteHostRoute,
+  ensureCommHostHandlers,
+  handleHostRouteRequest,
+  hostRouteKey,
+  invokeHostRoute,
+  listHostRoutes,
+  setHostRoute,
+  validateHostRouteBody,
+  validateHostRouteHeaders,
+  validateHostRouteMethod,
+  validateHostRoutePath,
+  validateHostRouteStatus,
+} from './hostRoutes.js'
+export {
+  COMM_TOOL_NAMES,
+  createCommTools,
+  registerCommTools,
+} from './tools.js'
+export { resetCommLocalDbConnection, localListChannels, localListHostRoutes } from './commDb.js'
