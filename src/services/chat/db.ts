@@ -275,14 +275,16 @@ export const migrateLegacySessions = async (): Promise<number> => {
     if (typeof key !== 'string') {
       continue
     }
-    // 已有摘要说明该会话已被迁移/新写入（极端情况下旧文档残留），直接删除旧文档。
     const existing = await db.get('sessionSummaries', key)
-    if (existing) {
+    // P0-1：真实 v11/v12 库同时有完整 `sessions` 文档与 legacy 形状摘要（无 chunkCount）。
+    // 只有新形状摘要（含 chunkCount，说明已拆块）才可直接删旧文档；legacy 摘要必须带正文迁移。
+    if (existing && (existing as { chunkCount?: number }).chunkCount !== undefined) {
       await db.delete('sessions', key)
       continue
     }
     const doc = await db.get('sessions', key)
     if (!doc || typeof doc.id !== 'string') {
+      // 仅有 legacy 摘要、无整文档正文：无正文可恢复，保留摘要不崩溃（loader 做空会话防御）。
       continue
     }
     await migrateLegacyDoc(doc)
@@ -291,16 +293,48 @@ export const migrateLegacySessions = async (): Promise<number> => {
   return migrated
 }
 
+const normalizeLegacySummary = (summary: StoredSessionSummary): StoredSessionSummary => ({
+  ...summary,
+  fileIds: Array.isArray(summary.fileIds) ? summary.fileIds : [],
+  rootMessageId: summary.rootMessageId ?? null,
+  leafMessageId: summary.leafMessageId ?? null,
+  lastSeq: summary.lastSeq ?? 0,
+  totalMessages: summary.totalMessages ?? 0,
+  chunkCount: summary.chunkCount ?? 0,
+  compactionCount: summary.compactionCount ?? 0,
+})
+
+/**
+ * 读取可用于分块存储的摘要（P0-1 防御）：
+ * - 新形状摘要（chunkCount !== undefined）直接返回；
+ * - legacy 形状摘要（v11/v12：仅 {id,title,createdAt,updatedAt,fileIds}）且有 `sessions` 整文档 →
+ *   就地迁移为分块存储并返回新摘要；
+ * - legacy 摘要但无整文档正文（不可恢复）→ 返回规范化空摘要（chunkCount=0，不产生 NaN）；
+ * - 无摘要但仍有 legacy `sessions` 文档（loadSession 等直接读取）→ 迁移后返回。
+ */
+const loadChunkedSummary = async (sessionId: string): Promise<StoredSessionSummary | undefined> => {
+  const db = await getDB()
+  const summary = await db.get('sessionSummaries', sessionId)
+  if (summary && (summary as { chunkCount?: number }).chunkCount !== undefined) {
+    return summary
+  }
+  const legacy = await db.get('sessions', sessionId)
+  if (legacy && typeof legacy.id === 'string') {
+    return migrateLegacyDoc(legacy)
+  }
+  if (!summary) {
+    return undefined
+  }
+  return normalizeLegacySummary(summary)
+}
+
 /** 组装完整会话（导出/备份/兼容探针）；正常界面读取用 loadSessionWindow。 */
 export const loadSession = async (id: string): Promise<Session | undefined> => {
   const db = await getDB()
-  const summary = await db.get('sessionSummaries', id)
+  // P0-1：legacy 摘要（无 chunkCount）有正文时先迁移；无正文时得到规范化空摘要（不 NaN）。
+  const summary = await loadChunkedSummary(id)
   if (!summary) {
-    const legacy = await db.get('sessions', id)
-    if (!legacy) {
-      return undefined
-    }
-    return normalizeSessionRecord(legacy)
+    return undefined
   }
   const messages: StoredMessage[] = []
   for (let index = 0; index < summary.chunkCount; index += 1) {
@@ -383,17 +417,14 @@ export const loadSessionWindow = async (
   options: { chunkLimit?: number } = {}
 ): Promise<SessionWindow | undefined> => {
   const db = await getDB()
-  let summary = await db.get('sessionSummaries', id)
+  // P0-1：legacy 摘要（无 chunkCount）有正文时先迁移；无正文时得到规范化空摘要（不 NaN / 不作为零）。
+  const summary = await loadChunkedSummary(id)
   if (!summary) {
-    const legacy = await db.get('sessions', id)
-    if (!legacy) {
-      return undefined
-    }
-    summary = await migrateLegacyDoc(legacy)
+    return undefined
   }
   const chunkLimit = Math.max(1, Math.floor(options.chunkLimit ?? 2))
   const chunkCount = summary.chunkCount
-  if (chunkCount === 0) {
+  if (chunkCount <= 0) {
     return buildWindowSession(summary, [], false)
   }
   // P1-D：窗口以当前 leaf 所在块为锚（时间跳转后发送的新分支 leaf 不在尾部块），
@@ -516,8 +547,8 @@ export const loadMessagesBefore = async (
   windowStartSeq: number
 }> => {
   const db = await getDB()
-  const summary = await db.get('sessionSummaries', sessionId)
-  if (!summary) {
+  const summary = await loadChunkedSummary(sessionId)
+  if (!summary || summary.chunkCount <= 0) {
     return { messages: [], hasMoreBefore: false, windowStartSeq: beforeSeq }
   }
   const startWindowChunk = chunkIndexForSeq(Math.max(1, beforeSeq))
@@ -544,8 +575,8 @@ export const loadSessionRange = async (
     return []
   }
   const db = await getDB()
-  const summary = await db.get('sessionSummaries', sessionId)
-  if (!summary || summary.chunkCount === 0) {
+  const summary = await loadChunkedSummary(sessionId)
+  if (!summary || summary.chunkCount <= 0) {
     return []
   }
   const startChunk = Math.max(0, chunkIndexForSeq(fromSeq))
@@ -571,8 +602,8 @@ export const locateWindowByTime = async (
   span = 1
 ): Promise<TimeAnchorWindow | undefined> => {
   const db = await getDB()
-  const summary = await db.get('sessionSummaries', sessionId)
-  if (!summary || summary.chunkCount === 0) {
+  const summary = await loadChunkedSummary(sessionId)
+  if (!summary || summary.chunkCount <= 0) {
     return undefined
   }
   let anchor = summary.chunkCount - 1
@@ -695,7 +726,11 @@ export const saveSession = async (session: Session, files: StoredFile[] = []): P
         for (const file of files) {
           await tx.objectStore('files').put(file)
         }
-        const base = existing ?? emptySummary(session)
+        // P0-1：existing 可能是 legacy 形状摘要（无 chunkCount/lastSeq）——规范化为空摘要基座，避免 undefined 参与 Math.max/展开。
+        const base =
+          existing && (existing as { chunkCount?: number }).chunkCount !== undefined
+            ? existing
+            : emptySummary(session)
         const windowFileIds = fileIdsFromMessages(session.messages)
         const lastSeq = Math.max(
           base.lastSeq,

@@ -43,7 +43,8 @@ const currentClient = (): string => {
   return typeof value === 'string' && value ? value : 'default'
 }
 
-const dbKey = (name: string, version: number): string => `${currentClient()}|${name}:${version}`
+// 库以 (client, name) 为键（不含 version），模拟真实 IndexedDB：升版本会保留旧数据并仅触发 upgrade。
+const dbKey = (name: string, _version: number): string => `${currentClient()}|${name}`
 
 const getDatabase = (name: string, version: number): Database => {
   const key = dbKey(name, version)
@@ -82,14 +83,6 @@ type CursorRecord = { value: unknown; key: unknown; primaryKey: unknown; continu
 
 const storeHandle = (db: Database, storeName: string) => {
   const s = () => storeFor(db, storeName)
-  const indexStub = {
-    count: async (_key: unknown) => 0,
-    getAll: async () => [],
-    get: async () => undefined,
-    getKey: async () => undefined,
-    getAllKeys: async () => [],
-    openCursor: async () => null,
-  }
   return {
     indexNames: { contains: (_name: string) => false },
     getAll: async () => {
@@ -126,13 +119,93 @@ const storeHandle = (db: Database, storeName: string) => {
       s().clear()
     },
     count: async () => s().size,
-    index: (_indexName: string) => indexStub,
-    openCursor: async (_range?: unknown, direction?: string) => {
-      // Only default (ascending) and 'prev' cursor directions are needed.
-      const entries = [...s().entries()].sort((a, b) => {
+    index: (indexName: string) => ({
+      // main 的真实索引实现（按字段过滤，支持 IDBKeyRange.only/bound）——P2-1 恢复
+      getAll: async (query?: unknown) => {
+        const values = [...s().values()] as Array<Record<string, unknown>>
+        if (query === undefined) {
+          return values.map((v) => structuredClone(v))
+        }
+        return values
+          .filter((v) => {
+            const field = (v as { [k: string]: unknown })[indexName]
+            if (Array.isArray(field)) {
+              return field.includes(query)
+            }
+            return field === query
+          })
+          .map((v) => structuredClone(v))
+      },
+      getAllKeys: async (query?: unknown) => {
+        const values = [...s().values()] as Array<Record<string, unknown>>
+        return values
+          .filter((v) => query === undefined || (v as { [k: string]: unknown })[indexName] === query)
+          .map((v) => keyOf(db, storeName, v))
+      },
+      count: async (query?: unknown) => {
+        const values = [...s().values()] as Array<Record<string, unknown>>
+        return values.filter(
+          (v) => query === undefined || (v as { [k: string]: unknown })[indexName] === query
+        ).length
+      },
+      openCursor: async (range?: unknown) => {
+        const all = [...s().entries()] as Array<[unknown, unknown]>
+        let list = all
+        if (range !== undefined) {
+          // 兼容 IDBKeyRange.only / bound 的 downlevel 对象：{ lower, upper, only }
+          const r = range as { only?: unknown; lower?: unknown; upper?: unknown }
+          if (r && 'only' in r && r.only !== undefined) {
+            list = all.filter(([, v]) => {
+              const field = (v as { [k: string]: unknown })[indexName]
+              return Array.isArray(field) ? field.includes(r.only) : field === r.only
+            })
+          } else if (r && ('lower' in r || 'upper' in r)) {
+            list = all.filter(([, v]) => {
+              const raw = (v as { [k: string]: unknown })[indexName]
+              const val = raw as string | number
+              if (r.lower !== undefined && val < (r.lower as string | number)) return false
+              if (r.upper !== undefined && val > (r.upper as string | number)) return false
+              return true
+            })
+          }
+        }
+        let idx = 0
+        const makeCursor = (): CursorRecord | null => {
+          if (idx >= list.length) {
+            return null
+          }
+          const [key, value] = list[idx] as [unknown, unknown]
+          idx += 1
+          return {
+            value: structuredClone(value),
+            key,
+            primaryKey: key,
+            continue: async () => makeCursor(),
+          }
+        }
+        return makeCursor()
+      },
+    }),
+    openCursor: async (range?: unknown, direction?: string) => {
+      // Only default (ascending) and 'prev' cursor directions are needed; optional range filter
+      // (P2-3: main's only/lower/upper support restored).
+      let entries = [...s().entries()].sort((a, b) => {
         if (a[0] === b[0]) return 0
         return String(a[0]) < String(b[0]) ? -1 : 1
       })
+      if (range !== undefined) {
+        const r = range as { only?: unknown; lower?: unknown; upper?: unknown }
+        if (r && 'only' in r && r.only !== undefined) {
+          entries = entries.filter(([k]) => k === r.only)
+        } else if (r && ('lower' in r || 'upper' in r)) {
+          entries = entries.filter(([k]) => {
+            const val = k as string | number
+            if (r.lower !== undefined && val < (r.lower as string | number)) return false
+            if (r.upper !== undefined && val > (r.upper as string | number)) return false
+            return true
+          })
+        }
+      }
       if (direction === 'prev') {
         entries.reverse()
       }
@@ -178,13 +251,15 @@ const openDB = async (
 ) => {
   const db = getDatabase(name, version)
   const upgradeDb = createUpgradeDb(db)
-  // 记录首次打开的版本；重置/迁移场景可由 __resetVersion 模拟（探针用）
+  // 上次打开版本（无记录视为 0）；仅当本次 version 更大时跑 upgrade（与真实 IndexedDB 一致，
+  // 旧数据原样保留、仅创建缺失 store）；同版本重复 open 不重复 upgrade。
   const previousVersion = db.versions.get('opened') ?? 0
-  // Always run upgrade (idempotent: createObjectStore only sets if missing)
-  options?.upgrade?.(upgradeDb, previousVersion, version, {
-    objectStore: (storeName: string) => storeHandle(db, storeName),
-  })
-  db.versions.set('opened', version)
+  if (version > previousVersion) {
+    options?.upgrade?.(upgradeDb, previousVersion, version, {
+      objectStore: (storeName: string) => storeHandle(db, storeName),
+    })
+    db.versions.set('opened', version)
+  }
   const handle = (storeName: string) => storeHandle(db, storeName)
   return {
     getAll: async (storeName: string) => handle(storeName).getAll(),

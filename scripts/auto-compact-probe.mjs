@@ -219,6 +219,89 @@ config.useRuntimeConfig.setState({
 const footnote = (session) => session.messages.map((m) => m.content ?? m.blocks?.map((b) => b.text ?? '').join('') ?? '')
 
 // ===========================================================================
+// 0. v12/v11 production DB upgrade (P0-1): real v12 shape (full sessions doc + legacy-shape
+//    sessionSummaries) must migrate to chunks/summary WITHOUT losing sessions; legacy summary
+//    without doc must not crash / return NaN window; v12 trade data preserved across v13 upgrade.
+// ===========================================================================
+{
+  const now = 1_700_000_050_000
+  const v12Doc = (id, title) => {
+    const m1 = { id: `${id}-u1`, role: 'user', content: `${title} 第一问`, files: [], createdAt: now, parentId: null, selectedChildId: `${id}-a1` }
+    const a1 = { id: `${id}-a1`, role: 'assistant', createdAt: now + 1000, model: 'm', prefix: true, status: 'done', blocks: [{ type: 'text', text: `${title} 第一答` }], parentId: `${id}-u1`, selectedChildId: null }
+    return {
+      id,
+      title,
+      createdAt: now,
+      updatedAt: now,
+      messages: [m1, a1],
+      rootMessageId: `${id}-u1`,
+      leafMessageId: `${id}-a1`,
+    }
+  }
+  // Simulate REAL main v12 DB opened BEFORE v13 deploy: all v12 stores (incl trade) and legacy data shape.
+  const v12Db = await idbMock.openDB('chat-demo', 12, {
+    upgrade(udb) {
+      for (const n of ['sessions', 'files', 'sessionsStaging', 'filesStaging', 'sessionSummaries', 'products', 'orders', 'deliveries', 'goodsKeys']) {
+        if (!udb.objectStoreNames.contains(n)) udb.createObjectStore(n, { keyPath: n === 'goodsKeys' ? 'accountId' : n === 'deliveries' ? 'orderId' : 'id' })
+      }
+    },
+  })
+  const v12 = v12Doc('S-v12', 'v12chat')
+  await v12Db.put('sessions', v12)
+  // main v12 saveSession wrote legacy-shape summary: {id,title,createdAt,updatedAt,fileIds} — NO chunkCount/lastSeq/...
+  await v12Db.put('sessionSummaries', { id: 'S-v12', title: 'v12chat', createdAt: now, updatedAt: now, fileIds: [] })
+  const v11 = v12Doc('S-v11', 'v11chat')
+  await v12Db.put('sessions', v11)
+  // legacy summary ONLY (no sessions doc): unrecoverable row; no crash / NaN / hidden window
+  await v12Db.put('sessionSummaries', { id: 'S-onlysummary', title: 'only', createdAt: now, updatedAt: now, fileIds: [] })
+  // v12 trade data must survive the v13 schema upgrade untouched
+  await v12Db.put('products', { id: 'prod-1', sellerAccountId: 'acc-1', sellerUsername: 's', sellerDisplayName: 'S', name: 'p', description: '', priceCents: 100, inputSchema: null, status: 'active', kemPub: 'k', createdAt: '2026', updatedAt: '2026' })
+  await v12Db.put('orders', { id: 'ord-1', productId: 'prod-1', productName: 'p', sellerAccountId: 'acc-1', sellerUsername: 's', sellerDisplayName: 'S', buyerAccountId: 'acc-2', buyerUsername: 'b', buyerDisplayName: 'B', priceCents: 100, status: 'paid', role: 'buyer', createdAt: '2026', updatedAt: '2026' })
+
+  // Now open through REAL db.ts → v13 upgrade (ensureChatDemoSchema union stores, old data preserved).
+  const migrated = await db.migrateLegacySessions()
+  assert.equal(migrated, 2, 'P0-1: both v12/v11 sessions migrated (not 0)')
+  for (const [id, title] of [['S-v12', 'v12chat'], ['S-v11', 'v11chat']]) {
+    const stored = await db.getStoredSummary(id)
+    assert.ok(stored, `P0-1: summary exists for ${id}`)
+    assert.equal(stored.chunkCount, 1, `P0-1: summary gains chunkCount for ${id}`)
+    assert.equal(stored.lastSeq, 2, `P0-1: summary gains lastSeq for ${id}`)
+    assert.equal(stored.totalMessages, 2, `P0-1: summary gains totalMessages for ${id}`)
+    assert.equal(stored.leafMessageId, `${id}-a1`, `P0-1: summary gains leafMessageId for ${id}`)
+    assert.equal(stored.rootMessageId, `${id}-u1`, `P0-1: summary gains rootMessageId for ${id}`)
+    // old sessions doc cleaned only after successful migration (shared mock DB store)
+    assert.equal(await v12Db.get('sessions', id), undefined, `P0-1: old sessions doc cleaned after migration (${id})`)
+    const win = await db.loadSessionWindow(id)
+    assert.ok(win, `P0-1: loadSessionWindow works for ${id}`)
+    assert.equal(win.session.messages.length, 2, `P0-1: window returns full 2 messages for ${id} (got ${win.session.messages.length})`)
+    assert.equal(win.session.messages[0].content, `${title} 第一问`, `P0-1: message content preserved for ${id}`)
+    assert.equal(win.windowStartSeq, 1, `P0-1: windowStartSeq sane for ${id}`)
+    assert.equal(win.hasMoreBefore, false, `P0-1: hasMoreBefore sane for ${id}`)
+    const full = await db.loadSession(id)
+    assert.equal(full?.messages.length, 2, `P0-1: loadSession returns full messages for ${id}`)
+    assert.equal(full?.leafMessageId, `${id}-a1`)
+  }
+  // Legacy summary without doc: no crash; loader returns sane empty session (not NaN, not throw)
+  const orphanWin = await db.loadSessionWindow('S-onlysummary')
+  assert.ok(orphanWin, 'P0-1: orphan legacy summary returns session (no crash)')
+  assert.equal(orphanWin.session.messages.length, 0, 'P0-1: orphan summary empty window')
+  assert.equal(orphanWin.hasMoreBefore, false)
+  assert.equal(orphanWin.windowStartSeq, 1)
+  assert.equal(Number.isNaN(orphanWin.session.lastSeq ?? 0), false, 'P0-1: orphan lastSeq not NaN')
+  const orphanFull = await db.loadSession('S-onlysummary')
+  assert.equal(orphanFull?.messages.length, 0, 'P0-1: orphan loadSession empty (no crash)')
+  // Idempotent second pass
+  assert.equal(await db.migrateLegacySessions(), 0, 'P0-1: migration idempotent second pass = 0')
+  // list includes migrated sessions; v12 trade stores still contain their data after v13 upgrade
+  const listed = await db.loadSessionSummaries()
+  assert.ok(listed.some((x) => x.id === 'S-v12'), 'P0-1: list includes migrated v12 session')
+  const openV13 = await idbMock.openDB('chat-demo', 13, {})
+  assert.equal((await openV13.get('products', 'prod-1'))?.name, 'p', 'P0-1/P2-2: v12 products survive v13 upgrade')
+  assert.equal((await openV13.get('orders', 'ord-1'))?.status, 'paid', 'P0-1/P2-2: v12 orders survive v13 upgrade')
+  console.log('OK 0: v12/v11 upgrade migration (legacy summary + full sessions doc → chunks/summary; orphan legacy summary sane; idempotent; v12 trade data preserved)')
+}
+
+// ===========================================================================
 // 1. DB chunked storage on real db.ts + __idb-mock
 // ===========================================================================
 {
