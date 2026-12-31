@@ -372,7 +372,7 @@ console.log(`OK 2: account-link QR encode/parse + SVG render (${linkB.length} ch
 // ---------------------------------------------------------------------------
 // 3. 可选真实浏览器冒烟（mock Hive API + dist 静态服务 + Chrome CDP；零存储 v1）
 //    校验：侧栏入口 → 消息面板空态/锁定 → 账户身份二维码（仅账号链接、无公钥）→ 加好友离线提示
-//    「对方不在线，通道建立失败」→ 本地交易密码 verifier 预置后解锁 → 面板/输入可见。
+//    「对方不在线，通道建立失败」→ 服务端账号属性 verifier 预置后解锁 → 面板/输入可见。
 //    （在线握手/DM 端到端在 Node 探针 zero-storage-probe / dm-service-probe 覆盖。）
 // ---------------------------------------------------------------------------
 const chromePath = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'

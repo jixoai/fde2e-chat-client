@@ -354,6 +354,8 @@ export const lockTrade = () => {
 export const resetTradeStore = () => {
   unlockedKek = null
   cachedVerifier = null
+  // 递增世代：作废在途的账号属性 GET（旧响应晚到不得回填已清空的缓存）
+  verifierGeneration += 1
   setUnlockedVault(null)
   knownIntents.clear()
   setTrade({ ...INITIAL_STATE })
@@ -378,11 +380,11 @@ export const syncTradeAccount = (accountId: string | null) => {
 
 /** 内存缓存的 verifier（按账号；refreshMe/refreshTrade 从账号属性读取，set/rotate 成功后更新，切账号清空） */
 let cachedVerifier: { accountId: string; verifier: TradeVerifier } | null = null
-
-/** 探针/设置后即时注入：不写任何本地持久化（localStorage 已零兼容移除）；真实路径由 refreshMe/setTradePassword 加载 */
-export const setTradeVerifierForTest = (accountId: string, verifier: TradeVerifier | null): void => {
-  cachedVerifier = verifier ? { accountId, verifier: { ...verifier } } : null
-}
+/**
+ * verifier 世代（并发守卫）：set/rotate 成功或 reset 时递增；
+ * 在途 GET 回包前世代已变则丢弃该响应（旧 404/旧 500 不得覆盖新 verifier）。
+ */
+let verifierGeneration = 0
 
 export const getCachedTradeVerifier = (accountId: string): TradeVerifier | null => {
   if (cachedVerifier && cachedVerifier.accountId === accountId) {
@@ -390,9 +392,6 @@ export const getCachedTradeVerifier = (accountId: string): TradeVerifier | null 
   }
   return null
 }
-
-/** 账号是否已设置交易密码（仅内存缓存；未加载时先 refreshMe） */
-export const hasTradePassword = (accountId: string): boolean => getCachedTradeVerifier(accountId) !== null
 
 // ---------------------------------------------------------------------------
 // 对话框 actions（UI 与工具共用）
@@ -590,16 +589,23 @@ const upsertOrderState = (order: LocalOrderRecord) => {
 
 /**
  * 从 Hive 账号属性读取 trade_password verifier：
- * 200 → 校验 shape/salt 后缓存并 keyRegistered=true；404 → 未设置；其它错误 → keyRegistered=false + 可读错误
- * （不静默把 5xx 当未设置吞掉）。
+ * 200 → 校验 shape/salt 后缓存；404 → 未设置（清缓存）；其它错误（5xx/网络/401）→ 保留旧缓存，只返回可读错误
+ * （不把瞬时错误误报成未设置）。世代守卫：请求发起后若 set/rotate/reset 已递增世代，丢弃该响应不覆盖缓存。
  */
 const loadAccountTradeVerifier = async (
   accountId: string
 ): Promise<{ verifier: TradeVerifier | null; error?: string }> => {
+  const startedGeneration = verifierGeneration
   try {
     const remote = await fetchTradePasswordVerifier()
+    if (verifierGeneration !== startedGeneration) {
+      return { verifier: getCachedTradeVerifier(accountId) }
+    }
+    if (!remote) {
+      cachedVerifier = null
+      return { verifier: null }
+    }
     const usable =
-      remote &&
       remote.v === 1 &&
       typeof remote.hash === 'string' &&
       remote.hash.length > 0 &&
@@ -607,14 +613,26 @@ const loadAccountTradeVerifier = async (
       remote.salt === `fde2e-trade-verifier-v1:${accountId}`
         ? remote
         : null
-    cachedVerifier = usable ? { accountId, verifier: { ...usable } } : null
+    if (!usable) {
+      return {
+        verifier: getCachedTradeVerifier(accountId),
+        error: '读取交易密码设置失败，请稍后重试',
+      }
+    }
+    cachedVerifier = { accountId, verifier: { ...usable } }
     return { verifier: usable }
   } catch (error) {
-    cachedVerifier = null
+    // 非 404（5xx/网络/401）：保留旧缓存（按账号），只上报可读错误，绝不当作未设置
+    const verifier = getCachedTradeVerifier(accountId)
     if (error instanceof HiveAuthError) {
-      return { verifier: null, error: error.message }
+      // 401 自己触发了 clearHiveSession → resetTradeStore（世代递增）：必须保留可读错误，不当作过期响应丢弃
+      return { verifier, error: error.message }
     }
-    return { verifier: null, error: tradeErrorMessage(error, '读取交易密码设置失败，请稍后重试') }
+    if (verifierGeneration !== startedGeneration) {
+      // 在途请求已被 set/rotate 取代：丢弃旧错误，不回写 lastError
+      return { verifier }
+    }
+    return { verifier, error: tradeErrorMessage(error, '读取交易密码设置失败，请稍后重试') }
   }
 }
 
@@ -643,7 +661,7 @@ export const refreshTrade = async (): Promise<{ ok: boolean; error?: string }> =
       account: me.account,
       points: me.points,
       trade: { keyRegistered: verifierState.verifier !== null, keyFingerprint: null },
-      ...(verifierState.error ? { lastError: verifierState.error } : {}),
+      lastError: verifierState.error ?? null,
     })
     if (unlockedKek && unlockedKek.accountId !== me.account.id) {
       setUnlockedKek(null)
@@ -686,7 +704,7 @@ export const refreshMe = async (): Promise<TradeMeResponse | null> => {
       account: me.account,
       points: me.points,
       trade: { keyRegistered: verifierState.verifier !== null, keyFingerprint: null },
-      ...(verifierState.error ? { lastError: verifierState.error } : {}),
+      lastError: verifierState.error ?? null,
     })
     return me
   } catch (error) {
@@ -758,6 +776,7 @@ export const setTradePassword = async (
   try {
     const verifier = await createTradeVerifier(accountId, password)
     await putTradePasswordVerifier(verifier)
+    verifierGeneration += 1
     cachedVerifier = { accountId, verifier: { ...verifier } }
     const kek = await deriveLocalVaultKek(accountId, password)
     setUnlockedKek({ accountId, kek })
@@ -877,6 +896,7 @@ export const rotateTradePassword = async (
       await putTradePasswordVerifier(verifier).catch(() => {})
       return { ok: false, error: tradeErrorMessage(error, '修改交易密码失败，请稍后重试') }
     }
+    verifierGeneration += 1
     cachedVerifier = { accountId, verifier: { ...newVerifier } }
     setUnlockedKek({ accountId, kek: newKek })
     setTrade({
@@ -889,25 +909,40 @@ export const rotateTradePassword = async (
   }
 }
 
-/** 以旧 KEK 解包、新 KEK 重新包裹：goodsKeys / 联系人凭证 / 订单临时私钥 */
+/**
+ * 以旧 KEK 解包、新 KEK 重新包裹：goodsKeys / 联系人凭证 / 订单临时私钥。
+ * 两阶段：阶段 1 全量解包收集待写闭包（任何解包失败在写之前返回，仅抛错未落盘）；
+ * 阶段 2 逐条 wrapSecret(newKek) + localPut。
+ */
 const rewrapLocalSecrets = async (
   accountId: string,
   oldKek: Uint8Array,
   newKek: Uint8Array
 ): Promise<void> => {
   const { unwrapSecret } = await import('../e2ee/index.js')
+  const pendingWrites: Array<() => Promise<void>> = []
+
   // 1) 商户口令私钥
   const goodsKey = await localGetGoodsKey(accountId)
   if (goodsKey) {
     const raw = await unwrapSecret(oldKek, goodsKey.wrappedKemSecretKey)
-    const wrappedKemSecretKey = await wrapSecret(newKek, raw)
-    await localPutGoodsKey({ ...goodsKey, wrappedKemSecretKey, updatedAt: Date.now() })
+    pendingWrites.push(async () => {
+      const wrappedKemSecretKey = await wrapSecret(newKek, raw)
+      await localPutGoodsKey({ ...goodsKey, wrappedKemSecretKey, updatedAt: Date.now() })
+    })
   }
-  // 2) 联系人配对私钥（当前账号 DB）
+
+  // 2) 联系人配对私钥 + 握手记录中的临时私钥（当前账号 DB；无 DB 时忽略）
+  let dmDb: Awaited<ReturnType<typeof import('../dm/dmDb.js').getDmDB>> | null = null
   try {
     const dmDbMod = await import('../dm/dmDb.js')
-    const dmDb = await dmDbMod.getDmDB()
-    const contacts = (await dmDb.getAll('contacts')) as Array<{
+    dmDb = await dmDbMod.getDmDB()
+  } catch {
+    dmDb = null
+  }
+  if (dmDb) {
+    const db = dmDb
+    const contacts = (await db.getAll('contacts')) as Array<{
       accountId: string
       wrappedKemSecretKey: string
       wrappedSignSecretKey: string
@@ -915,20 +950,16 @@ const rewrapLocalSecrets = async (
     for (const contact of contacts) {
       const kemRaw = await unwrapSecret(oldKek, contact.wrappedKemSecretKey)
       const signRaw = await unwrapSecret(oldKek, contact.wrappedSignSecretKey)
-      await dmDb.put('contacts', {
-        ...(contact as Record<string, unknown>),
-        wrappedKemSecretKey: await wrapSecret(newKek, kemRaw),
-        wrappedSignSecretKey: await wrapSecret(newKek, signRaw),
-      } as never)
+      pendingWrites.push(async () => {
+        await db.put('contacts', {
+          ...(contact as Record<string, unknown>),
+          wrappedKemSecretKey: await wrapSecret(newKek, kemRaw),
+          wrappedSignSecretKey: await wrapSecret(newKek, signRaw),
+        } as never)
+      })
     }
-  } catch {
-    // 无联系人 DB（未初始化/探针）：忽略
-  }
-  // 2b) 握手记录中的临时私钥（含 pendingAccept，P2-NEW-1：轮换后仍可解包）
-  try {
-    const dmDbMod = await import('../dm/dmDb.js')
-    const dmDb = await dmDbMod.getDmDB()
-    const handshakes = (await dmDb.getAll('handshakes')) as Array<{
+    // 2b) 握手记录中的临时私钥（含 pendingAccept，P2-NEW-1：轮换后仍可解包）
+    const handshakes = (await db.getAll('handshakes')) as Array<{
       accountId: string
       wrappedLocalKemSecretKey?: string
       wrappedLocalSignSecretKey?: string
@@ -939,26 +970,34 @@ const rewrapLocalSecrets = async (
       }
       const kemRaw = await unwrapSecret(oldKek, handshake.wrappedLocalKemSecretKey)
       const signRaw = await unwrapSecret(oldKek, handshake.wrappedLocalSignSecretKey)
-      await dmDb.put('handshakes', {
-        ...(handshake as Record<string, unknown>),
-        wrappedLocalKemSecretKey: await wrapSecret(newKek, kemRaw),
-        wrappedLocalSignSecretKey: await wrapSecret(newKek, signRaw),
-      } as never)
+      pendingWrites.push(async () => {
+        await db.put('handshakes', {
+          ...(handshake as Record<string, unknown>),
+          wrappedLocalKemSecretKey: await wrapSecret(newKek, kemRaw),
+          wrappedLocalSignSecretKey: await wrapSecret(newKek, signRaw),
+        } as never)
+      })
     }
-  } catch {
-    // 无握手 DB / 无 pending 握手：忽略
   }
+
   // 3) 订单临时私钥（仅当前账号的买家订单）
   const orders = (await localListOrders()).filter((order) => order.buyerAccountId === accountId)
   for (const order of orders) {
     if (order.role === 'buyer' && order.wrappedBuyerKemSecretKey) {
       const raw = await unwrapSecret(oldKek, order.wrappedBuyerKemSecretKey)
-      await localPutOrder({
-        ...order,
-        wrappedBuyerKemSecretKey: await wrapSecret(newKek, raw),
-        updatedAt: new Date().toISOString(),
+      pendingWrites.push(async () => {
+        await localPutOrder({
+          ...order,
+          wrappedBuyerKemSecretKey: await wrapSecret(newKek, raw),
+          updatedAt: new Date().toISOString(),
+        })
       })
     }
+  }
+
+  // 阶段 2：全部解包成功后逐条写入新包裹
+  for (const write of pendingWrites) {
+    await write()
   }
 }
 

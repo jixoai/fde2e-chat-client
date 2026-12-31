@@ -9,7 +9,7 @@
  * - 加解密往返、错误私钥解密失败不泄露明文、篡改 ct/kemCt/iv/alg/v 失败、非法信封拒绝；
  * - validatePublicKey(kem/sign) 拒绝非法长度/类型交叉（负向）；
  * - signCanonical/verifyCanonicalSignature 与 Hive goldenSignature 一致；
- * - 本地交易密码 verifier（PBKDF2-HMAC-SHA256）设置/校验/错误密码；
+ * - 交易密码 verifier（PBKDF2-HMAC-SHA256，承载于服务端账号属性 trade_password、客户端仅内存缓存）设置/校验/错误密码；
  * - 本地保险库 KEK（PBKDF2 600k, salt=`fde2e-local-vault-v1:`+accountId）与私钥 AES-256-GCM 包裹/解开/错 KEK；
  * - 信封 JSON ≤64KB（v2 上限）；超限抛 ENVELOPE_TOO_LARGE；
  * - 旧派生/确认/轮换 API 已不存在（Alpha 零兼容负向）。
@@ -304,7 +304,7 @@ test('signCanonical/verifyCanonicalSignature 与 Hive goldenSignature 一致；�
   assert.equal(mod.verifyCanonicalSignature(keys.publicKeyEnc, HIVE_GOLDEN.canonical, ownSig), false)
 })
 
-test('本地交易密码 verifier：设置/校验/错误密码拒绝；不保存明文', async () => {
+test('交易密码 verifier（PBKDF2-HMAC-SHA256；承载于服务端账号属性）：设置/校验/错误密码拒绝；不保存明文', async () => {
   const verifier = await e2ee.createTradeVerifier(ACCOUNT_ID, 'trade-pass-123456')
   assert.equal(verifier.v, 1)
   assert.equal(verifier.alg, 'PBKDF2-HMAC-SHA256')

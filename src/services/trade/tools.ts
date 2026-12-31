@@ -114,7 +114,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
         return {
           ...me,
           unlocked: isTradeUnlocked(),
-          localPassword: state.trade?.keyRegistered === true,
+          keyRegistered: state.trade?.keyRegistered === true,
         }
       },
     },

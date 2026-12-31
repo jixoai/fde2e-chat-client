@@ -2,7 +2,7 @@
  * 交易 E2EE 加密原语薄封装（零存储通讯 v1 契约 §4）：
  * 只保留原语（信封加密/解密、规范串签名/验签、公钥校验）；旧交易密钥派生（deriveTradeKeys）、
  * 确认规范串（confirmCanonicalString）、轮换规范串（rotateCanonicalString/signRotate）已随新架构删除
- * （交易确认改为本地交易密码 verifier，无服务端密钥注册/无交易签名）。
+ * （交易确认改为交易密码 verifier（服务端账号属性 trade_password），无服务端密钥注册/无交易签名）。
  */
 import {
   E2eeCryptoError,

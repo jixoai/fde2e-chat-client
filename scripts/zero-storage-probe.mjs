@@ -1776,6 +1776,198 @@ let product = null
   console.log('OK 9: host handler direct dispatch + reconnect/4001/hello-timeout/resubscribe')
 }
 
+// ---------------------------------------------------------------------------
+// 10. 账号属性复核 P2 硬化（非 404 保留缓存 + 世代守卫 + rewrap 两阶段 + DELETE/401）
+// ---------------------------------------------------------------------------
+{
+  // 在既有 mock（按 Bearer token 隔离账号）外层加一次性故障/延迟拦截，避免改动上方 mock 主体
+  const baseMockFetch = globalThis.fetch
+  let failAttrGet500Once = false
+  let failAttrPut500Once = false
+  let forceAttr401Once = false
+  const jsonReply = (status, body) => new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+  let attrGate = null
+  globalThis.fetch = async (url, init = {}) => {
+    const target = String(url)
+    if (target.includes('/api/me/attributes/trade_password')) {
+      const method = (init.method ?? 'GET').toUpperCase()
+      if (forceAttr401Once) {
+        forceAttr401Once = false
+        return jsonReply(401, { code: 'E_UNAUTHENTICATED', message: '登录状态已失效' })
+      }
+      if (method === 'PUT' && failAttrPut500Once) {
+        failAttrPut500Once = false
+        return jsonReply(500, { code: 'E_INTERNAL', message: '服务端内部错误' })
+      }
+      if (method === 'GET' && failAttrGet500Once) {
+        failAttrGet500Once = false
+        return jsonReply(500, { code: 'E_INTERNAL', message: '服务端内部错误' })
+      }
+      if (method === 'GET' && attrGate) {
+        const currentGate = attrGate
+        attrGate = null
+        // 先取真实响应快照（旧 verifier），延迟交付模拟「旧响应晚到」
+        const response = await baseMockFetch(url, init)
+        const bodySnapshot = await response.text()
+        currentGate.markEntered()
+        await currentGate.released
+        return new Response(bodySnapshot, { status: response.status, headers: response.headers })
+      }
+    }
+    return baseMockFetch(url, init)
+  }
+
+  // 10a. GET 500 一次性错误：保留旧缓存与 keyRegistered，只写 lastError；恢复后正常
+  asClient('A', A_ACCOUNT, TOKEN_A)
+  await tradeStore.refreshMe()
+  assert.equal(tradeStore.useTradeStore.getState().trade?.keyRegistered, true, '10a: A keyRegistered true after normal refreshMe')
+  const verifierBefore500 = tradeStore.getCachedTradeVerifier(A_ID)
+  assert.equal(verifierBefore500?.v, 1, '10a: A verifier cached before 500')
+  failAttrGet500Once = true
+  await tradeStore.refreshMe()
+  {
+    const stateAfter500 = tradeStore.useTradeStore.getState()
+    assert.equal(stateAfter500.trade?.keyRegistered, true, '10a: transient 500 must not report keyRegistered=false')
+    assert.ok(stateAfter500.lastError && stateAfter500.lastError.length > 0, '10a: transient 500 writes readable lastError')
+    assert.equal(tradeStore.getCachedTradeVerifier(A_ID)?.hash, verifierBefore500.hash, '10a: cached verifier preserved on non-404')
+  }
+  await tradeStore.refreshMe()
+  {
+    const stateRecovered = tradeStore.useTradeStore.getState()
+    assert.equal(stateRecovered.trade?.keyRegistered, true, '10a: recovered refreshMe keyRegistered true')
+    assert.equal(stateRecovered.lastError ?? null, null, '10a: recovered refreshMe clears lastError')
+    assert.equal(tradeStore.getCachedTradeVerifier(A_ID)?.hash, verifierBefore500.hash, '10a: recovered cache still A verifier')
+  }
+  console.log('OK 10a: account attribute GET 500 preserves cached verifier/keyRegistered + readable lastError')
+
+  // 10b. 世代守卫：refreshMe 的旧 GET 响应晚于 rotate 成功返回 → 丢弃旧响应不覆盖新缓存
+  {
+    asClient('A', A_ACCOUNT, TOKEN_A)
+    await tradeStore.refreshMe()
+    const rotatedPassword = 'alice-guard-123456'
+    let markEntered
+    const entered = new Promise((resolve) => { markEntered = resolve })
+    let releaseGate
+    const released = new Promise((resolve) => { releaseGate = resolve })
+    attrGate = { entered, released, markEntered: () => markEntered(), release: () => releaseGate() }
+    const staleRefresh = tradeStore.refreshMe()
+    await entered
+    const rotated = await tradeStore.rotateTradePassword(A_PASSWORD, rotatedPassword)
+    assert.equal(rotated.ok, true, '10b: rotate while stale GET in flight ok: ' + JSON.stringify(rotated))
+    const remoteAfterRotate = remoteTradeVerifiers.get(A_ID)
+    assert.ok(remoteAfterRotate, '10b: new verifier stored on server attribute')
+    assert.notEqual(remoteAfterRotate.hash, verifierBefore500.hash, '10b: server verifier rotated')
+    releaseGate()
+    await staleRefresh
+    assert.equal(tradeStore.getCachedTradeVerifier(A_ID)?.hash, remoteAfterRotate.hash, '10b: stale GET response discarded (generation guard keeps new cached verifier)')
+    assert.equal(tradeStore.useTradeStore.getState().trade?.keyRegistered, true, '10b: keyRegistered stays true after stale response')
+    assert.equal(tradeStore.getCachedTradeVerifier(A_ID)?.hash !== verifierBefore500.hash, true, '10b: stale old verifier not restored')
+    // 还原密码与解锁态，供后续场景沿用 A_PASSWORD
+    const back = await tradeStore.rotateTradePassword(rotatedPassword, A_PASSWORD)
+    assert.equal(back.ok, true, '10b: rotate back to A_PASSWORD ok: ' + JSON.stringify(back))
+  }
+  console.log('OK 10b: verifier generation guard discards stale GET response after rotate')
+
+  // 10c. rotate PUT 500：返回错误、解锁态/缓存/本地包裹私钥均不变
+  {
+    asClient('A', A_ACCOUNT, TOKEN_A)
+    await tradeStore.refreshMe()
+    const unlocked = await tradeStore.unlockTrade(A_PASSWORD)
+    assert.equal(unlocked.ok, true, '10c: A unlock ok')
+    if (!(await tradeDb.localGetGoodsKey(A_ID))) {
+      const ensured = await tradeStore.createProduct({ name: 'guard-goods', description: 'g', priceCents: 1 })
+      assert.equal(ensured.ok, true, '10c: ensure goods key exists')
+    }
+    const goodsBefore = await tradeDb.localGetGoodsKey(A_ID)
+    assert.ok(goodsBefore?.wrappedKemSecretKey, '10c: A goods key wrapped present')
+    const cachedBefore = tradeStore.getCachedTradeVerifier(A_ID)
+    assert.ok(cachedBefore, '10c: A cached verifier present')
+    failAttrPut500Once = true
+    const putFailed = await tradeStore.rotateTradePassword(A_PASSWORD, 'alice-putfail-123456')
+    assert.equal(putFailed.ok, false, '10c: rotate aborts on PUT 500')
+    assert.ok(putFailed.error && putFailed.error.length > 0, '10c: rotate PUT 500 returns readable error')
+    assert.equal(tradeStore.useTradeStore.getState().unlocked, true, '10c: unlocked state unchanged after PUT 500')
+    assert.equal(tradeStore.getCachedTradeVerifier(A_ID)?.hash, cachedBefore.hash, '10c: cached old verifier unchanged')
+    assert.equal(remoteTradeVerifiers.get(A_ID)?.hash, cachedBefore.hash, '10c: server verifier remains old')
+    assert.equal((await tradeDb.localGetGoodsKey(A_ID))?.wrappedKemSecretKey, goodsBefore.wrappedKemSecretKey, '10c: locally wrapped goods key unchanged')
+    assert.equal((await tradeStore.unlockTrade(A_PASSWORD)).ok, true, '10c: old password still unlocks')
+  }
+  console.log('OK 10c: rotate PUT 500 aborts, cache/unlock/local wrapped keys unchanged')
+
+  // 10d. rewrap 两阶段：阶段 1 解包失败（坏 contact）发生在任何写入之前；回滚服务端 verifier
+  {
+    asClient('A', A_ACCOUNT, TOKEN_A)
+    await tradeStore.refreshMe()
+    const unlocked = await tradeStore.unlockTrade(A_PASSWORD)
+    assert.equal(unlocked.ok, true, '10d: A unlock ok')
+    const dmDb = await mod.dmDb.getDmDB()
+    const existingContact = await mod.dmDb.dbGetContact(B_ID)
+    assert.ok(existingContact?.wrappedKemSecretKey, '10d: A has a wrapped contact to verify unchanged')
+    const contactWrappedBefore = existingContact.wrappedKemSecretKey
+    const goodsWrappedBefore = (await tradeDb.localGetGoodsKey(A_ID))?.wrappedKemSecretKey
+    await dmDb.put('contacts', {
+      accountId: 'peer-rewrap-bad', username: 'bad', displayName: 'Bad',
+      kemPub: 'x', signPub: 'x', keyFingerprint: 'x', ownKemPub: 'x', ownSignPub: 'x',
+      wrappedKemSecretKey: 'AAAA', wrappedSignSecretKey: 'AAAA',
+      createdAt: Date.now(), updatedAt: Date.now(),
+    })
+    try {
+      const cachedBefore = tradeStore.getCachedTradeVerifier(A_ID)
+      assert.ok(cachedBefore, '10d: A cached verifier present')
+      const rewrapFailed = await tradeStore.rotateTradePassword(A_PASSWORD, 'alice-rewrap-123456')
+      assert.equal(rewrapFailed.ok, false, '10d: rotate aborts when rewrap unwrap fails')
+      assert.ok(rewrapFailed.error && rewrapFailed.error.length > 0, '10d: rewrap failure returns readable error')
+      assert.equal(tradeStore.useTradeStore.getState().unlocked, true, '10d: unlocked stays true after rewrap failure')
+      assert.equal(tradeStore.getCachedTradeVerifier(A_ID)?.hash, cachedBefore.hash, '10d: cached verifier unchanged after rewrap failure')
+      assert.equal(remoteTradeVerifiers.get(A_ID)?.hash, cachedBefore.hash, '10d: server verifier rolled back to old')
+      assert.equal((await tradeDb.localGetGoodsKey(A_ID))?.wrappedKemSecretKey, goodsWrappedBefore, '10d: goods key not half-rewrapped')
+      assert.equal((await mod.dmDb.dbGetContact(B_ID))?.wrappedKemSecretKey, contactWrappedBefore, '10d: existing contact not half-rewrapped before failure')
+    } finally {
+      await dmDb.delete('contacts', 'peer-rewrap-bad')
+    }
+  }
+  console.log('OK 10d: two-phase rewrap fails before any write; verifier rolled back, local keys unchanged')
+
+  // 10e. DELETE 语义（deleteTradePasswordVerifier）：{ok,deleted} 幂等 + mock 状态变化
+  {
+    asClient('C', C_ACCOUNT, TOKEN_C)
+    const verifierC = await e2ee.createTradeVerifier(C_ID, 'carol-pass-123456')
+    await mod.tradeApi.putTradePasswordVerifier(verifierC)
+    assert.equal(remoteTradeVerifiers.get(C_ID)?.hash, verifierC.hash, '10e: C verifier stored on attribute')
+    const delFirst = await mod.tradeApi.deleteTradePasswordVerifier()
+    assert.equal(delFirst.ok, true, '10e: DELETE ok')
+    assert.equal(delFirst.deleted, true, '10e: first DELETE reports deleted=true')
+    assert.equal(remoteTradeVerifiers.has(C_ID), false, '10e: mock attribute removed after DELETE')
+    const delSecond = await mod.tradeApi.deleteTradePasswordVerifier()
+    assert.equal(delSecond.ok, true, '10e: second DELETE ok (idempotent)')
+    assert.equal(delSecond.deleted, false, '10e: second DELETE reports deleted=false')
+    assert.ok(tradePasswordRequests.some((r) => r.method === 'DELETE' && r.accountId === C_ID), '10e: DELETE request recorded')
+  }
+  console.log('OK 10e: DELETE attribute semantics {ok,deleted} + idempotent mock state change')
+
+  // 10f. attribute 401（E_UNAUTHENTICATED）清会话（同 tradeRequest 语义）
+  {
+    asClient('C', C_ACCOUNT, TOKEN_C)
+    assert.equal(hive.useHiveSession.getState().token, TOKEN_C, '10f: C session token set before 401')
+    forceAttr401Once = true
+    await tradeStore.refreshMe()
+    assert.equal(hive.useHiveSession.getState().token, null, '10f: 401 E_UNAUTHENTICATED clears session token')
+    assert.equal(hive.useHiveSession.getState().account, null, '10f: 401 E_UNAUTHENTICATED clears session account')
+    assert.equal(globalThis.localStorage.getItem('chat-demo:hive-token'), null, '10f: 401 clears stored hive token')
+    const state401 = tradeStore.useTradeStore.getState()
+    assert.ok(state401.lastError && state401.lastError.length > 0, '10f: 401 surfaces readable error')
+    // 恢复 C 会话，避免影响收尾清理
+    asClient('C', C_ACCOUNT, TOKEN_C)
+  }
+  console.log('OK 10f: attribute 401 E_UNAUTHENTICATED clears hive session')
+
+  globalThis.fetch = baseMockFetch
+}
+console.log('OK 10: account-attributes P2 hardening probes (500 preserve, generation guard, rotate abort, two-phase rewrap, DELETE, 401 clear session)')
+
 comm.stopComm()
 hubMock.restoreFakeWebSocket()
 globalThis.fetch = originalFetch

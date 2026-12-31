@@ -208,7 +208,7 @@ test('金标准确认串签名与 Hive goldenSignature 逐字节一致且可验�
 })
 
 // ---------------------------------------------------------------------------
-// 2. 随机配对密钥 + 本地 verifier/KEK（零存储 v1）
+// 2. 随机配对密钥 + 交易密码 verifier/KEK（零存储 v1；verifier 承载于服务端账号属性 trade_password）
 // ---------------------------------------------------------------------------
 test('随机配对密钥：每次生成不同、长度/公钥/指纹校验通过', () => {
   const a = mod.generateKeyPair()
@@ -231,7 +231,7 @@ test('随机配对密钥：每次生成不同、长度/公钥/指纹校验通过
   assert.equal(typeof mod.deriveE2EEKeys, 'undefined', 'deriveE2EEKeys removed')
 })
 
-test('本地交易密码 verifier（PBKDF2-HMAC-SHA256）：校验正确/错误密码、不回显明文；不同账号 salt 不同', async () => {
+test('交易密码 verifier（PBKDF2-HMAC-SHA256，承载于服务端账号属性）：校验正确/错误密码、不回显明文；不同账号 salt 不同', async () => {
   const verifier = await mod.createTradeVerifier(ACCOUNT_ID, PASSWORD)
   assert.equal(verifier.v, 1)
   assert.equal(verifier.alg, 'PBKDF2-HMAC-SHA256')

@@ -730,9 +730,10 @@ Post-quantum end-to-end messaging and contacts live in `src/services/e2ee/` and
   AES-256-GCM) and stored in IndexedDB `fde2e-dm:<ownerAccountId>.contacts`
   (`wrappedKemSecretKey`/`wrappedSignSecretKey`); deleting a contact deletes the key and
   re-adding generates a new pair. `keyFingerprint = base64url(sha3_256(kemPub || signPub)[:16])`.
-- Trade password: local confirmation only (`PBKDF2-HMAC-SHA256` verifier stored in
-  localStorage `chat-demo:trade-verifier` keyed by accountId; no server key registration
-  and no server-side signing).
+- Trade password: local confirmation only (`PBKDF2-HMAC-SHA256` verifier stored in the
+  Hive account attribute `/api/me/attributes/trade_password`, `{v:1,alg,iterations,salt,hash}`;
+  the client keeps it in memory, never in localStorage; no server-side signing and no
+  plaintext password/KEK upload).
 - Envelope (all base64url, no padding): `{v, alg:"MLKEM768-HKDF-SHA3-AES256GCM",
   kemCt:<1088B>, iv:<12B>, ct:<GCM ct+tag>}`; `salt = kemCt || recipientKemPub`;
   `kek = HKDF-SHA3-256(sharedSecret, salt, info, 32)`; AES-GCM AAD = `info`.
@@ -825,7 +826,7 @@ registry and never include secrets or passwords.
   `{order:{orderId,accepted:true}}`, writes local seller order). Seller offline → 503
   `E_SELLER_OFFLINE`; purchase flow: buyer encrypts input to seller `kemPub` → POST order
   → payment intent (`points/transfers` kind=payment refId=orderId) → confirm layer
-  (local trade password verifier) → `POST .../confirm` → relay `order.paid` to seller →
+  (trade password verifier from the account attribute) → `POST .../confirm` → relay `order.paid` to seller →
   seller delivers encrypted to `buyerKemPub` via relay `order.deliver` → buyer decrypts
   and order completes.
 - `trade_*` WebMCP tools (21): `trade_get_me`, `trade_lookup_user`, `trade_get_user`,
