@@ -88,6 +88,34 @@ export const etaSecondsOf = (
 }
 
 /**
+ * WS `order_active` 快照到达时的状态迁移决策（纯函数，可单测）：
+ * - changed：订单 id/激活时间/状态变化 → 需要刷新最近订单并重置到期重试计数；
+ * - clearConfirm：确认面板里的旧单与推送订单不是同一单才清（同单每 tick 快照不得清掉用户正在做的「取消旧单并新建 / 继续原订单」选择）；
+ * - clearManual：手动金额面板只在非「替换旧单」流程时清空。
+ */
+export const orderActiveTransition = (params: {
+  prevOrder: { id: string; productId?: string; activatedAt?: string; status?: string } | null
+  pushedOrder: { id: string; productId?: string; activatedAt?: string; status?: string }
+  confirmOrderId: string | null
+  manualProductId: string | null
+}): { changed: boolean; clearConfirm: boolean; clearManual: boolean } => {
+  const prev = params.prevOrder
+  const pushed = params.pushedOrder
+  const changed =
+    !prev ||
+    prev.id !== pushed.id ||
+    prev.activatedAt !== pushed.activatedAt ||
+    prev.status !== pushed.status
+  // 确认面板里的旧单与推送订单是同一单时保留（用户正在选择替换/继续）；
+  // 手动金额面板只在它属于另一个商品时清（替换流程的同一商品保留）。
+  const clearConfirm =
+    params.confirmOrderId !== null && params.confirmOrderId !== pushed.id
+  const clearManual =
+    params.manualProductId !== null && params.manualProductId !== pushed.productId
+  return { changed, clearConfirm, clearManual }
+}
+
+/**
  * 队列/繁忙倒计时文案（i18n 组装；按 nowMs 本地递减，不依赖服务端持续推送）：
  * - pool_busy →「收银正忙，预计 HH:MM 之前给您分配订单」；本地推算剩余 ≤5 秒时改「请稍等，预计 N秒 内给您分配订单」
  * - queue_head_soon →「请稍等，预计 N秒 内给您分配订单」（N ∈ 1..5）
@@ -126,17 +154,20 @@ export const queueCountdownText = (
     return t('hiveRechargeQueueSoon', { seconds })
   }
   if (state.phase === 'queued') {
+    if (typeof state.position === 'number' && state.position > 1) {
+      return t('hiveRechargeQueuePosition', { count: state.position - 1 })
+    }
     if (remaining !== null && remaining > 0) {
       if (soonSeconds !== null) {
         return t('hiveRechargeQueueSoon', { seconds: soonSeconds })
       }
-      if (typeof state.position === 'number' && state.position > 1) {
-        return t('hiveRechargeQueuePosition', { count: state.position - 1 })
+      // 队首且剩余 >5 秒：优先显示预计可分配的本地时刻（与 pool_busy 同口径）；
+      // 没有 etaAt 时退回剩余秒数文案
+      const clock = formatEtaClock(state.etaAt)
+      if (clock) {
+        return t('hiveRechargeQueueEta', { time: clock })
       }
       return t('hiveRechargeQueueSoon', { seconds: remaining })
-    }
-    if (typeof state.position === 'number' && state.position > 1) {
-      return t('hiveRechargeQueuePosition', { count: state.position - 1 })
     }
     return t('hiveRechargeQueueWaiting')
   }

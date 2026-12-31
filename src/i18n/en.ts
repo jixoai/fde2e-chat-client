@@ -328,6 +328,7 @@ export const en = {
   hiveRechargePoolBusyEta: 'Checkout is busy; your order will be assigned before {time}',
   hiveRechargePoolBusyNoEta: 'Checkout is busy, please wait',
   hiveRechargeQueueSoon: 'Please wait; your order will be assigned within {seconds}s',
+  hiveRechargeQueueEta: 'Your order will be assigned before {time}',
   hiveRechargeQueuePosition: 'Ahead of you: {count}',
   hiveRechargeQueueWaiting: 'Queued',
   hiveRechargeManualAmount: 'Amount (¥{min}–¥{max})',

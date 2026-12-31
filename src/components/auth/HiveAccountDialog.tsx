@@ -26,6 +26,7 @@ import {
 import { refreshHiveMeta, reloadRuntimeConfig, useRuntimeConfig } from '../../services/config.js'
 import {
   createRechargeQueueClient,
+  orderActiveTransition,
   queueCountdownText,
   secondsUntil,
   tailCentsText,
@@ -204,10 +205,12 @@ export const HiveAccountDialog = () => {
   const confirmRef = useRef<{ product: HiveProduct; order: HiveRechargeOrder | null } | null>(null)
   const manualRef = useRef<ManualState | null>(null)
   const watchProductRef = useRef<HiveProduct | null>(null)
+  const watchInfoRef = useRef<{ productId: string; product: HiveProduct | null } | null>(null)
   activeOrderRef.current = activeOrder
   confirmRef.current = confirm
   manualRef.current = manual
   watchProductRef.current = watchInfo?.product ?? null
+  watchInfoRef.current = watchInfo
 
   const accountKey = account?.id ?? ''
 
@@ -218,6 +221,7 @@ export const HiveAccountDialog = () => {
 
   const resetRechargeTransient = useCallback(() => {
     epochRef.current += 1
+    actionSeqRef.current += 1
     productsReqRef.current += 1
     currentReqRef.current += 1
     recentReqRef.current += 1
@@ -368,6 +372,13 @@ export const HiveAccountDialog = () => {
 
   // WS 状态与本地充值中订单不符时，以服务端 current 为准刷新；订单消失则补刷余额与最近订单
   const recheckCurrentOrder = useCallback(async (): Promise<void> => {
+    // 正在看的商品 ≠ 活跃订单所属商品时（例如在无池商品上确认替换）跳过轮询：
+    // 该商品的快照本来就不含活跃订单，持续 1Hz 请求没有意义。
+    const watching = watchInfoRef.current?.productId
+    const active = activeOrderRef.current
+    if (watching && active && isHiveRechargeOrderActive(active) && watching !== active.productId) {
+      return
+    }
     const now = Date.now()
     if (now - wsRecheckAtRef.current < WS_RECHECK_INTERVAL_MS) {
       return
@@ -486,11 +497,26 @@ export const HiveAccountDialog = () => {
         }
         setWsState({ ...state, receivedAtMs: Date.now() })
         if (state.phase === 'order_active' && state.order) {
+          // 每 tick 全量快照：只在订单变化时才做副作用/清面板；确认面板里的同一单不能被
+          // 每 tick 的快照清掉（重复充值提示流程需要用户选择替换/继续）。
+          const transition = orderActiveTransition({
+            prevOrder: activeOrderRef.current,
+            pushedOrder: state.order,
+            confirmOrderId: confirmRef.current?.order?.id ?? null,
+            manualProductId: manualRef.current?.product.id ?? null,
+          })
+          activeOrderRef.current = state.order
           setActiveOrder(state.order)
-          setConfirm(null)
-          setManualState(null)
-          expiryAttemptRef.current = { id: null, at: 0, count: 0 }
-          void refreshRecent()
+          if (transition.clearConfirm) {
+            setConfirm(null)
+          }
+          if (transition.clearManual) {
+            setManualState(null)
+          }
+          if (transition.changed) {
+            expiryAttemptRef.current = { id: null, at: 0, count: 0 }
+            void refreshRecent()
+          }
           return
         }
         const current = activeOrderRef.current
@@ -544,8 +570,13 @@ export const HiveAccountDialog = () => {
         }
       },
       onOpen: () => {
-        // 首次连接/重连后补拉一次当前订单与列表，避免断线期间漏掉入账/分配推送
+        // 首次连接/重连后补拉一次当前订单与列表，避免断线期间漏掉入账/分配推送；
+        // 若期间有 create/cancel 在途（actionSeq 变化）则丢弃这次迟到的旧值。
+        const openSeq = actionSeqRef.current
         void refreshCurrent().then((serverOrder) => {
+          if (openSeq !== actionSeqRef.current) {
+            return
+          }
           if (serverOrder === null) {
             void refreshHiveMeta()
           }
@@ -620,6 +651,8 @@ export const HiveAccountDialog = () => {
       idemRef.current = { keyTag: tag, key: newRechargeIdempotencyKey() }
     }
     const idempotencyKey = idemRef.current.key
+    // 创建期间到达的旧 /orders/current 不能回写覆盖本次结果
+    currentReqRef.current += 1
     try {
       const order = await createHiveRechargeOrder(currentToken, {
         productId: product.id,
@@ -630,6 +663,7 @@ export const HiveAccountDialog = () => {
       if (seq !== actionSeqRef.current) {
         return
       }
+      currentReqRef.current += 1
       idemRef.current = null
       setConfirm(null)
       setManualState(null)
@@ -800,11 +834,13 @@ export const HiveAccountDialog = () => {
     setRechargeError(null)
     const epoch = epochRef.current
     const seq = ++actionSeqRef.current
+    currentReqRef.current += 1
     try {
       await cancelHiveRechargeOrder(currentToken, order.id)
       if (epoch !== epochRef.current || seq !== actionSeqRef.current) {
         return
       }
+      currentReqRef.current += 1
       setActiveOrder((prev) => (prev && prev.id === order.id ? null : prev))
       setConfirm(null)
       if (watchInfo?.productId === order.productId) {
@@ -1264,6 +1300,7 @@ export const HiveAccountDialog = () => {
                   type="button"
                   role="tab"
                   aria-selected={cat.category === activeCategory}
+                  aria-controls="hive-recharge-products-panel"
                   className={`${styles.categoryTab} ${cat.category === activeCategory ? styles.categoryTabActive : ''}`}
                   data-testid={`account-topup-category-${cat.category}`}
                   onClick={() => {
@@ -1291,7 +1328,12 @@ export const HiveAccountDialog = () => {
             </p>
           ) : null}
           {products.length > 0 ? (
-            <div className={styles.productList}>
+            <div
+              className={styles.productList}
+              id="hive-recharge-products-panel"
+              role="tabpanel"
+              aria-label={activeCategory ?? undefined}
+            >
               {products.map((product) => {
                 const selected = watchInfo?.productId === product.id
                 const queueBanner =

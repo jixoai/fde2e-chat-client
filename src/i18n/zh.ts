@@ -318,6 +318,7 @@ export const zh = {
   hiveRechargePoolBusyEta: '收银正忙，预计 {time} 之前给您分配订单',
   hiveRechargePoolBusyNoEta: '收银正忙，请稍候',
   hiveRechargeQueueSoon: '请稍等，预计 {seconds}秒 内给您分配订单',
+  hiveRechargeQueueEta: '预计 {time} 之前给您分配订单',
   hiveRechargeQueuePosition: '前面还有 {count} 位',
   hiveRechargeQueueWaiting: '排队中',
   hiveRechargeManualAmount: '支付金额（¥{min}–¥{max}）',

@@ -133,13 +133,50 @@ try {
       '前面还有 2 位',
       'queued position 1-based → 前面人数 = position-1'
     )
+    eq(
+      queue.queueCountdownText({ phase: 'queued', position: 3, etaSeconds: 60 }),
+      '前面还有 2 位',
+      'queued position>1 即使 >5 秒也显示前面人数'
+    )
     eq(queue.queueCountdownText({ phase: 'available' }), null, 'available 无倒计时文案')
+    // orderActiveTransition（P1-1 回归：每 tick order_active 快照不能清掉同单确认面板）
+    {
+      const pushed = { id: 'o1', productId: 'p1', activatedAt: '2026-12-31T12:00:00Z', status: 'pending' }
+      const first = queue.orderActiveTransition({
+        prevOrder: null,
+        pushedOrder: pushed,
+        confirmOrderId: null,
+        manualProductId: null,
+      })
+      eq(first.changed, true, '首次 order_active 视为变化（刷新最近订单）')
+      eq(first.clearConfirm, false, '无确认面板时不清')
+      eq(first.clearManual, false, '无手动面板时不清')
+      const sameWithConfirm = queue.orderActiveTransition({
+        prevOrder: pushed,
+        pushedOrder: { ...pushed },
+        confirmOrderId: 'o1',
+        manualProductId: 'p1',
+      })
+      eq(sameWithConfirm.changed, false, '同单每 tick 快照不算变化（不刷最近订单/不清到期计数）')
+      eq(sameWithConfirm.clearConfirm, false, '同单快照保留确认面板（重复充值提示可用）')
+      eq(sameWithConfirm.clearManual, false, '同商品替换的手动面板保留')
+      const diffWithConfirm = queue.orderActiveTransition({
+        prevOrder: pushed,
+        pushedOrder: { ...pushed, id: 'o2', activatedAt: '2026-12-31T12:01:00Z' },
+        confirmOrderId: 'o1',
+        manualProductId: 'p2',
+      })
+      eq(diffWithConfirm.changed, true, '换单/激活时间变化算变化')
+      eq(diffWithConfirm.clearConfirm, true, '确认面板指向的旧单与推送单不同时清')
+      eq(diffWithConfirm.clearManual, true, '手动面板属于其它商品时清')
+    }
     // 本地倒计时递减（P1-5）：同一快照随本地时刻变化，不依赖服务端再次推送
     const serverNow = Date.UTC(2026, 11, 31, 12, 0, 0)
     const etaAt = new Date(serverNow + 119_000).toISOString()
     const snap = { phase: 'queued', etaAt, serverTime: new Date(serverNow).toISOString(), receivedAtMs: serverNow }
-    eq(queue.queueCountdownText({ ...snap, nowMs: serverNow }), '请稍等，预计 119秒 内给您分配订单', '本地倒计时初始 119 秒')
-    eq(queue.queueCountdownText({ ...snap, nowMs: serverNow + 100_000 }), '请稍等，预计 19秒 内给您分配订单', '本地倒计时 100 秒后剩 19 秒')
+    const snapt = queue.queueCountdownText({ ...snap, nowMs: serverNow })
+    assert.ok(snapt.startsWith('预计 ') && snapt.endsWith(' 之前给您分配订单'), `queued 队首 >5 秒显示本地 HH:MM，实际 ${snapt}`)
+    eq(queue.queueCountdownText({ ...snap, nowMs: serverNow + 100_000 }), snapt, '剩余仍 >5 秒，HH:MM 不变')
     eq(queue.queueCountdownText({ ...snap, nowMs: serverNow + 115_000 }), '请稍等，预计 4秒 内给您分配订单', '≤5 秒切换「请稍等 N秒」')
     // pool_busy：剩余 >5 秒按 HH:MM，≤5 秒按秒
     const busy = { phase: 'pool_busy', etaAt: new Date(serverNow + 60_000).toISOString(), serverTime: new Date(serverNow).toISOString(), receivedAtMs: serverNow }
@@ -372,34 +409,35 @@ try {
         WebSocketImpl: MockWebSocket,
         onState: () => {},
         onClose: (info) => closes.push(info),
-        baseDelayMs: 40,
-        maxDelayMs: 160,
+        baseDelayMs: 50,
+        maxDelayMs: 400,
       })
       client.subscribe('p200')
       eq(sockets.length, 1, '初始连接')
       sockets[0].serverOpen()
       const t0 = Date.now()
-      sockets[0].serverClose(1006, 'network') // 第一次断开 → 约 40ms 后重连
-      await waitUntil(() => sockets.length >= 2, 500)
+      sockets[0].serverClose(1006, 'network') // 第一次断开 → 约 50ms 后重连
+      await waitUntil(() => sockets.length >= 2, 800)
       eq(sockets.length, 2, '断开后应重连（第 2 次连接）')
       const gap1 = sockets[1].createdAt - t0
-      await wait(70)
-      eq(sockets.length, 2, '二次退避（约 80ms）期间尚未重连')
+      await wait(80)
+      eq(sockets.length, 2, '二次退避（约 100ms）期间尚未重连')
       const t1 = Date.now()
       sockets[1].serverClose(1006, 'network')
-      await waitUntil(() => sockets.length >= 3, 1000)
+      await waitUntil(() => sockets.length >= 3, 1500)
       eq(sockets.length, 3, '退避后应重连（第 3 次连接）')
       const gap2 = sockets[2].createdAt - t1
-      assert.ok(gap2 >= gap1, `二次退避应不短于首次（指数退避），实际 ${gap2} vs ${gap1}`)
-      assert.ok(gap1 >= 20, `首次退避应约 40ms，实际 ${gap1}`)
+      assert.ok(gap1 >= 40, `首次退避应约 50ms，实际 ${gap1}`)
+      // 二次退避名义 100ms：留出事件循环抖动余量仍能区分于首次 50ms（不比较两次实测值以免负载抖动）
+      assert.ok(gap2 >= 80, `二次退避应约 100ms（指数退避），实际 ${gap2}`)
       // 连上并 open 后重置退避
       sockets[2].serverOpen()
       eq(sockets[2].sent.map((m) => m.type), ['hello', 'subscribe'], '重连后重新 hello+subscribe')
       sockets[2].serverClose(1006, 'again')
-      await waitUntil(() => sockets.length >= 4, 500)
+      await waitUntil(() => sockets.length >= 4, 800)
       eq(sockets.length, 4, 'open 后退避重置为 baseDelay')
       const gap3 = sockets[3].createdAt - sockets[2].createdAt
-      assert.ok(gap3 < gap2, `open 后退避应重置（${gap3} < ${gap2}）`)
+      assert.ok(gap3 >= 40 && gap3 < 100, `open 后退避应重置为 baseDelay（约 50ms），实际 ${gap3}`)
       client.close()
       await wait(250)
       eq(sockets.length, 4, 'close 后不再重连')
