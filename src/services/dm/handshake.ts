@@ -311,6 +311,12 @@ const ownAccount = (): { id: string; username: string; displayName: string } => 
 const openUnlockForHandshake = async (reason: string): Promise<void> => {
   try {
     const tradeStore = await import('../trade/store.js')
+    // P2-NEW-4：新用户未设置交易密码（keyRegistered===false）打开设置密码对话框，而非解锁对话框
+    const state = tradeStore.useTradeStore.getState()
+    if (state.account && state.trade?.keyRegistered === false) {
+      tradeStore.openSetPassword(reason)
+      return
+    }
     tradeStore.openUnlock({ reason })
   } catch {
     // 无 UI 环境（探针）忽略

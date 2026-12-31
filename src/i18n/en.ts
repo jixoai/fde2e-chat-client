@@ -420,6 +420,7 @@ export const en = {
   dmAddErrorOffline: 'The contact is offline; the secure channel could not be established',
   dmAddErrorRejected: 'The contact rejected your friend request',
   dmAddErrorTimeout: 'Timed out waiting for the contact to accept; the channel was not established',
+  dmAddErrorAlreadyContact: 'This contact is already your friend',
   dmAddQrInvalid: 'The QR content is not a valid account link (expected #/add?u=<username>)',
   dmMyQrLinkLabel: 'Account link',
   dmMyQrLinkHint: 'The QR code only contains your account link and no public key. The contact must scan it or enter your username and accept while both sides are online to establish the encrypted channel.',

@@ -65,6 +65,8 @@ export type LocalOrderRecord = {
   refIntentId?: string
   /** 买家：已确认支付但卖家尚未收到 order.paid（待重发通知，outbox） */
   paidNoticePending?: boolean
+  /** 卖家：收到 order.paid 但账本暂不可用核验（fail-closed 保留 pending_payment，待重试/重新核验） */
+  paidVerifyPending?: boolean
   /** 卖家：已发货但 order.deliver 尚未送达买家（待重发发货通知，outbox） */
   deliverPending?: boolean
   createdAt: string

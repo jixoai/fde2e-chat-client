@@ -380,6 +380,12 @@ globalThis.fetch = async (url, init = {}) => {
     return jsonResponse(200, { items: [] })
   }
   if (u.includes('/api/chat/points/ledger')) {
+    if (globalThis.__LEDGER_FAIL__ === true) {
+      return jsonResponse(500, { code: 'E_INTERNAL', message: 'ledger unavailable' })
+    }
+    if (Array.isArray(globalThis.__LEDGER_OVERRIDE__)) {
+      return jsonResponse(200, { items: globalThis.__LEDGER_OVERRIDE__, total: globalThis.__LEDGER_OVERRIDE__.length })
+    }
     const items = []
     for (const [refId, payment] of confirmedPayments) {
       if (payment.buyerId === currentAccount.id) {
@@ -465,6 +471,25 @@ assert.equal(comm.useCommStore.getState().accountId, A_ID)
   assert.equal(relaySeen.length, 1, `relaySeen=${relaySeen.length}`)
   assert.equal(relaySeen[0].frame.type, 'probe.in')
   offRelay()
+
+  // 1c-2. P2-NEW-6：入站 relay 多帧串行（单 chain），慢监听器需按帧顺序完成而非并发交错
+  const order = []
+  let active = 0
+  let maxActive = 0
+  const offSerial = comm.addRelayListener(async (env) => {
+    active += 1
+    maxActive = Math.max(maxActive, active)
+    await flush(15)
+    order.push(env.frame.n)
+    active -= 1
+  })
+  comm.__injectRelayFrameForTest(B_ID, { type: 'probe.serial', n: 1 })
+  comm.__injectRelayFrameForTest(B_ID, { type: 'probe.serial', n: 2 })
+  comm.__injectRelayFrameForTest(B_ID, { type: 'probe.serial', n: 3 })
+  await flush(160)
+  offSerial()
+  assert.equal(maxActive, 1, 'P2-NEW-6: relay listener never concurrent')
+  assert.deepEqual(order, [1, 2, 3], 'P2-NEW-6: relay frames processed in order: ' + JSON.stringify(order))
 
   // 1d. 频道：构造签名帧 → publish → subscribe 方收到并验签
   const channelPair = e2ee.generateKeyPair()
@@ -1001,7 +1026,7 @@ let product = null
   asClient('B', B_ACCOUNT, TOKEN_B)
   const hijack = await tradeStore.updateProduct(productId, { name: 'hacked' })
   assert.equal(hijack.ok, false, 'B cannot update A product')
-  assert.equal((await tradeStore.getOrder('order-probe-1')), null, 'B cannot read A order')
+  // P2-NEW-5：删除恒真断言；跨账号订单读取在下方 OK 6 用实际订单验证（B 读 A 订单返回 null）
   asClient('A', A_ACCOUNT, TOKEN_A)
   await tradeStore.unlockTrade(A_PASSWORD)
   const unlisted = await tradeStore.unlistProduct(productId)
@@ -1251,11 +1276,283 @@ let product = null
       createdAt: new Date().toISOString(), paidAt: new Date().toISOString(),
       deliveredAt: null, updatedAt: new Date().toISOString(),
     })
+    // P2-NEW-2：已支付订单禁止本地取消（避免误点后交付被拒）；保留「重发付款通知」
     const cancelPaid = await tradeStore.cancelLocalOrder(paidCancelId)
-    assert.equal(cancelPaid.ok, true, 'P2-6: paid order local cancel ok: ' + JSON.stringify(cancelPaid))
-    assert.equal((await tradeDb.localGetOrder(paidCancelId))?.status, 'cancelled', 'paid order cancelled locally')
+    assert.equal(cancelPaid.ok, false, 'P2-NEW-2: paid order local cancel rejected')
+    assert.equal(cancelPaid.code, 'E_ORDER_INVALID_STATE')
+    assert.equal((await tradeDb.localGetOrder(paidCancelId))?.status, 'paid', 'paid order unchanged')
   }
   console.log('OK 6: order flow (pending_payment→order.paid→deliver, source/ledger checks, outbox resend, rollback/cancel)')
+}
+
+// ---------------------------------------------------------------------------
+// 6b. 第 2 轮复核：精确账本校验 + fail-closed（P1-NEW-1）/ 跨账号读守卫（P1-NEW-2）/ 帧处理不依赖网络（P1-NEW-3）
+//     + 密码轮换重包握手（P2-NEW-1）/ cancelIntent 通知卖家（P2-NEW-2）/ host 重复订单（P2-NEW-3）
+//     + 重复通知去重（P2-NEW-6）/ 离线卖家与错误密码断言（P2-NEW-5）
+// ---------------------------------------------------------------------------
+{
+  asClient('A', A_ACCOUNT, TOKEN_A)
+  await tradeStore.unlockTrade(A_PASSWORD)
+  await comm.startComm()
+
+  // 离线卖家浏览 → E_SELLER_OFFLINE（P2-NEW-5 补回）；未知卖家 → E_SELLER_NOT_FOUND；错误交易密码
+  asClient('B', B_ACCOUNT, TOKEN_B)
+  await tradeStore.unlockTrade(B_PASSWORD)
+  // 关闭 A 在线连接：B 浏览 alice 子域 → 503 → E_SELLER_OFFLINE
+  for (const sock of hub.onlineSockets(A_ID)) {
+    sock.close()
+  }
+  const offBrowse = await tradeStore.browseSellerProducts('alice')
+  assert.equal(offBrowse.ok, false, 'P2-NEW-5: offline seller browse fails')
+  assert.equal(offBrowse.code, 'E_SELLER_OFFLINE')
+  assert.equal(offBrowse.error, '商家不在线')
+  const noSeller = await tradeStore.browseSellerProducts('nobody')
+  assert.equal(noSeller.ok, false)
+  assert.equal(noSeller.code, 'E_SELLER_NOT_FOUND')
+  const wrongPw = await tradeStore.unlockTrade('wrong-password-xyz')
+  assert.equal(wrongPw.ok, false, 'P2-NEW-5: wrong trade password rejected')
+  assert.ok(String(wrongPw.error).includes('交易密码不正确') || String(wrongPw.error).includes('不正确'))
+
+  // P1-NEW-1：精确账本校验（金额 === priceCents、counterparty === 买家、reason === payment）；fail-closed
+  asClient('A', A_ACCOUNT, TOKEN_A)
+  await tradeStore.unlockTrade(A_PASSWORD)
+  await comm.startComm()
+  const strictOrderId = 'order-strict-ledger-1'
+  await tradeDb.localPutOrder({
+    id: strictOrderId, productId, productName: product.name,
+    sellerAccountId: A_ID, sellerUsername: 'alice', sellerDisplayName: 'Alice',
+    buyerAccountId: B_ID, buyerUsername: 'bob', buyerDisplayName: 'Bob',
+    priceCents: 10, status: 'pending_payment', role: 'seller', buyerKemPub: e2ee.generateKeyPair().publicKeyEnc,
+    createdAt: new Date().toISOString(), paidAt: null, deliveredAt: null, updatedAt: new Date().toISOString(),
+  })
+  const paidFrame = {
+    type: 'order.paid', orderId: strictOrderId, productId, productName: product.name,
+    buyer: { accountId: B_ID, username: 'bob' }, buyerKemPub: 'x', priceCents: 10,
+  }
+  // 少付（deltaCents=1）→ 不置 paid
+  globalThis.__LEDGER_OVERRIDE__ = [
+    { id: 'l-under', deltaCents: 1, balanceAfterCents: 1001, counterpartyAccountId: B_ID, counterpartyUsername: 'bob', reason: 'payment', refId: strictOrderId, memo: '', createdAt: new Date().toISOString() },
+  ]
+  await tradeStore.handleOrderRelayFrame(B_ID, paidFrame)
+  assert.equal((await tradeDb.localGetOrder(strictOrderId))?.status, 'pending_payment', 'P1-NEW-1: underpaid order.paid rejected')
+  // 错误 counterparty → 不置 paid
+  globalThis.__LEDGER_OVERRIDE__ = [
+    { id: 'l-cp', deltaCents: 10, balanceAfterCents: 1010, counterpartyAccountId: C_ID, counterpartyUsername: 'carol', reason: 'payment', refId: strictOrderId, memo: '', createdAt: new Date().toISOString() },
+  ]
+  await tradeStore.handleOrderRelayFrame(B_ID, paidFrame)
+  assert.equal((await tradeDb.localGetOrder(strictOrderId))?.status, 'pending_payment', 'P1-NEW-1: wrong counterparty rejected')
+  // 错误 reason（transfer/recharge）→ 不置 paid
+  globalThis.__LEDGER_OVERRIDE__ = [
+    { id: 'l-rs', deltaCents: 10, balanceAfterCents: 1010, counterpartyAccountId: B_ID, counterpartyUsername: 'bob', reason: 'transfer', refId: strictOrderId, memo: '', createdAt: new Date().toISOString() },
+  ]
+  await tradeStore.handleOrderRelayFrame(B_ID, paidFrame)
+  assert.equal((await tradeDb.localGetOrder(strictOrderId))?.status, 'pending_payment', 'P1-NEW-1: wrong reason rejected')
+  // 账本接口异常 → fail-closed：保持 pending_payment + paidVerifyPending + notice「无法核验」
+  globalThis.__LEDGER_OVERRIDE__ = null
+  globalThis.__LEDGER_FAIL__ = true
+  const noticesBeforeFail = tradeStore.useTradeStore.getState().notices.length
+  await tradeStore.handleOrderRelayFrame(B_ID, paidFrame)
+  const failRec = await tradeDb.localGetOrder(strictOrderId)
+  assert.equal(failRec?.status, 'pending_payment', 'P1-NEW-1: ledger unavailable → fail-closed (not paid)')
+  assert.equal(failRec?.paidVerifyPending, true, 'P1-NEW-1: paidVerifyPending set for retry')
+  assert.ok(tradeStore.useTradeStore.getState().notices.some((n) => n.text.includes('无法核验')), 'P1-NEW-1: unavailable notice pushed')
+  assert.ok(tradeStore.useTradeStore.getState().notices.length > noticesBeforeFail)
+  globalThis.__LEDGER_FAIL__ = false
+  // 账本恢复 + 正确入账 → reverify 置 paid；重复 order.paid 不重复 notice（P2-NEW-6）
+  globalThis.__LEDGER_OVERRIDE__ = [
+    { id: 'l-ok', deltaCents: 10, balanceAfterCents: 1010, counterpartyAccountId: B_ID, counterpartyUsername: 'bob', reason: 'payment', refId: strictOrderId, memo: '', createdAt: new Date().toISOString() },
+  ]
+  const rev = await tradeStore.reverifyPendingPayments()
+  assert.equal(rev.verified, 1, 'reverifyPendingPayments verified=1: ' + JSON.stringify(rev))
+  const revRec = await tradeDb.localGetOrder(strictOrderId)
+  assert.equal(revRec?.status, 'paid', 'reverify sets paid')
+  assert.equal(revRec?.paidVerifyPending, false)
+  const noticeCountAfterReverify = tradeStore.useTradeStore.getState().notices.filter((n) => n.orderId === strictOrderId).length
+  await tradeStore.handleOrderRelayFrame(B_ID, paidFrame)
+  const noticeCountAfterDup = tradeStore.useTradeStore.getState().notices.filter((n) => n.orderId === strictOrderId).length
+  assert.equal(noticeCountAfterDup, noticeCountAfterReverify, 'P2-NEW-6: duplicate order.paid does not duplicate notice')
+  globalThis.__LEDGER_OVERRIDE__ = null
+
+  // P1-NEW-3：trade store 未加载 account（重置 store，仅本地 hive session）仍正确处理 order.paid/order.deliver
+  const netOrderId = 'order-no-store-account-1'
+  await tradeDb.localPutOrder({
+    id: netOrderId, productId, productName: product.name,
+    sellerAccountId: A_ID, sellerUsername: 'alice', sellerDisplayName: 'Alice',
+    buyerAccountId: B_ID, buyerUsername: 'bob', buyerDisplayName: 'Bob',
+    priceCents: 10, status: 'pending_payment', role: 'seller', buyerKemPub: e2ee.generateKeyPair().publicKeyEnc,
+    createdAt: new Date().toISOString(), paidAt: null, deliveredAt: null, updatedAt: new Date().toISOString(),
+  })
+  // 不调用 refreshMe/refreshTrade：直接清空 trade store account（模拟卖家未打开交易面板；hive session 仍有账号）
+  tradeStore.resetTradeStore()
+  tradeStore.useTradeStore.setState({ account: null })
+  globalThis.__LEDGER_OVERRIDE__ = [
+    { id: 'l-net', deltaCents: 10, balanceAfterCents: 1010, counterpartyAccountId: B_ID, counterpartyUsername: 'bob', reason: 'payment', refId: netOrderId, memo: '', createdAt: new Date().toISOString() },
+  ]
+  // 让 refreshMe 不可用（fetch 抛错）验证不会依赖网络取账号
+  const savedFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/api/chat/points/me')) {
+      throw new Error('network down')
+    }
+    return savedFetch(url)
+  }
+  await tradeStore.handleOrderRelayFrame(B_ID, { type: 'order.paid', orderId: netOrderId, productId, buyer: { accountId: B_ID, username: 'bob' }, priceCents: 10 })
+  globalThis.fetch = savedFetch
+  globalThis.__LEDGER_OVERRIDE__ = null
+  assert.equal((await tradeDb.localGetOrder(netOrderId))?.status, 'paid', 'P1-NEW-3: order.paid handled via local session without network refresh')
+  // 无任何本地账号时帧入队不丢；账号恢复后 flush 处理
+  const queuedOrderId = 'order-queued-frame-1'
+  await tradeDb.localPutOrder({
+    id: queuedOrderId, productId, productName: product.name,
+    sellerAccountId: A_ID, sellerUsername: 'alice', sellerDisplayName: 'Alice',
+    buyerAccountId: B_ID, buyerUsername: 'bob', buyerDisplayName: 'Bob',
+    priceCents: 10, status: 'pending_payment', role: 'seller', buyerKemPub: e2ee.generateKeyPair().publicKeyEnc,
+    createdAt: new Date().toISOString(), paidAt: null, deliveredAt: null, updatedAt: new Date().toISOString(),
+  })
+  const savedToken = globalThis.localStorage.getItem('chat-demo:hive-token')
+  globalThis.localStorage.removeItem('chat-demo:hive-token')
+  hive.useHiveSession.setState({ token: null, account: null })
+  tradeStore.resetTradeStore()
+  await tradeStore.handleOrderRelayFrame(B_ID, { type: 'order.paid', orderId: queuedOrderId, productId, buyer: { accountId: B_ID, username: 'bob' }, priceCents: 10 })
+  assert.equal((await tradeDb.localGetOrder(queuedOrderId))?.status, 'pending_payment', 'P1-NEW-3: no local account → frame queued not applied')
+  // 恢复账号 → flush 队列
+  globalThis.localStorage.setItem('chat-demo:hive-token', savedToken)
+  hive.useHiveSession.setState({ token: savedToken, account: A_ACCOUNT })
+  globalThis.__LEDGER_OVERRIDE__ = [
+    { id: 'l-q', deltaCents: 10, balanceAfterCents: 1010, counterpartyAccountId: B_ID, counterpartyUsername: 'bob', reason: 'payment', refId: queuedOrderId, memo: '', createdAt: new Date().toISOString() },
+  ]
+  const flushed = await tradeStore.flushPendingOrderFrames()
+  assert.equal(flushed, 1, 'P1-NEW-3: queued frame flushed after account available: ' + flushed)
+  assert.equal((await tradeDb.localGetOrder(queuedOrderId))?.status, 'paid', 'queued order.paid applied after flush')
+  globalThis.__LEDGER_OVERRIDE__ = null
+
+  // P1-NEW-2：refreshOrders 无账号不返回全库订单；cancelIntent 无 me 不放行
+  {
+    asClient('B', B_ACCOUNT, TOKEN_B)
+    await tradeStore.unlockTrade(B_PASSWORD)
+    // 无登录（token 为空）→ 订单为空集合
+    const savedTok = globalThis.localStorage.getItem('chat-demo:hive-token')
+    globalThis.localStorage.removeItem('chat-demo:hive-token')
+    hive.useHiveSession.setState({ token: null, account: null })
+    tradeStore.resetTradeStore()
+    await tradeStore.refreshOrders()
+    assert.equal(tradeStore.useTradeStore.getState().orders.length, 0, 'P1-NEW-2: refreshOrders without account returns empty (not all orders)')
+    globalThis.localStorage.setItem('chat-demo:hive-token', savedTok)
+    hive.useHiveSession.setState({ token: savedTok, account: B_ACCOUNT })
+  }
+
+  // P2-NEW-7：卖家重新上线（comm online）自动重发 deliverPending outbox（无需手动刷新）
+  {
+    asClient('A', A_ACCOUNT, TOKEN_A)
+    await tradeStore.unlockTrade(A_PASSWORD)
+    autoVirtual = false
+    // 买家在线虚拟 socket 接收 deliver
+    const buyerSock = hub.createVirtualSocket(B_ID)
+    const sellerDeliverOrderId = 'order-seller-online-outbox-1'
+    await tradeDb.localPutOrder({
+      id: sellerDeliverOrderId, productId, productName: product.name,
+      sellerAccountId: A_ID, sellerUsername: 'alice', sellerDisplayName: 'Alice',
+      buyerAccountId: B_ID, buyerUsername: 'bob', buyerDisplayName: 'Bob',
+      priceCents: 10, status: 'delivered', role: 'seller',
+      buyerKemPub: e2ee.generateKeyPair().publicKeyEnc,
+      deliveryCipher: { v: 2, alg: 'MLKEM768-HKDF-SHA3-AES256GCM', kemCt: 'x', iv: 'y', ct: 'z' },
+      deliverPending: true,
+      createdAt: new Date().toISOString(), paidAt: new Date().toISOString(), deliveredAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    })
+    comm.stopComm()
+    await comm.startComm()
+    for (let i = 0; i < 60; i += 1) {
+      await flush(25)
+      if (relayedTo(B_ID).some((f) => f?.type === 'order.deliver' && f?.orderId === sellerDeliverOrderId)) break
+    }
+    assert.ok(relayedTo(B_ID).some((f) => f?.type === 'order.deliver' && f?.orderId === sellerDeliverOrderId), 'P2-NEW-7: seller comm online triggers deliver outbox resend')
+    await flush(60)
+    assert.equal((await tradeDb.localGetOrder(sellerDeliverOrderId))?.deliverPending, false, 'P2-NEW-7: deliverPending cleared after auto resend')
+    buyerSock.close()
+    await tradeDb.localDeleteOrder(sellerDeliverOrderId)
+  }
+
+  // P2-NEW-1：rotateTradePassword 重包 handshakes 的 wrappedLocal*（含 pendingAccept）
+  {
+    asClient('A', A_ACCOUNT, TOKEN_A)
+    await tradeStore.unlockTrade(A_PASSWORD)
+    const oldKek = await e2ee.deriveLocalVaultKek(A_ID, A_PASSWORD)
+    const pair = e2ee.generateKeyPair()
+    const dmDb = await mod.dmDb.getDmDB()
+    await dmDb.put('handshakes', {
+      accountId: 'peer-rotate-test', username: 'peer', displayName: 'Peer', direction: 'out', status: 'pending',
+      nonce: 'n1', wrappedLocalKemSecretKey: await e2ee.wrapSecret(oldKek, pair.kemSecretKey),
+      wrappedLocalSignSecretKey: await e2ee.wrapSecret(oldKek, pair.signSecretKey),
+      localKemPub: pair.publicKeyEnc, localSignPub: pair.publicKeySign, peerKemPub: '', peerSignPub: '',
+      ts: Date.now(), createdAt: Date.now(), updatedAt: Date.now(),
+    })
+    const rotated = await tradeStore.rotateTradePassword(A_PASSWORD, 'alice-pass-654321')
+    assert.equal(rotated.ok, true, 'rotate password ok: ' + JSON.stringify(rotated))
+    const rotatedRec = await dmDb.get('handshakes', 'peer-rotate-test')
+    const newKek = await e2ee.deriveLocalVaultKek(A_ID, 'alice-pass-654321')
+    const unwrappedKem = await e2ee.unwrapSecret(newKek, rotatedRec.wrappedLocalKemSecretKey)
+    const unwrappedSign = await e2ee.unwrapSecret(newKek, rotatedRec.wrappedLocalSignSecretKey)
+    assert.equal(Buffer.compare(Buffer.from(unwrappedKem), Buffer.from(pair.kemSecretKey)), 0, 'P2-NEW-1: handshake kem key rewrapped correctly')
+    assert.equal(Buffer.compare(Buffer.from(unwrappedSign), Buffer.from(pair.signSecretKey)), 0, 'P2-NEW-1: handshake sign key rewrapped correctly')
+    await dmDb.delete('handshakes', 'peer-rotate-test')
+    // 还原密码（后续不依赖旧密码；保持 A 解锁）
+    const back = await tradeStore.rotateTradePassword('alice-pass-654321', A_PASSWORD)
+    assert.equal(back.ok, true, 'rotate password back ok')
+  }
+
+  // P2-NEW-2：cancelIntent 成功也通知卖家 order.cancel
+  {
+    asClient('B', B_ACCOUNT, TOKEN_B)
+    await tradeStore.unlockTrade(B_PASSWORD)
+    autoVirtual = true
+    if (!hub.onlineSockets(A_ID).some((s) => s.readyState === 1)) {
+      virtualSockets.set('A', hub.createVirtualSocket(A_ID))
+    }
+    await comm.startComm()
+    const cancelOrderId2 = 'order-cancel-notify-1'
+    const tr = await tradeStore.initiateTransfer({ toAccountId: A_ID, amountCents: 10, kind: 'payment', refId: cancelOrderId2, memo: 'cancel notify', openDialog: false })
+    assert.equal(tr.ok, true)
+    await tradeDb.localPutOrder({
+      id: cancelOrderId2, productId, productName: product.name,
+      sellerAccountId: A_ID, sellerUsername: 'alice', sellerDisplayName: 'Alice',
+      buyerAccountId: B_ID, buyerUsername: 'bob', buyerDisplayName: 'Bob',
+      priceCents: 10, status: 'pending_payment', role: 'buyer', refIntentId: tr.intent.id,
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    })
+    const beforeCancel = relayedTo(A_ID).filter((f) => f?.type === 'order.cancel' && f?.orderId === cancelOrderId2).length
+    const cancelled = await tradeStore.cancelIntent(tr.intent.id)
+    assert.equal(cancelled.ok, true)
+    await flush(100)
+    assert.ok(relayedTo(A_ID).filter((f) => f?.type === 'order.cancel' && f?.orderId === cancelOrderId2).length > beforeCancel, 'P2-NEW-2: cancelIntent notifies seller order.cancel')
+  }
+
+  // P2-NEW-3：host POST 相同 orderId 不可覆盖已 paid 卖家订单
+  {
+    asClient('A', A_ACCOUNT, TOKEN_A)
+    await tradeStore.unlockTrade(A_PASSWORD)
+    await comm.startComm()
+    const paidDupOrderId = 'order-paid-dup-host-1'
+    await tradeDb.localPutOrder({
+      id: paidDupOrderId, productId, productName: product.name,
+      sellerAccountId: A_ID, sellerUsername: 'alice', sellerDisplayName: 'Alice',
+      buyerAccountId: B_ID, buyerUsername: 'bob', buyerDisplayName: 'Bob',
+      priceCents: 10, status: 'paid', role: 'seller', buyerKemPub: e2ee.generateKeyPair().publicKeyEnc,
+      createdAt: new Date().toISOString(), paidAt: new Date().toISOString(), deliveredAt: null, updatedAt: new Date().toISOString(),
+    })
+    const dupRes = await hub.httpRequest('alice', 'POST', `/goods/${productId}/orders`, {
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        orderId: paidDupOrderId, productId,
+        buyer: { accountId: B_ID, username: 'bob' },
+        buyerKemPub: e2ee.generateKeyPair().publicKeyEnc,
+        buyerInputCipher: { v: 2 },
+        priceCents: 10,
+      }),
+    })
+    assert.equal(dupRes.status, 409, 'P2-NEW-3: duplicate paid orderId rejected 409 (got ' + dupRes.status + ')')
+    assert.equal((await tradeDb.localGetOrder(paidDupOrderId))?.status, 'paid', 'paid seller order not reverted to pending_payment')
+  }
+  console.log('OK 6b: strict ledger (amount/counterparty/reason/fail-closed) + account-less frame queue + rotate rewraps handshakes + cancel notify + dup order guard')
 }
 
 // ---------------------------------------------------------------------------

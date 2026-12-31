@@ -120,7 +120,7 @@ const requiredTestIds = [
   'trade-intent-item', 'trade-intent-cancel',
   'trade-ledger-item',
   'trade-product-card', 'trade-product-buy', 'trade-buy-submit', 'trade-buy-json', 'trade-product-name', 'trade-product-desc', 'trade-product-price', 'trade-product-schema', 'trade-product-create-submit', 'trade-product-mine', 'trade-product-unlist', 'trade-product-relist', 'trade-product-subscribe',
-  'trade-order-item', 'trade-order-read-delivery', 'trade-order-resend-paid', 'trade-order-cancel-local', 'trade-order-delivery-result', 'trade-order-decrypt', 'trade-order-input-result', 'trade-order-deliver',
+  'trade-order-item', 'trade-order-read-delivery', 'trade-order-resend-paid', 'trade-order-reverify-paid', 'trade-order-delivery-result', 'trade-order-decrypt', 'trade-order-input-result', 'trade-order-deliver',
   'trade-notices', 'trade-notice-item', 'trade-notice-open-order', 'trade-notice-dismiss',
   'trade-subscription-item', 'trade-unsubscribe', 'trade-subscribe-topic', 'trade-subscribe-from', 'trade-subscribe-submit',
   'trade-confirm-layer', 'trade-confirm-submit', 'trade-confirm-cancel-intent', 'trade-confirm-cancel', 'trade-confirm-close', 'trade-confirm-error',

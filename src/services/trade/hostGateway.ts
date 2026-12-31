@@ -20,7 +20,7 @@
 import { registerHostHandler, type HostRequest, type HostResponse } from '../comm/index.js'
 import { getHiveToken, useHiveSession } from '../hive.js'
 import { validatePublicKey } from './crypto.js'
-import { localGetProduct, localListProducts, localPutOrder, newId } from './tradeDb.js'
+import { localGetOrder, localGetProduct, localListProducts, localPutOrder, newId } from './tradeDb.js'
 import type { LocalOrderRecord, LocalProductRecord } from '../chat/schema.js'
 import { emitLocalOrder } from './localEvents.js'
 
@@ -166,6 +166,16 @@ export const handleCreateGoodsOrder = async (
   }
   if (body.priceCents !== product.priceCents) {
     return json(400, { error: 'E_VALIDATION', message: 'priceCents 与商品价格不一致' })
+  }
+  // P2-NEW-3：同 orderId 冲突保护——已 paid/delivered 不可覆盖回 pending_payment；pending 幂等返回；cancelled 允许重下单
+  const existing = await localGetOrder(orderId)
+  if (existing) {
+    if (existing.status === 'paid' || existing.status === 'delivered') {
+      return json(409, { error: 'E_ORDER_EXISTS', message: '订单已存在且已支付/已交付' })
+    }
+    if (existing.status === 'pending_payment') {
+      return json(200, { order: { orderId: existing.id, accepted: true } })
+    }
   }
   const now = new Date().toISOString()
   const order: LocalOrderRecord = {

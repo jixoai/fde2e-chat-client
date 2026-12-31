@@ -90,7 +90,7 @@ export const SubscriptionsTab = () => {
         <div>
           <h3 className={styles.sectionTitle}>事件订阅</h3>
           <p className={styles.sectionHint}>
-            本地事件总线订阅（无服务端请求）：订阅商品订单 / 订单 / 账号主题后接收本地事件。from 为当前会话或 miniapp:trade-desk。
+            本地事件总线订阅（无服务端请求）：product:&lt;商品ID&gt;:orders 为本地商品订单事件（订单写入时本地发布，订阅后在本机提示）；session: 主题为本地/跨会话事件。from 为当前会话或 miniapp:trade-desk。
           </p>
         </div>
         <div className={styles.rowWrap}>

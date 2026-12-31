@@ -131,7 +131,7 @@ const ProductCard = ({ product, meId }: { product: TradeProductDTO; meId: string
       subid: `orders-${product.id.slice(0, 8)}`,
     })
     setSubscribing(false)
-    setSubscribeMsg(result.ok ? '已订阅订单' : result.error ?? '订阅失败')
+    setSubscribeMsg(result.ok ? '已订阅本地订单事件（订单写入时本地总线通知）' : result.error ?? '订阅失败')
   }
 
   return (
@@ -187,7 +187,7 @@ const ProductCard = ({ product, meId }: { product: TradeProductDTO; meId: string
           disabled={subscribing}
           onClick={() => void subscribe()}
         >
-          {subscribing ? '订阅中…' : subscribed ? '已订阅订单' : '订阅订单'}
+          {subscribing ? '订阅中…' : subscribed ? '已订阅订单事件' : '订阅订单事件'}
         </Button>
       </div>
       {subscribeMsg ? <span className={styles.itemMeta}>{subscribeMsg}</span> : null}

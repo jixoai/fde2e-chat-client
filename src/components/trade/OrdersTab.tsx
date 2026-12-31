@@ -4,6 +4,7 @@ import {
   cancelIntent,
   decryptOrderInput,
   resendOrderPaid,
+  reverifyPendingPayments,
   deliverOrder,
   getOrder,
   readOrderDelivery,
@@ -107,6 +108,18 @@ const OrderCard = ({ order, meId }: OrderPanelProps) => {
       return
     }
     showToast('已重发付款通知')
+  }
+
+  const onReverifyPaid = async () => {
+    const result = await reverifyPendingPayments()
+    if (result.verified > 0) {
+      showToast('付款核验通过')
+    } else if (result.unavailable > 0) {
+      showToast('账本暂不可用，请稍后重试')
+    } else {
+      showToast('未找到匹配的付款记录')
+    }
+    await refreshOrders()
   }
 
   const onDecrypt = async () => {
@@ -236,24 +249,30 @@ const OrderCard = ({ order, meId }: OrderPanelProps) => {
               {busy === 'resend' ? '重发中…' : '重发付款通知'}
             </Button>
           ) : null}
-          {order.status === 'paid' ? (
-            <Button
-              size="s"
-              variant="outlined"
-              data-testid="trade-order-cancel-local"
-              disabled={busy === 'cancel'}
-              onClick={() => void run('cancel', onCancelOrder)}
-            >
-              {busy === 'cancel' ? '取消中…' : '取消订单'}
-            </Button>
-          ) : null}
         </div>
       ) : null}
 
       {isSeller ? (
         <>
           {order.status === 'pending_payment' ? (
-            <span className={styles.itemMeta}>等待买家支付</span>
+            <>
+              <span className={styles.itemMeta}>
+                {order.paidVerifyPending ? '待核验付款（账本暂不可用，核实前不可发货）' : '等待买家支付'}
+              </span>
+              {order.paidVerifyPending ? (
+                <div className={styles.itemActions}>
+                  <Button
+                    size="s"
+                    variant="outlined"
+                    data-testid="trade-order-reverify-paid"
+                    disabled={busy === 'reverify'}
+                    onClick={() => void run('reverify', onReverifyPaid)}
+                  >
+                    {busy === 'reverify' ? '核验中…' : '重新核验付款'}
+                  </Button>
+                </div>
+              ) : null}
+            </>
           ) : null}
           {order.status === 'paid' || order.status === 'delivered' ? (
             <>

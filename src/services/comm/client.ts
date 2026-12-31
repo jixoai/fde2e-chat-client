@@ -467,6 +467,21 @@ export const extractRawChannelPayload = (text: string): string | undefined => {
 
 const channelFrameRawPayloads = new WeakMap<object, string>()
 
+let relayDispatchChain: Promise<void> = Promise.resolve()
+const enqueueRelayDispatch = (envelope: RelayEnvelope): void => {
+  relayDispatchChain = relayDispatchChain
+    .then(async () => {
+      for (const listener of [...relayListeners]) {
+        try {
+          await listener(envelope)
+        } catch {
+          // 监听器异常不影响其它监听器与后续帧
+        }
+      }
+    })
+    .catch(() => {})
+}
+
 const handleMessage = (raw: unknown): void => {
   let text: string
   if (typeof raw === 'string') {
@@ -625,16 +640,9 @@ const handleMessage = (raw: unknown): void => {
       return
     }
     const envelope: RelayEnvelope = { fromAccountId, frame }
-    // P1-2：按注册顺序串行 await，避免同一帧被并发处理（如握手 accept 重复落盘）
-    void (async () => {
-      for (const listener of [...relayListeners]) {
-        try {
-          await listener(envelope)
-        } catch {
-          // 监听器异常不影响其它监听器
-        }
-      }
-    })()
+    // P1-2/P2-NEW-6：入站 relay 帧串行队列（单 chain promise）——同一帧内按注册顺序 await 监听器，
+    // 且下一帧等待上一帧处理完成，避免握手/订单帧并发交错。
+    enqueueRelayDispatch(envelope)
     return
   }
   if (type === 'channel.frame') {

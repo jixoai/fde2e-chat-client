@@ -408,6 +408,7 @@ export const zh = {
   dmAddErrorOffline: '对方不在线，通道建立失败',
   dmAddErrorRejected: '对方拒绝了你的好友请求',
   dmAddErrorTimeout: '等待对方同意超时，通道建立失败',
+  dmAddErrorAlreadyContact: '对方已是你的好友',
   dmAddQrInvalid: '二维码内容不是合法账号链接（应为 #/add?u=<username>）',
   dmMyQrLinkLabel: '账号链接',
   dmMyQrLinkHint: '二维码只含账号链接，不含任何公钥；对方扫码或输入用户名后需双方在线同意才能建立加密通道。',

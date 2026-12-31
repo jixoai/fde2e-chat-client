@@ -102,6 +102,9 @@ export const dmAddErrorText = (error: unknown, fallback: string): string => {
   if (code === 'E_HANDSHAKE_TIMEOUT') {
     return translate('dmAddErrorTimeout')
   }
+  if (code === 'E_ALREADY_CONTACT') {
+    return translate('dmAddErrorAlreadyContact')
+  }
   if (code === 'NOT_FOUND') {
     return translate('dmAddErrorNotFound', { query: fallback })
   }
