@@ -140,6 +140,29 @@
   }
 }
 
+/* 双击确认态：按钮变红、显示「确认」文案，宽度自适应（Owner 2026-12-31） */
+.bgCloseConfirm {
+  width: auto;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 8px;
+  background-color: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-label-primary-inverted);
+  font-size: 12px;
+  line-height: 24px;
+  white-space: nowrap;
+
+  &:hover {
+    background-color: var(--dsw-alias-state-error-secondary);
+    color: var(--dsw-alias-label-primary-inverted);
+  }
+}
+
+.bgCloseConfirmLabel {
+  font-size: 12px;
+  line-height: 1;
+}
+
 .action {
   display: none;
   flex-shrink: 0;

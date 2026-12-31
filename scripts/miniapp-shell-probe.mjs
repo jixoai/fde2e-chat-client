@@ -18,7 +18,9 @@
  *    带 images 的结果（withToolImages）→ executeTool outcome.images 含 mediaType/dataBase64 且 text 不含 base64。
  * 5) iframe 白名单：新增 miniapp_* 工具对 iframe 不可见、iframe 调用返回 FORBIDDEN（listTools 仍 html_*+自身 app_*）。
  * 6) 源码/静态检查：MiniAppPanel 移动端 shell testid（miniapp-back-to-chat / miniapp-panel-session-switch /
- *    miniapp-session-picker / miniapp-session-picker-item）、slot 保活 testid、i18n zh/en 键同步、工具名清单。
+ *    miniapp-session-picker / miniapp-session-picker-item）、slot 保活 testid、i18n zh/en 键同步、工具名清单；
+ * 8) 截屏临时显示；10) Owner 2026-12-31：小程序挂起（截屏→释放 iframe→保留条目）/恢复（重新装载→loading→ready，
+ *    截图失败仍挂起 fallback）与 miniapp_suspend/miniapp_resume 工具面（suspended 占槽位、list_running、stop 移除）。
  */
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
@@ -725,14 +727,16 @@ const HTML_EDIT = `<!doctype html>
     'miniapp_insert',
     'miniapp_append',
     'miniapp_screenshot',
+    'miniapp_suspend',
+    'miniapp_resume',
   ]) {
     assert.ok(names.includes(expected), `missing tool ${expected}`)
   }
   const summaries = registry.getToolSummaries({ forIframe: true, appId: 'html-any' })
   assert.ok(summaries.every((t) => t.source === 'html' || t.source === 'app'), 'iframe only sees html/app tools')
-  for (const tool of ['miniapp_read_metadata', 'miniapp_read_lines', 'miniapp_replace', 'miniapp_insert', 'miniapp_append', 'miniapp_screenshot']) {
+  for (const tool of ['miniapp_read_metadata', 'miniapp_read_lines', 'miniapp_replace', 'miniapp_insert', 'miniapp_append', 'miniapp_screenshot', 'miniapp_suspend', 'miniapp_resume']) {
     assert.ok(!summaries.some((t) => t.name === tool), `${tool} hidden from iframe listTools`)
-    const outcome = await registry.executeTool(tool, { id: 'x' }, { iframe: true, instanceId: 'i' })
+    const outcome = await registry.executeTool(tool, { id: 'x', instanceId: 'x' }, { iframe: true, instanceId: 'i' })
     assert.equal(outcome.ok, false)
     assert.equal(outcome.error, 'FORBIDDEN', `${tool} rejected for iframe`)
   }
@@ -806,8 +810,20 @@ const HTML_EDIT = `<!doctype html>
     assert.ok(zh.includes(key) && en.includes(key), `i18n key ${key} present in zh+en`)
   }
   // 工具名清单含新增工具
-  for (const name of ['miniapp_read_metadata', 'miniapp_read_lines', 'miniapp_replace', 'miniapp_insert', 'miniapp_append', 'miniapp_screenshot']) {
+  for (const name of ['miniapp_read_metadata', 'miniapp_read_lines', 'miniapp_replace', 'miniapp_insert', 'miniapp_append', 'miniapp_screenshot', 'miniapp_suspend', 'miniapp_resume']) {
     assert.ok(manager.MINIAPP_MANAGER_TOOL_NAMES.includes(name), `MINIAPP_MANAGER_TOOL_NAMES missing ${name}`)
+  }
+  assert.equal(manager.MINIAPP_MANAGER_TOOL_NAMES.length, 16, 'MINIAPP_MANAGER_TOOL_NAMES = 16 (14 + suspend/resume)')
+  // 挂起槽位 testid / CSS 静态断言
+  for (const id of ['miniapp-suspended', 'miniapp-resume-button', 'miniapp-tab-suspended-dot']) {
+    assert.ok(panel.includes(`"${id}"`), `MiniAppPanel missing suspended testid ${id}`)
+  }
+  assert.ok(panel.includes('resumeMiniAppInstance('), 'resume button calls resumeMiniAppInstance')
+  const panelCssStatic = readFileSync(path.join(root, 'src/components/miniapp/MiniAppPanel.module.css'), 'utf8')
+  assert.ok(panelCssStatic.includes('filter: grayscale(1) blur(6px)'), 'suspended shot CSS greyscale + blur')
+  assert.ok(panel.includes("t('miniAppResume')"), 'resume button uses i18n miniAppResume')
+  for (const key of ['miniAppResume', 'sessionBackgroundCloseConfirm', 'sessionBackgroundCloseConfirmHint']) {
+    assert.ok(zh.includes(`${key}:`) && en.includes(`${key}:`), `i18n key ${key} present in zh+en`)
   }
   // tool_result 多模态：reply.ts 输出 image block；store 写入 resultImages
   const reply = readFileSync(path.join(root, 'src/services/chat/reply.ts'), 'utf8')
@@ -1268,7 +1284,90 @@ const HTML_EDIT = `<!doctype html>
     assert.equal(snapEntry().visible, true)
     frameHost.attachMiniAppSlot(instanceId, null)
 
+    // (6) Owner 2026-12-31：挂起（先截屏再释放 iframe 保留条目）→ 恢复（重新装载）流转
+    //     槽位可见时挂起：先请求截图 → 回 PNG → 卸载 iframe holder 并置 suspended 存截图
+    frameHost.attachMiniAppSlot(instanceId, slot)
+    frameHost.syncFrameLayer()
+    iframe.posted.length = 0
+    const suspendP = host.suspendMiniAppInstance(instanceId)
+    req = await nextScreenshotRequest()
+    assert.ok(req, 'suspend requests screenshot before release')
+    assert.equal(snapEntry().visible, true, 'instance still mounted during screenshot capture')
+    await sendShotResult(req.requestId)
+    const suspendRes = await suspendP
+    assert.equal(suspendRes.ok, true, JSON.stringify(suspendRes))
+    assert.equal(suspendRes.screenshot, true, 'screenshot captured on suspend')
+    const suspendedInst = host.getInstance(instanceId)
+    assert.equal(suspendedInst?.status, 'suspended', 'status suspended after suspend')
+    assert.ok(typeof suspendedInst?.suspendedAt === 'number', 'suspendedAt recorded')
+    assert.equal(suspendedInst?.screenshot?.dataUrl, 'data:image/png;base64,AAAA', 'screenshot saved in memory')
+    assert.equal(suspendedInst?.screenshot?.width, 400)
+    assert.equal(suspendedInst?.screenshot?.height, 700)
+    assert.equal(suspendedInst?.error, null)
+    assert.deepEqual(suspendedInst?.actions, [])
+    assert.equal(host.getSessionRunningCount(shootSession), 1, 'suspended instance still occupies slot')
+    assert.ok(frameHost.getInstanceFrame(instanceId) === null, 'iframe released (removed from frameHost)')
+    assert.equal(holder().isConnected, false, 'iframe holder detached from DOM')
+    assert.ok(host.getInstanceRecord(instanceId), 'suspended instance record retained for resume')
+
+    // 挂起实例不可再被工具操作（instanceInternals 已释放：显式 instanceId → TARGET_NOT_FOUND）
+    const sToolErr = await host.requestMiniAppTool('html_snapshot', {}, { instanceId }).then(() => null, (e) => e)
+    assert.equal(sToolErr?.code, 'TARGET_NOT_FOUND', 'suspended instance tool request rejected (runtime released)')
+
+    // 恢复：重新装载记录并创建新 iframe，状态 loading 清截图/suspendedAt → ready
+    const resumeRes = await host.resumeMiniAppInstance(instanceId)
+    assert.equal(resumeRes.ok, true, JSON.stringify(resumeRes))
+    assert.equal(resumeRes.instanceId, instanceId, 'resume keeps same instance UUID')
+    const resumedInst = host.getInstance(instanceId)
+    assert.equal(resumedInst?.status, 'loading', 'resume sets loading')
+    assert.equal('screenshot' in (resumedInst ?? {}), false, 'resume clears screenshot')
+    assert.equal('suspendedAt' in (resumedInst ?? {}), false, 'resume clears suspendedAt')
+    const newIframe = frameHost.getInstanceFrame(instanceId)
+    assert.ok(newIframe && newIframe !== iframe, 'resume creates a fresh iframe (restart, not old memory)')
+    assert.ok(host.getInstanceRecord(instanceId)?.injectedHtml, 'resume re-mounts recorded injectedHtml')
+    host.attachMiniAppFrame(instanceId, newIframe)
+    // 模拟新 iframe bootstrap 引导（boot → mount → load → ready）
+    const newSrc = decodeURIComponent(String(newIframe.getAttribute('src') || ''))
+    const newTokenMatch = newSrc.match(/"b-[^"]+"/)
+    assert.ok(newTokenMatch, 'resumed bootstrap data URL contains boot token')
+    const newBootToken = JSON.parse(newTokenMatch[0])
+    for (const fn of winListeners.get('message') ?? []) {
+      fn({ source: newIframe.contentWindow, data: { type: 'fde2e:frame-host:boot', token: newBootToken } })
+    }
+    newIframe.dispatch('load', {})
+    frameHost.markInstanceFrameReadyMessage(instanceId, 'doc-shot-2')
+    host.markMiniAppLoaded(instanceId)
+    assert.equal(host.getInstance(instanceId)?.status, 'ready', 'resume → ready after load')
+
+    // 再次挂起但截图失败（回失败结果）→ 仍挂起且无截图（无图占位 fallback）
+    const newHolder = newIframe.parentElement
+    newIframe.posted.length = 0
+    const suspendFailP = host.suspendMiniAppInstance(instanceId)
+    let req2 = null
+    for (let i = 0; i < 80 && !req2; i += 1) {
+      req2 = newIframe.posted.find((m) => m.type === 'fde2e:miniapp:screenshot') ?? null
+      if (!req2) await new Promise((r) => setTimeout(r, 25))
+    }
+    assert.ok(req2, 'second suspend still requests screenshot')
+    hostWindow.dispatchEvent({
+      type: 'message',
+      source: newIframe.contentWindow,
+      data: { type: 'fde2e:miniapp:screenshot-result', requestId: req2.requestId, ok: false, error: 'SCREENSHOT_FAILED' },
+    })
+    const suspendFail = await suspendFailP
+    assert.equal(suspendFail.ok, true, 'screenshot failure still suspends')
+    assert.equal(suspendFail.screenshot, false, 'screenshot failure reported as false')
+    const suspendedNoShot = host.getInstance(instanceId)
+    assert.equal(suspendedNoShot?.status, 'suspended')
+    assert.equal(suspendedNoShot?.screenshot, undefined, 'no screenshot stored on failure')
+    assert.equal(newHolder.isConnected, false, 'failed-screenshot suspend still releases iframe')
+    // failed-screenshot suspend 也可恢复
+    const resumeAgain = await host.resumeMiniAppInstance(instanceId)
+    assert.equal(resumeAgain.ok, true)
+    assert.equal(host.getInstance(instanceId)?.status, 'loading')
+
     host.stopMiniAppInstance(instanceId)
+    assert.equal(host.getInstance(instanceId), undefined, 'stop removes instance (resumed)')
     // 清理残留 frame/interval/计时器，还原全局 DOM 垫片
     frameHost.disposeAllInstanceFrames()
   } finally {
@@ -1602,5 +1701,124 @@ const HTML_EDIT = `<!doctype html>
   console.log('OK 10: 断点 classifyViewport / 中屏抽屉源码 / 上下文占用 computeContextUsage（空会话/有 usage/无 max/图片固定 token/percent 上限）+ 状态栏静态断言')
 }
 
-console.log('PROBE PASS: miniapp-shell（env/screenshot 协议 + 编辑工具 + lint 自动返回 + iframe 白名单 + 移动端 shell 静态 + 截屏临时显示 + 面板 resize/并排）全部通过')
+// ===========================================================================
+// 10. Owner 2026-12-31：miniapp_suspend / miniapp_resume WebMCP 工具（无 DOM/无截图 fallback）
+// ===========================================================================
+{
+  // 建一个纯 Node 环境（无 DOM）会话用于工具面挂起/恢复测试
+  const suspendSession = 'suspend-session'
+  chatStore.useChatStore.setState({
+    ready: true,
+    sessions: [
+      ...chat.getState().sessions.filter((item) => item.id !== suspendSession),
+      { id: suspendSession, title: 'suspend', createdAt: Date.now(), updatedAt: Date.now() },
+    ],
+    activeId: suspendSession,
+    sessionCache: {
+      ...chat.getState().sessionCache,
+      [suspendSession]: { id: suspendSession, title: 'suspend', createdAt: Date.now(), updatedAt: Date.now(), messages: [], rootMessageId: null },
+    },
+  })
+  host.setActiveMiniAppSession(suspendSession)
+  host.stopAllMiniApps()
+  const record = {
+    id: 'suspend-probe',
+    name: 'suspend-probe',
+    html: '<!doctype html><html><body><p>suspend</p></body></html>',
+    injectedHtml: '<!doctype html><html><body><p>suspend</p></body></html>',
+    originalHash: 'h',
+    injectedHash: 'h',
+    runtimeVersion: runtime.MINIAPP_RUNTIME_VERSION,
+    originalBytes: 1,
+    createdAt: 0,
+    updatedAt: 0,
+  }
+  const runRes = await host.runMiniAppInSession('suspend-probe', suspendSession, { record })
+  assert.equal(runRes.ok, true, JSON.stringify(runRes))
+  const sid = runRes.instanceId
+  // 无 DOM 环境 ensureInstanceFrameMount 返回 null（无 frame）→ 无可截图；挂起仍成功且 screenshot:false
+  const suspTool = await execute('miniapp_suspend', { instanceId: sid })
+  assert.equal(suspTool.outcome.ok, true, suspTool.outcome.text)
+  assert.equal(suspTool.json.ok, true, JSON.stringify(suspTool.json))
+  assert.equal(suspTool.json.instanceId, sid)
+  assert.equal(suspTool.json.screenshot, false, 'no frame (Node) → screenshot false, still suspended')
+  const afterSuspend = host.getInstance(sid)
+  assert.equal(afterSuspend?.status, 'suspended', 'tool suspend sets status suspended')
+  assert.ok(typeof afterSuspend?.suspendedAt === 'number', 'tool suspend records suspendedAt')
+  assert.equal(host.getSessionRunningCount(suspendSession), 1, 'suspended instance remains in session count (slot limit)')
+  // 幂等：再次 suspend 返回 screenshot 布尔且不改状态
+  const suspAgain = await execute('miniapp_suspend', { instanceId: sid })
+  assert.equal(suspAgain.json.ok, true)
+  assert.equal(suspAgain.json.screenshot, false)
+  // list_running 含 suspended 状态
+  const listOut = await execute('miniapp_list_running', { sessionId: suspendSession })
+  const listed = listOut.json.items.find((x) => x.instanceId === sid)
+  assert.ok(listed, 'suspended instance listed by miniapp_list_running')
+  assert.equal(listed.status, 'suspended', 'list_running reports status suspended')
+  // resume 工具：重新装载 record → loading
+  const resTool = await execute('miniapp_resume', { instanceId: sid })
+  assert.equal(resTool.outcome.ok, true, resTool.outcome.text)
+  assert.equal(resTool.json.ok, true, JSON.stringify(resTool.json))
+  assert.equal(resTool.json.instanceId, sid)
+  assert.equal(resTool.json.status, 'loading', 'miniapp_resume returns loading status')
+  const afterResume = host.getInstance(sid)
+  assert.equal(afterResume?.status, 'loading')
+  assert.equal('screenshot' in (afterResume ?? {}), false)
+  assert.equal('suspendedAt' in (afterResume ?? {}), false)
+  // resume 后再挂起 + 幂等 runMiniAppInSession 命中 suspended 等价恢复
+  await execute('miniapp_suspend', { instanceId: sid })
+  assert.equal(host.getInstance(sid)?.status, 'suspended')
+  const rerun = await host.runMiniAppInSession('suspend-probe', suspendSession, { record })
+  assert.equal(rerun.ok, true, JSON.stringify(rerun))
+  assert.equal(rerun.instanceId, sid, 'idempotent run keeps UUID')
+  assert.equal(host.getInstance(sid)?.status, 'loading', 'runMiniAppInSession on suspended resumes (loading)')
+  // run 工具命中 suspended 也等价恢复（走 miniapp_run 路径；必须使用真实 Imported app 以便按 id 取记录）
+  host.stopMiniAppInstance(sid)
+  const realCreated = await execute('miniapp_create', { html: HTML_EDIT.replace('Hello', 'Suspend'), name: 'suspend-real' })
+  assert.equal(realCreated.json.ok, true, realCreated.outcome.text)
+  const realId = realCreated.json.id
+  const realRun = await execute('miniapp_run', { id: realId, sessionId: suspendSession })
+  assert.equal(realRun.json.ok, true, JSON.stringify(realRun.json))
+  const realInstance = realRun.json.instanceId
+  await execute('miniapp_suspend', { instanceId: realInstance })
+  assert.equal(host.getInstance(realInstance)?.status, 'suspended')
+  const runTool = await execute('miniapp_run', { id: realId, sessionId: suspendSession })
+  assert.equal(runTool.json.ok, true, JSON.stringify(runTool.json))
+  assert.equal(runTool.json.instanceId, realInstance, 'miniapp_run on suspended keeps UUID')
+  assert.equal(host.getInstance(realInstance)?.status, 'loading', 'miniapp_run on suspended resumes')
+  // 用真实实例继续：stop 对 suspended 仍能移除
+  await execute('miniapp_suspend', { instanceId: realInstance })
+  assert.equal(host.getInstance(realInstance)?.status, 'suspended')
+  const stopSuspended = await execute('miniapp_stop', { instanceId: realInstance })
+  assert.equal(stopSuspended.json.ok, true)
+  assert.equal(stopSuspended.json.stopped, 1, 'miniapp_stop removes suspended instance')
+  assert.equal(host.getInstance(realInstance), undefined, 'suspended instance removed after stop')
+  assert.equal(host.getSessionRunningCount(suspendSession), 0)
+  // 未知 instanceId 错误
+  const unknownSuspend = await execute('miniapp_suspend', { instanceId: 'no-such-instance' })
+  assert.equal(unknownSuspend.outcome.ok, true)
+  assert.equal(unknownSuspend.json.error, 'MINIAPP_INSTANCE_NOT_FOUND')
+  const unknownResume = await execute('miniapp_resume', { instanceId: 'no-such-instance' })
+  assert.equal(unknownResume.outcome.ok, true)
+  assert.equal(unknownResume.json.error, 'MINIAPP_INSTANCE_NOT_FOUND')
+  // 挂起占满每会话 4 槽位：4 个 suspended 后第 5 个 run 被拒 MINIAPP_LIMIT_REACHED
+  host.stopAllMiniApps()
+  for (let i = 0; i < 4; i += 1) {
+    const r = await host.runMiniAppInSession(`susp-limit-${i}`, suspendSession, {
+      record: { ...record, id: `susp-limit-${i}`, name: `susp-limit-${i}` },
+    })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    await execute('miniapp_suspend', { instanceId: r.instanceId })
+  }
+  const fifth = await host.runMiniAppInSession('susp-limit-over', suspendSession, {
+    record: { ...record, id: 'susp-limit-over', name: 'over' },
+  })
+  assert.equal(fifth.ok, false)
+  assert.equal(fifth.code, 'MINIAPP_LIMIT_REACHED', 'suspended instances occupy the 4 slots')
+  host.stopAllMiniApps()
+  host.setActiveMiniAppSession(null)
+  console.log('OK 10: miniapp_suspend/miniapp_resume 工具面（suspended 状态、list_running、幂等恢复、stop 移除、未知实例错误、挂起占槽位）')
+}
+
+console.log('PROBE PASS: miniapp-shell（env/screenshot 协议 + 编辑工具 + lint 自动返回 + iframe 白名单 + 移动端 shell 静态 + 截屏临时显示 + 面板 resize/并排 + 挂起/恢复）全部通过')
 process.exit(0)

@@ -1300,14 +1300,14 @@ export const selectMessageVersion = (sessionId: string, messageId: string) => {
   persist(sessionId)
 }
 
-/** 继续最后一条未完成的回答：保留原消息与开关，仅将新流的内容追加到原块之后。 */
-export const continueReply = (sessionId: string, messageId: string) => {
+/** 继续最后一条未完成的回答：保留原消息与开关，仅将新流的内容追加到原块之后。返回是否真正启动续写。 */
+export const continueReply = (sessionId: string, messageId: string): boolean => {
   if (get().importingHistory || deletingSessions.has(sessionId)) {
-    return
+    return false
   }
   const session = getSession(sessionId)
   if (!session || getStreamController(sessionId)) {
-    return
+    return false
   }
   const path = getVisibleMessages(session)
   const question = path.at(-2)
@@ -1318,7 +1318,7 @@ export const continueReply = (sessionId: string, messageId: string) => {
     previous.id !== messageId ||
     !canContinueReply(previous)
   ) {
-    return
+    return false
   }
   const { thinking, search } = useSettings.getState()
   const reply: AssistantMessage = {
@@ -1335,6 +1335,21 @@ export const continueReply = (sessionId: string, messageId: string) => {
   updateSession(sessionId, (s) => ({ ...s, updatedAt: Date.now() }))
   persist(sessionId)
   void streamReply(sessionId, reply, { history: path.slice(0, -2), question, prefix: previous })
+  return true
+}
+
+/**
+ * 读取会话当前可见路径的消息（未加载时从本地库加载；不存在返回 null）。
+ * 供 session_interrupt / session_resume 工具与运行中会话关闭逻辑复用同一可见路径语义。
+ */
+export const getVisibleSessionMessages = async (
+  sessionId: string
+): Promise<Message[] | null> => {
+  if (!getSession(sessionId)) {
+    await ensureSessionLoaded(sessionId)
+  }
+  const session = getSession(sessionId)
+  return session ? getVisibleMessages(session) : null
 }
 
 type Request = {

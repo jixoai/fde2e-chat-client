@@ -4,12 +4,15 @@
  * - session_send_message：向指定会话注入一条用户消息并触发 AI 回复（优先走跨会话全局订阅
  *   session:inbox 广播，并在本地同 messageId 去重兜底；未连接时直接本地路由）；
  * - session_stop：停止指定会话正在生成的回复；
+ * - session_interrupt：中断当前生成（落 stopped）或报告可恢复状态（Owner 2026-12-31）；
+ * - session_resume：校验 canContinueReply 后走 continueReply 继续生成（Owner 2026-12-31）；
  * - session_set_background：手动 pin / unpin 会话的运行中属性（pin 后可被 list 看到）；
  * - session_request_user_input：标记/清除会话「等待用户输入」（侧栏状态点橙色；供 AI 工具/未来澄清&审批链路接入）。
  */
 import { registerTool, WebMcpToolError, type WebMcpTool } from '../webmcp/registry.js'
 import type { ToolExecContext } from '../webmcp/context.js'
 import { getHiveToken } from '../hive.js'
+import { canContinueReply } from './reply.js'
 import {
   isBackgroundSession,
   listBackgroundSessions,
@@ -267,6 +270,123 @@ export const createSessionTools = (): WebMcpTool[] => [
     },
   },
   {
+    name: 'session_interrupt',
+    source: 'custom',
+    description:
+      '中断指定会话当前的回复生成（Owner 2026-12-31）：正在流式生成时 abort 并落为 stopped（可随后 session_resume 续写），返回 {ok:true, sessionId, interrupted:true, messageId}；未在生成时返回 {ok:true, sessionId, interrupted:false, resumable:boolean, messageId?}（不报错）。参数 sessionId。会话不存在返回 SESSION_NOT_FOUND。',
+    inputSchema: {
+      type: 'object',
+      properties: { sessionId: { type: 'string', minLength: 1, maxLength: 128 } },
+      required: ['sessionId'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false },
+    execute: async (args) => {
+      const sessionId = str(args.sessionId)
+      if (!sessionId) {
+        throw new WebMcpToolError('E_VALIDATION', 'sessionId 不能为空')
+      }
+      const chatStore = await chatState()
+      const state = chatStore.useChatStore.getState()
+      if (!state.sessions.some((session) => session.id === sessionId)) {
+        return { error: 'SESSION_NOT_FOUND', message: '会话不存在', sessionId }
+      }
+      const wasStreaming = Object.prototype.hasOwnProperty.call(state.streaming, sessionId)
+      const path = (await chatStore.getVisibleSessionMessages(sessionId)) ?? []
+      const last = path.at(-1)
+      const lastAssistant = [...path].reverse().find((message) => message.role === 'assistant')
+      if (wasStreaming) {
+        chatStore.stopReply(sessionId)
+        const messageId = lastAssistant?.id ?? last?.id
+        return {
+          ok: true,
+          sessionId,
+          interrupted: true,
+          ...(messageId ? { messageId } : {}),
+        }
+      }
+      const resumable = last?.role === 'assistant' && canContinueReply(last)
+      return {
+        ok: true,
+        sessionId,
+        interrupted: false,
+        resumable,
+        ...(lastAssistant ? { messageId: lastAssistant.id } : {}),
+      }
+    },
+  },
+  {
+    name: 'session_resume',
+    source: 'custom',
+    description:
+      '恢复被中断/未完成的回复（Owner 2026-12-31）：缺省 messageId 取当前可见路径最后一条助手消息；校验 canContinueReply（stopped 或 max_tokens 且无工具调用）后走 continueReply 继续生成，返回 {ok:true, sessionId, messageId, resumed:true}。错误码 SESSION_NOT_FOUND（会话不存在）/SESSION_BUSY（正在生成）/SESSION_NOT_RESUMABLE（消息不在路径末条或不可续写，带 messageId）。参数 sessionId、可选 messageId。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', minLength: 1, maxLength: 128 },
+        messageId: { type: 'string', minLength: 1, maxLength: 128 },
+      },
+      required: ['sessionId'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false },
+    execute: async (args) => {
+      const sessionId = str(args.sessionId)
+      if (!sessionId) {
+        throw new WebMcpToolError('E_VALIDATION', 'sessionId 不能为空')
+      }
+      const explicitMessageId = str(args.messageId)
+      const chatStore = await chatState()
+      const state = chatStore.useChatStore.getState()
+      if (!state.sessions.some((session) => session.id === sessionId)) {
+        return { error: 'SESSION_NOT_FOUND', message: '会话不存在', sessionId }
+      }
+      if (Object.prototype.hasOwnProperty.call(state.streaming, sessionId)) {
+        return { error: 'SESSION_BUSY', message: '会话正在生成回复', sessionId }
+      }
+      const path = (await chatStore.getVisibleSessionMessages(sessionId)) ?? []
+      const last = path.at(-1)
+      const targetId = explicitMessageId || (last?.role === 'assistant' ? last.id : '')
+      if (!targetId) {
+        return { error: 'SESSION_NOT_RESUMABLE', message: '当前路径没有可续写的助手消息', sessionId }
+      }
+      // 与 continueReply 同一校验：目标必须是可见路径最后一条助手消息，且 canContinueReply 为真
+      const target = path.find((message) => message.id === targetId)
+      if (
+        !target ||
+        target.role !== 'assistant' ||
+        last?.id !== target.id ||
+        !canContinueReply(target)
+      ) {
+        return {
+          error: 'SESSION_NOT_RESUMABLE',
+          message: '该消息不可续写（需为路径末条且状态为 stopped 或 max_tokens）',
+          sessionId,
+          messageId: targetId,
+        }
+      }
+      const started = chatStore.continueReply(sessionId, targetId)
+      if (!started) {
+        return {
+          error: 'SESSION_NOT_RESUMABLE',
+          message: '该消息不可续写',
+          sessionId,
+          messageId: targetId,
+        }
+      }
+      const after = chatStore.useChatStore.getState()
+      if (!Object.prototype.hasOwnProperty.call(after.streaming, sessionId)) {
+        return {
+          error: 'SESSION_NOT_RESUMABLE',
+          message: '续写未启动',
+          sessionId,
+          messageId: targetId,
+        }
+      }
+      return { ok: true, sessionId, messageId: targetId, resumed: true }
+    },
+  },
+  {
     name: 'session_messages',
     source: 'custom',
     description:
@@ -463,6 +583,8 @@ export const SESSION_TOOL_NAMES = [
   'session_list',
   'session_send_message',
   'session_stop',
+  'session_interrupt',
+  'session_resume',
   'session_set_background',
   'session_request_user_input',
   'session_messages',

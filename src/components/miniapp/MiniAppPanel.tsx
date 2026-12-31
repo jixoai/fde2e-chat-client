@@ -16,6 +16,7 @@ import {
   markMiniAppLoaded,
   MAX_MINIAPP_PER_SESSION,
   runMiniAppInSession,
+  resumeMiniAppInstance,
   setMiniAppNotice,
   setMiniAppPanelOpen,
   stopMiniAppInstance,
@@ -40,6 +41,7 @@ import {
   IconEditOutline16,
   IconLoadingOutline16,
   IconMenuOutline20,
+  IconPlayMediaOutline16,
   IconRefreshOutline16,
   IconUploadOutline14,
 } from '../base/icons.js'
@@ -723,6 +725,9 @@ export const MiniAppPanel = () => {
                         <IconLoadingOutline16 />
                       </span>
                     ) : null}
+                    {instance.status === 'suspended' ? (
+                      <span className={styles.tabSuspendedDot} aria-hidden="true" data-testid="miniapp-tab-suspended-dot" />
+                    ) : null}
                     <span className={styles.tabName}>{label}</span>
                   </button>
                   <button
@@ -789,6 +794,9 @@ export const MiniAppPanel = () => {
                             <IconLoadingOutline16 />
                           </span>
                         ) : null}
+                        {instance.status === 'suspended' ? (
+                          <span className={styles.tabSuspendedDot} aria-hidden="true" />
+                        ) : null}
                         <span className={styles.splitCellName}>{label}</span>
                       </button>
                       <button
@@ -849,13 +857,15 @@ const MiniAppInstanceSlot = ({
   // 每渲染读取最新记录（元数据/源码编辑后 host 会同步实例 record）；订阅 apps 使列表/元数据变更触发重渲染
   useMiniApp((state) => state.apps)
   const record = getInstanceRecord(instance.instanceId)
+  const suspended = instance.status === 'suspended'
 
   useLayoutEffect(() => {
     attachMiniAppSlot(instance.instanceId, slotRef.current)
     return () => {
       attachMiniAppSlot(instance.instanceId, null)
     }
-  }, [instance.instanceId])
+    // 挂起会移除 iframe 条目、恢复会新建 iframe 条目：suspended 变化时重新登记槽位
+  }, [instance.instanceId, suspended])
 
   // 实例记录同步（如外部 miniapp_update 已更新 injectedHtml）时 frameHost 在 run 创建时已建 iframe；
   // 若因记录缺失尚未建（极少见），onLoad 兜底标记 ready。
@@ -866,6 +876,9 @@ const MiniAppInstanceSlot = ({
   }, [record, instance.instanceId])
 
   const overlayHost = getInstanceOverlayContainer(instance.instanceId)
+  const onResume = () => {
+    void resumeMiniAppInstance(instance.instanceId)
+  }
 
   return (
     <div
@@ -876,6 +889,35 @@ const MiniAppInstanceSlot = ({
       data-visible={visible ? '1' : '0'}
     >
       {!record ? <div className={styles.empty}>{t('miniAppLoading')}</div> : null}
+      {suspended ? (
+        <div className={styles.suspended} data-testid="miniapp-suspended">
+          {instance.screenshot ? (
+            <img
+              className={styles.suspendedShot}
+              src={instance.screenshot.dataUrl}
+              alt=""
+              draggable={false}
+              data-testid="miniapp-suspended-shot"
+            />
+          ) : (
+            <div className={styles.suspendedFallback} aria-hidden="true" />
+          )}
+          <button
+            type="button"
+            className={styles.resumeButton}
+            data-testid="miniapp-resume-button"
+            aria-label={t('miniAppResume')}
+            title={t('miniAppResume')}
+            onClick={(event) => {
+              event.stopPropagation()
+              onResume()
+            }}
+          >
+            <IconPlayMediaOutline16 />
+            <span>{t('miniAppResume')}</span>
+          </button>
+        </div>
+      ) : null}
       {overlayHost
         ? createPortal(
             <>

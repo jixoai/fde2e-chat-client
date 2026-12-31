@@ -89,11 +89,19 @@ import {
 } from './frameHost.js'
 import { SNAPDOM_SOURCE } from '../../assets/snapdom-inline.js'
 
-export type MiniAppStatus = 'closed' | 'loading' | 'ready' | 'error'
-export type MiniAppInstanceStatus = 'loading' | 'ready' | 'error'
+export type MiniAppStatus = 'closed' | 'loading' | 'ready' | 'error' | 'suspended'
+export type MiniAppInstanceStatus = 'loading' | 'ready' | 'error' | 'suspended'
 
 /** 每会话同时运行的小程序硬上限 */
 export const MAX_MINIAPP_PER_SESSION = 4
+
+/** 挂起时保存的内存截屏（不落库；恢复/停止即清） */
+export type MiniAppScreenshotSnapshot = {
+  dataUrl: string
+  width: number
+  height: number
+  bytes: number
+}
 
 /** 会话中小程序运行实例（一个 appId 在一个 sessionId 中唯一） */
 export type MiniAppInstance = {
@@ -105,6 +113,10 @@ export type MiniAppInstance = {
   actions: RuntimeAction[]
   state: unknown
   error: string | null
+  /** 挂起时间戳（仅 status==='suspended' 时存在；恢复即清） */
+  suspendedAt?: number
+  /** 挂起前截屏（仅内存；状态置 suspended 时保存，恢复/停止即清） */
+  screenshot?: MiniAppScreenshotSnapshot
 }
 
 type MiniAppState = {
@@ -224,6 +236,8 @@ const ensureInstanceFrameMount = (instanceId: string, record: MiniAppRecord): vo
 }
 
 const instanceInternals = new Map<string, InstanceInternal>()
+/** 挂起实例的原始记录（内存；挂起时保存，恢复/停止即清）。保证挂起后可重新装载 injectedHtml。 */
+const suspendedRecords = new Map<string, MiniAppRecord>()
 /** iframe contentWindow → instanceId（onWindowMessage 按来源路由） */
 const frameOwners = new Map<Window, string>()
 /** 已停止实例的残留 iframe（仍发来消息时回 HTML_APP_UNAVAILABLE） */
@@ -314,9 +328,9 @@ export const getInstance = (instanceId: string): MiniAppInstance | undefined => 
   return undefined
 }
 
-/** 获取实例对应的原始记录（含 injectedHtml，供 UI 渲染 srcdoc） */
+/** 获取实例对应的原始记录（含 injectedHtml，供 UI 渲染 srcdoc；挂起实例返回挂起时保存的记录） */
 export const getInstanceRecord = (instanceId: string): MiniAppRecord | undefined =>
-  instanceInternals.get(instanceId)?.record
+  instanceInternals.get(instanceId)?.record ?? suspendedRecords.get(instanceId)
 
 /**
  * P2-2：元数据/源码编辑后同步运行中实例：所有 appId 相同的运行实例更新内部 record
@@ -332,6 +346,9 @@ export const syncInstanceRecord = (appId: string, record: MiniAppRecord): number
     return 0
   }
   for (const instance of targets) {
+    if (suspendedRecords.has(instance.instanceId)) {
+      suspendedRecords.set(instance.instanceId, record)
+    }
     const internal = instanceInternals.get(instance.instanceId)
     if (internal) {
       internal.record = record
@@ -404,7 +421,11 @@ const patchInstanceState = (
           return item
         }
         changed = true
-        updated = { ...item, ...patch }
+        // 显式 undefined 的字段删除（挂起恢复时清 screenshot/suspendedAt，不保留空键）
+        const merged = Object.fromEntries(
+          Object.entries({ ...item, ...patch }).filter(([, value]) => value !== undefined)
+        ) as unknown as MiniAppInstance
+        updated = merged
         return updated
       })
       next[sessionId] = mapped
@@ -431,8 +452,8 @@ const syncLegacyFromInstance = (instance: MiniAppInstance | null): void => {
   const internal = instanceInternals.get(instance.instanceId)
   useMiniApp.setState({
     activeId: instance.appId,
-    record: internal?.record ?? null,
-    status: instance.status === 'error' ? 'error' : instance.status,
+    record: internal?.record ?? suspendedRecords.get(instance.instanceId) ?? null,
+    status: instance.status,
     error: instance.error,
     title: instance.title,
     actions: instance.actions,
@@ -526,12 +547,47 @@ export const activateMiniAppSessionPanel = async (
   requestMiniAppFocus(instanceId)
 }
 
-const pickFallbackFocused = (): string | null => {
+const pickFallbackFocused = (excludeId?: string): string | null => {
   if (!activeSessionId) {
     return null
   }
-  const list = getSessionInstances(activeSessionId)
-  return list[list.length - 1]?.instanceId ?? null
+  const candidates = getSessionInstances(activeSessionId).filter(
+    (item) => item.status !== 'suspended' && item.instanceId !== excludeId
+  )
+  return candidates[candidates.length - 1]?.instanceId ?? null
+}
+
+/** 释放实例运行资源（iframe + 控制器/挂起工具/截图/内部记录），保留 instances 条目与 uuid 映射 */
+const disposeInstanceRuntime = (instanceId: string): void => {
+  const internal = instanceInternals.get(instanceId)
+  if (internal?.frame) {
+    frameOwners.delete(internal.frame)
+    staleFrames.set(internal.frame, instanceId)
+  }
+  instanceInternals.delete(instanceId)
+  removeInstanceFrame(instanceId)
+  const controllers = hostChatControllers.get(instanceId)
+  if (controllers) {
+    for (const controller of controllers) {
+      hostChatStoppedControllers.add(controller)
+      try {
+        controller.abort()
+      } catch {
+        // ignore
+      }
+    }
+    hostChatControllers.delete(instanceId)
+    hostChatInFlightByInstance.delete(instanceId)
+  }
+  abortInstanceNotices(instanceId)
+  abortInstanceScreenshots(instanceId)
+  for (const [requestId, pending] of [...pendingTools]) {
+    if (pending.instanceId === instanceId) {
+      pendingTools.delete(requestId)
+      clearTimeout(pending.timer)
+      pending.reject(new BridgeError('HTML_APP_STALE', '小程序已关闭或切换'))
+    }
+  }
 }
 
 export type RunMiniAppResult =
@@ -636,9 +692,14 @@ export const runMiniAppInSession = async (
   if (existing) {
     // 同会话幂等重开也要恢复后台运行（清除手动关闭 dismissed）；仅命中已存在实例时触发
     noteSessionMiniApp(targetSessionId)
+    if (existing.status === 'suspended') {
+      // Owner 2026-12-31：再次 run 挂起实例 = 等价恢复（重新装载记录并重启），不返回死实例
+      await resumeMiniAppInstance(existing.instanceId)
+    }
     if (activeSessionId === targetSessionId) {
       setFocusedInstanceId(existing.instanceId)
-      syncLegacyFromInstance(existing)
+      const refreshed = getInstance(existing.instanceId) ?? existing
+      syncLegacyFromInstance(refreshed)
     }
     return { ok: true, instanceId: existing.instanceId, sessionId: targetSessionId, appId: existing.appId, name: record.name }
   }
@@ -684,43 +745,16 @@ export const runMiniAppInSession = async (
 
 /**
  * 停止单个实例：移除实例、拒绝其 pending 工具、清理 iframe 归属；
- * 不影响同一会话中其它实例。
+ * 不影响同一会话中其它实例。对 suspended 实例同样有效（移除条目并清挂起记录）。
  */
 export const stopMiniAppInstance = (instanceId: string): boolean => {
   const instance = getInstance(instanceId)
   if (!instance) {
     return false
   }
-  const internal = instanceInternals.get(instanceId)
-  if (internal?.frame) {
-    frameOwners.delete(internal.frame)
-    staleFrames.set(internal.frame, instanceId)
-  }
-  instanceInternals.delete(instanceId)
+  disposeInstanceRuntime(instanceId)
+  suspendedRecords.delete(instanceId)
   instanceIdByKey.delete(instanceKey(instance.sessionId, instance.appId))
-  removeInstanceFrame(instanceId)
-  const controllers = hostChatControllers.get(instanceId)
-  if (controllers) {
-    for (const controller of controllers) {
-      hostChatStoppedControllers.add(controller)
-      try {
-        controller.abort()
-      } catch {
-        // ignore
-      }
-    }
-    hostChatControllers.delete(instanceId)
-    hostChatInFlightByInstance.delete(instanceId)
-  }
-  abortInstanceNotices(instanceId)
-  abortInstanceScreenshots(instanceId)
-  for (const [requestId, pending] of [...pendingTools]) {
-    if (pending.instanceId === instanceId) {
-      pendingTools.delete(requestId)
-      clearTimeout(pending.timer)
-      pending.reject(new BridgeError('HTML_APP_STALE', '小程序已关闭或切换'))
-    }
-  }
   writeInstances((state) => {
     const current = Object.prototype.hasOwnProperty.call(state, instance.sessionId)
       ? state[instance.sessionId]
@@ -744,6 +778,140 @@ export const stopMiniAppInstance = (instanceId: string): boolean => {
     summary: `停止小程序实例 (${instance.appId}) in session ${instance.sessionId}`,
   })
   return true
+}
+
+export type SuspendMiniAppResult = {
+  ok: boolean
+  instanceId?: string
+  screenshot?: boolean
+  code?: string
+  message?: string
+}
+
+export type ResumeMiniAppResult =
+  | { ok: true; instanceId: string; sessionId: string; appId: string; name: string; status: MiniAppInstanceStatus }
+  | { ok: false; code: string; message: string; instanceId?: string }
+
+/**
+ * 挂起实例（Owner 2026-12-31 / spec chat-session-runtime）：先截屏（隐藏槽位走既有 temp-show；
+ * 失败也继续），再释放 iframe/控制器/pending（disposeInstanceRuntime），保留 instances 条目并置
+ * suspended + 保存内存截屏（不落库）。再次挂起幂等返回现有截图标记。实例不存在返回 {ok:false}。
+ */
+export const suspendMiniAppInstance = async (instanceId: string): Promise<SuspendMiniAppResult> => {
+  const instance = getInstance(instanceId)
+  if (!instance) {
+    return { ok: false, code: 'MINIAPP_INSTANCE_NOT_FOUND', message: '没有找到该运行实例' }
+  }
+  if (instance.status === 'suspended') {
+    return { ok: true, instanceId, screenshot: Boolean(instance.screenshot) }
+  }
+  const internal = instanceInternals.get(instanceId)
+  const record = internal?.record ?? suspendedRecords.get(instanceId) ?? null
+  let shot: MiniAppScreenshotSnapshot | undefined
+  if ((instance.status === 'ready' || instance.status === 'loading') && internal?.frame) {
+    try {
+      const captured = await requestMiniAppScreenshot({ instanceId })
+      if (captured.dataUrl.startsWith('data:image/png;base64,')) {
+        shot = {
+          dataUrl: captured.dataUrl,
+          width: captured.width,
+          height: captured.height,
+          bytes: captured.bytes,
+        }
+      }
+    } catch {
+      // 截屏失败（SCREENSHOT_FAILED / 超时 / HTML_APP_UNAVAILABLE 等）：仍然挂起，仅无图占位
+      shot = undefined
+    }
+  }
+  if (record) {
+    suspendedRecords.set(instanceId, record)
+  }
+  disposeInstanceRuntime(instanceId)
+  const suspendedAt = Date.now()
+  const updated = patchInstanceState(instanceId, {
+    status: 'suspended',
+    error: null,
+    actions: [],
+    state: null,
+    suspendedAt,
+    screenshot: shot,
+  })
+  // 聚焦回退（聚焦的是它时改指向同会话其它非挂起实例；无其它实例则清空）
+  if (lastFocusedInstanceId === instanceId) {
+    setFocusedInstanceId(pickFallbackFocused(instanceId))
+  }
+  syncLegacyToActive()
+  debugLog({
+    category: 'lifecycle',
+    direction: 'info',
+    name: 'suspend',
+    summary: `挂起小程序实例 (${instance.appId}) in session ${instance.sessionId}${shot ? '' : '（无截屏）'}`,
+  })
+  void updated
+  return { ok: true, instanceId, screenshot: Boolean(shot) }
+}
+
+/**
+ * 恢复挂起实例（Owner 2026-12-31）：重新装载挂起时保存的记录（instanceInternals.set +
+ * ensureInstanceFrameMount），状态 loading→ready（ready 由 runtime load/ready 或 markMiniAppLoaded
+ * 驱动），清除 screenshot/suspendedAt。等价重启，不从旧内存状态续跑。实例不存在返回可读错误。
+ */
+export const resumeMiniAppInstance = async (instanceId: string): Promise<ResumeMiniAppResult> => {
+  const instance = getInstance(instanceId)
+  if (!instance) {
+    return { ok: false, code: 'MINIAPP_INSTANCE_NOT_FOUND', message: '没有找到该运行实例', instanceId }
+  }
+  const external = instanceInternals.get(instanceId)
+  if (instance.status !== 'suspended' && external) {
+    // 已运行中：幂等返回当前状态
+    return {
+      ok: true,
+      instanceId,
+      sessionId: instance.sessionId,
+      appId: instance.appId,
+      name: external.record.name,
+      status: instance.status,
+    }
+  }
+  let record = suspendedRecords.get(instanceId) ?? external?.record
+  if (!record) {
+    record = await getMiniApp(instance.appId).catch(() => undefined)
+  }
+  if (!record) {
+    return { ok: false, code: 'MINIAPP_NOT_FOUND', message: '小程序不存在或已被删除', instanceId }
+  }
+  suspendedRecords.delete(instanceId)
+  instanceInternals.set(instanceId, { record, frame: null })
+  ensureInstanceFrameMount(instanceId, record)
+  patchInstanceState(instanceId, {
+    status: 'loading',
+    title: record.title ?? instance.title,
+    actions: record.actions ?? [],
+    state: null,
+    error: null,
+    suspendedAt: undefined,
+    screenshot: undefined,
+  })
+  if (activeSessionId === instance.sessionId) {
+    setFocusedInstanceId(instanceId)
+    const refreshed = getInstance(instanceId) ?? instance
+    syncLegacyFromInstance(refreshed)
+  }
+  debugLog({
+    category: 'lifecycle',
+    direction: 'info',
+    name: 'resume',
+    summary: `恢复小程序「${record.name}」(${record.id}) in session ${instance.sessionId}`,
+  })
+  return {
+    ok: true,
+    instanceId,
+    sessionId: instance.sessionId,
+    appId: instance.appId,
+    name: record.name,
+    status: 'loading',
+  }
 }
 
 /** 停止指定会话中的某个 app 实例（幂等；只按现有实例停止，不新建 UUID） */

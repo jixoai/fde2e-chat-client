@@ -277,6 +277,44 @@ HTML/DOM tool results are marked untrusted and clamped to 8 KB.
   session without deleting it. After the user closes it, streaming/activity alone does
   not re-add it; a **new message** (user send, event injection, push-chat or host-call),
   running an app in it, or a manual pin brings it back.
+- **Closing a running session (Owner 2026-12-31)**: the Running-section close button
+  (`[data-testid="session-bg-close"]`) uses double confirmation — the first click only
+  switches the button to a red "Confirm" state (`data-confirming="1"`, i18n
+  `sessionBackgroundCloseConfirm` / `sessionBackgroundCloseConfirmHint`, `aria-label` becomes
+  "confirm close running"), resets after ~3 s or on blur, and never closes; the second click
+  calls the single choke point `closeRunningSession(sessionId)`
+  (`src/services/chat/sessionLifecycle.ts`) which (1) aborts the session's streaming reply
+  (`stopReply` → the reply settles as `stopped`), (2) stops every mini-app instance in that
+  session (`stopAllMiniAppsInSession`, including `suspended` ones), and (3) removes the
+  session from the Running section and marks it `dismissed` (`closeBackgroundSession`).
+  It returns `{ stoppedReply: boolean, stoppedApps: number }`.
+- **Leave-page guard (Owner 2026-12-31)**: `src/services/chat/runningGuard.ts` exposes the
+  pure predicate `shouldWarnBeforeUnload({ streamingIds, instances })` / `hasRunningWork`
+  and `useBeforeUnloadGuard()` (mounted in `App.tsx`). Whenever any session is streaming a
+  reply or any non-`suspended` mini-app instance is running, the `beforeunload` handler calls
+  `event.preventDefault()` and sets `event.returnValue = ''` so the browser shows its native
+  leave confirmation; with no running work (or only `suspended` instances) it does not
+  intercept. Existing `pagehide`/`visibilitychange` save logic in `bindChatPersistence` is
+  unchanged.
+- **Mini-app suspend / resume (Owner 2026-12-31)**: a mini-app instance can be *suspended*
+  (`status === 'suspended'`, instance fields `suspendedAt` and in-memory `screenshot:
+  {dataUrl,width,height,bytes}`, never persisted). `suspendMiniAppInstance(instanceId)`
+  first calls `requestMiniAppScreenshot({instanceId})` (hidden slots use the existing
+  temp-show path), then releases the iframe/controllers/pending tool requests
+  (`disposeInstanceRuntime`) while keeping the session's `instances` entry, and stores the
+  PNG screenshot in memory. A screenshot failure (`SCREENSHOT_FAILED`/timeout/etc.) still
+  suspends — the slot just renders a gray placeholder without an image. Suspended instances
+  still occupy one of the 4 per-session slots and appear in `miniapp_list_running` with
+  status `suspended`. In the panel, a suspended slot (`[data-testid="miniapp-suspended"]`)
+  shows the grey+blurred screenshot (`filter: grayscale(1) blur(6px)`; gray gradient when
+  no image) behind a centered "Run" button (`[data-testid="miniapp-resume-button"]`, i18n
+  `miniAppResume`), and the tab carries `data-status="suspended"` plus a static grey dot
+  (distinct from the loading spinner). Clicking Run calls `resumeMiniAppInstance(instanceId)`,
+  which re-mounts the saved record (`instanceInternals.set` + `ensureInstanceFrameMount`),
+  sets status `loading` and clears screenshot/`suspendedAt` (`loading → ready` as the fresh
+  iframe loads — a restart, not a resume of old memory). `runMiniAppInSession` / `miniapp_run`
+  hitting an existing suspended instance resume it instead of returning a dead instance;
+  `stopMiniAppInstance` / `miniapp_stop` still remove a suspended instance.
 - **Session status dot** (`SessionItem`, single dot at the row lead):
   `default` brand blue (blue in the Running section); `streaming` breathing blue while
   the AI is streaming (disabled under `prefers-reduced-motion: reduce`);
@@ -308,7 +346,12 @@ never restricted by the iframe whitelist):
   (stops running instances first), `miniapp_run {id, sessionId?}` (defaults to the active
   session; when there is no active session a new session — titled with the app name — is
   created and becomes active), `miniapp_stop {appId?, instanceId?, sessionId?}`,
-  `miniapp_list_running {sessionId?}`. Stable codes: `E_VALIDATION` (missing/invalid args,
+  `miniapp_list_running {sessionId?}` (includes `suspended` instances with their status),
+  `miniapp_suspend {instanceId}` (returns `{ok:true, instanceId, screenshot:boolean}`;
+  screenshot failure still suspends with `screenshot:false`; unknown instanceId →
+  `MINIAPP_INSTANCE_NOT_FOUND`), `miniapp_resume {instanceId}` (returns `{ok:true,
+  instanceId, status}` where status is the reloaded `loading` state; unknown instanceId →
+  `MINIAPP_INSTANCE_NOT_FOUND`). Stable codes: `E_VALIDATION` (missing/invalid args,
   empty html), HTML validation codes from the injector (`EMPTY_FILE`, `NOT_HTML`,
   `FILE_TOO_LARGE`, `EXTERNAL_RESOURCE`, `UNSAFE_RESOURCE`), `MINIAPP_NOT_FOUND`,
   `MINIAPP_LIMIT_REACHED`, `SESSION_NOT_FOUND` (explicit `sessionId` must exist).
@@ -403,7 +446,13 @@ never restricted by the iframe whitelist):
   clamped to 8KB; diagnostics are truncated to the first 20 with `count` always intact.
 - Session tools (Running section & cross-session): `session_list {backgroundOnly?}`,
   `session_send_message {sessionId, text, fromSessionId?}`,
-  `session_stop {sessionId}`, `session_set_background {sessionId, background}`,
+  `session_stop {sessionId}`, `session_interrupt {sessionId}`
+  (`{ok:true, sessionId, interrupted:true, messageId}` while streaming — aborts the reply and
+  it settles as `stopped`; `{ok:true, sessionId, interrupted:false, resumable, messageId?}`
+  when idle), `session_resume {sessionId, messageId?}` (default messageId = last visible
+  assistant message on the current path; validates `canContinueReply` and calls
+  `continueReply`; returns `{ok:true, sessionId, messageId, resumed:true}`; errors
+  `SESSION_NOT_FOUND`, `SESSION_BUSY`, `SESSION_NOT_RESUMABLE`), `session_set_background {sessionId, background}`,
   `session_request_user_input {sessionId, prompt?, waiting?}` (sets/clears the
   `waiting-input` orange status dot; `prompt` <= 2000 chars, over-limit returns
   `E_VALIDATION`, stored prompt clamped to 2000; `waiting=false` clears; auto-cleared
@@ -429,13 +478,13 @@ never restricted by the iframe whitelist):
     sees 15 tools); no trade/events/manager/session tools are shown.
   - The AI tool loop (`executeTool` without `iframe: true`) is not subject to this
     whitelist and continues to see all tools. Global registry: 21 `trade_*` + 5
-    `someevents_*` + 14 `miniapp_*` (`list/get/create/update/delete/run/stop/list_running`
-    + `read_metadata/read_lines/replace/insert/append/screenshot`) + 5 `session_*`
-    (incl. `session_request_user_input`) + 7 `html_*` + 8 `contacts_*` + 10 `dm_*`
-    = **70 tools** with `html_*`, **63** without the `html_*` registrations
-    (`trade-registry-probe` expects 63; `agent-runtime-probe` expects 70 including
-    `html_*`, `contacts_*` and `dm_*`). Zero-storage v1 removed the old trade key/event
-    tools (`trade_register_key`/`trade_rotate_key`/`trade_subscribe`/
+    `someevents_*` + 16 `miniapp_*` (`list/get/create/update/delete/run/stop/list_running/
+    suspend/resume` + `read_metadata/read_lines/replace/insert/append/screenshot`) + 9
+    `session_*` (incl. `session_request_user_input`, `session_interrupt`, `session_resume`)
+    + 7 `html_*` + 8 `contacts_*` + 10 `dm_*` = **76 tools** with `html_*`, **69** without the
+    `html_*` registrations (`trade-registry-probe` expects 69; `agent-runtime-probe` expects
+    76 including `html_*`, `contacts_*` and `dm_*`). Zero-storage v1 removed the old trade
+    key/event tools (`trade_register_key`/`trade_rotate_key`/`trade_subscribe`/
     `trade_query_subscriptions`/`trade_unsubscribe`/`trade_publish`).
 
 ### Cross-session inbox (`session:inbox`)

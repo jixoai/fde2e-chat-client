@@ -26,8 +26,10 @@ import {
   loadMiniApps,
   activateMiniAppSessionPanel,
   requestMiniAppScreenshot,
+  resumeMiniAppInstance,
   runMiniAppInSession,
   waitForAppInstancesReady,
+  suspendMiniAppInstance,
   stopAllMiniAppsInSession,
   stopInstancesByAppId,
   stopMiniAppInSession,
@@ -511,7 +513,7 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
     name: 'miniapp_list_running',
     source: 'custom',
     description:
-      '列出运行中的小程序实例（可限定 sessionId）。返回 {items:[{instanceId(UUID),appId,sessionId,name,title,status}], sessions:{sessionId:count}}。',
+      '列出运行中的小程序实例（可限定 sessionId；含 suspended 挂起实例，status 可为 loading/ready/error/suspended）。返回 {items:[{instanceId(UUID),appId,sessionId,name,title,status}], sessions:{sessionId:count}}。',
     inputSchema: {
       type: 'object',
       properties: { sessionId: { type: 'string', maxLength: 128 } },
@@ -527,6 +529,62 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
       }
       const items = instances.map(instanceSummary)
       return { items, sessions }
+    },
+  },
+  {
+    name: 'miniapp_suspend',
+    source: 'custom',
+    description:
+      '挂起运行中的小程序实例（中断）：先截屏（隐藏槽位自动临时展示），再卸载其 iframe 并释放挂起中的工具/控制器，保留实例条目为 suspended（槽位显示灰+模糊截屏占位与「运行」按钮；仍占每会话 4 个槽位）。截屏失败仍挂起（仅无图占位）。参数 instanceId（运行实例 UUID）。返回 {ok:true, instanceId, screenshot:boolean}；未知 instanceId 返回 MINIAPP_INSTANCE_NOT_FOUND。',
+    inputSchema: {
+      type: 'object',
+      properties: { instanceId: { type: 'string', minLength: 1, maxLength: 256 } },
+      required: ['instanceId'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false },
+    execute: async (args) => {
+      const instanceId = str(args.instanceId)
+      if (!instanceId) {
+        throw new WebMcpToolError('E_VALIDATION', 'instanceId 不能为空')
+      }
+      const result = await suspendMiniAppInstance(instanceId)
+      if (!result.ok) {
+        return {
+          error: result.code ?? 'MINIAPP_INSTANCE_NOT_FOUND',
+          message: result.message ?? '没有找到该运行实例',
+          instanceId,
+        }
+      }
+      return { ok: true, instanceId, screenshot: result.screenshot === true }
+    },
+  },
+  {
+    name: 'miniapp_resume',
+    source: 'custom',
+    description:
+      '恢复已挂起的小程序实例：重新装载记录注入的 HTML 并重建 iframe，状态 loading→ready（等价重新运行，不从旧内存续跑）；清除截屏与挂起时间。参数 instanceId（运行实例 UUID）。返回 {ok:true, instanceId, status}；未知 instanceId 返回 MINIAPP_INSTANCE_NOT_FOUND。',
+    inputSchema: {
+      type: 'object',
+      properties: { instanceId: { type: 'string', minLength: 1, maxLength: 256 } },
+      required: ['instanceId'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false },
+    execute: async (args) => {
+      const instanceId = str(args.instanceId)
+      if (!instanceId) {
+        throw new WebMcpToolError('E_VALIDATION', 'instanceId 不能为空')
+      }
+      const result = await resumeMiniAppInstance(instanceId)
+      if (!result.ok) {
+        return {
+          error: result.code,
+          message: result.message,
+          instanceId,
+        }
+      }
+      return { ok: true, instanceId, status: result.status }
     },
   },
   // -------------------------------------------------------------------------
@@ -939,6 +997,8 @@ export const MINIAPP_MANAGER_TOOL_NAMES = [
   'miniapp_run',
   'miniapp_stop',
   'miniapp_list_running',
+  'miniapp_suspend',
+  'miniapp_resume',
   'miniapp_read_metadata',
   'miniapp_read_lines',
   'miniapp_replace',

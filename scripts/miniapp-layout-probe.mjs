@@ -293,6 +293,7 @@ const slotRects = () =>
   })()`)
 
 const pageErrors = []
+const pageDialogs = []
 const shotFiles = []
 let exitCode = 0
 
@@ -341,6 +342,12 @@ try {
       } else {
         entry.resolve(msg.result)
       }
+      return
+    }
+    if (msg.method === 'Page.javascriptDialogOpening') {
+      // beforeunload 原生离开确认（有流式/运行中小程序时出现）：记录并接受以继续导航
+      pageDialogs.push(String(msg.params?.message ?? ''))
+      send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {})
       return
     }
     if (msg.method === 'Runtime.exceptionThrown') {
@@ -720,8 +727,10 @@ try {
   // 5) 刷新持久化：宽度 700 恢复；实例为内存态不随刷新恢复（重新运行后 split=1 仍生效、宽 700 两列）；
   //    非法值回退 480；窄窗口 clamp；移动端无 resizer/split
   // -----------------------------------------------------------------------
+  const dialogsBeforeReload = pageDialogs.length
   await send('Page.reload')
   await waitFor(`document.querySelector('button[aria-label="小程序"]')`, 20_000, 'reloaded')
+  assert.ok(pageDialogs.length > dialogsBeforeReload, '运行中小程序存在时刷新触发原生 beforeunload 离开确认对话框')
   await waitFor(`document.querySelector('[data-testid="miniapp-panel"]')`, 10_000, 'panel mounted after reload')
   if (await evaluate(`document.querySelector('[data-testid="miniapp-panel"]').getAttribute('data-open') === '0'`)) {
     await clickSelector('button[aria-label="小程序"]')
@@ -917,6 +926,205 @@ try {
   shotFiles.push(await screenshot('05-mobile-fullscreen'))
 
   // -----------------------------------------------------------------------
+  // 7) Owner 2026-12-31：小程序挂起/恢复（真实 Chrome）+ 关闭运行中会话双击确认 + beforeunload 守卫
+  // -----------------------------------------------------------------------
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
+  await sleep(500)
+  await waitFor(`document.querySelectorAll('[data-testid="miniapp-instance"]').length === 2`, 15_000, 'two instances back on desktop')
+  await waitFor(`document.querySelectorAll('[data-testid="miniapp-frame-holder"]').length === 2`, 15_000, 'two holders on desktop')
+  await waitFor(
+    `document.querySelectorAll('[data-testid="miniapp-instance-tab"][data-status="ready"]').length >= 1`,
+    20_000,
+    'at least one ready instance'
+  )
+  await clickTestId('miniapp-instance-tab', 0) // 选中第一个实例 tab（dice）
+  await sleep(300)
+  const suspendTarget = await evaluate(`(() => {
+    const panel = document.querySelector('[data-testid="miniapp-panel"]');
+    return {
+      instanceId: panel.getAttribute('data-selected-id'),
+      holders: document.querySelectorAll('[data-testid="miniapp-frame-holder"]').length,
+      slots: document.querySelectorAll('[data-testid="miniapp-instance"]').length,
+      statuses: panel.getAttribute('data-instance-statuses'),
+    };
+  })()`)
+  assert.ok(suspendTarget.instanceId && suspendTarget.instanceId.length > 10, `可解析选中实例 id: ${JSON.stringify(suspendTarget)}`)
+  assert.equal(suspendTarget.holders, 2, '挂起前 2 个 iframe holder')
+  // 挂起前 beforeunload 应被拦截（有运行中小程序）
+  const beforeUnloadRunning = await evaluate(`(() => {
+    const ev = new Event('beforeunload', { cancelable: true });
+    const dispatched = window.dispatchEvent(ev);
+    return { prevented: ev.defaultPrevented, returnValue: ev.returnValue, dispatched };
+  })()`)
+  assert.equal(beforeUnloadRunning.prevented, true, '运行中小程序时 beforeunload 触发 preventDefault')
+  assert.equal(beforeUnloadRunning.dispatched, false, 'beforeunload 被取消（dispatchEvent false）')
+
+  // 通过 WebMCP miniapp_suspend 挂起选中实例
+  const suspendOutcome = await evaluate(
+    `document.modelContext.executeTool('miniapp_suspend', { instanceId: ${JSON.stringify(suspendTarget.instanceId)} }).then((r) => r ?? null, (e) => ({ error: String(e) }))`
+  )
+  assert.ok(suspendOutcome && suspendOutcome.ok === true, `miniapp_suspend 工具成功: ${JSON.stringify(suspendOutcome)}`)
+  assert.equal(suspendOutcome.instanceId, suspendTarget.instanceId)
+  await waitFor(
+    `Boolean(document.querySelector('[data-testid="miniapp-suspended"]'))`,
+    10_000,
+    'suspended placeholder rendered'
+  )
+  await sleep(400)
+  const suspendedState = await evaluate(`(() => {
+    const panel = document.querySelector('[data-testid="miniapp-panel"]');
+    const box = document.querySelector('[data-testid="miniapp-suspended"]');
+    const slot = box ? box.closest('[data-testid="miniapp-instance"]') : null;
+    const img = box ? box.querySelector('img') : null;
+    const btn = document.querySelector('[data-testid="miniapp-resume-button"]');
+    const tab = document.querySelector('[data-testid="miniapp-instance-tab"][data-instance-id="${suspendTarget.instanceId}"]');
+    const filter = img ? getComputedStyle(img).filter : '';
+    return {
+      box: Boolean(box),
+      slotVisible: slot ? slot.getAttribute('data-visible') : null,
+      slotId: slot ? slot.getAttribute('data-instance-id') : null,
+      img: Boolean(img),
+      imgSrcPrefix: img ? String(img.getAttribute('src') || '').slice(0, 22) : '',
+      filter,
+      button: Boolean(btn),
+      buttonText: btn ? btn.textContent : '',
+      tabStatus: tab ? tab.getAttribute('data-status') : null,
+      holders: document.querySelectorAll('[data-testid="miniapp-frame-holder"]').length,
+      iframes: document.querySelectorAll('[data-testid="miniapp-frame"]').length,
+      statuses: panel.getAttribute('data-instance-statuses'),
+    };
+  })()`)
+  assert.equal(suspendedState.box, true, '挂起占位容器 [data-testid=miniapp-suspended] 存在')
+  assert.equal(suspendedState.slotId, suspendTarget.instanceId, '占位位于被挂起实例槽位')
+  assert.equal(suspendedState.slotVisible, '1', '挂起槽位仍可见')
+  assert.equal(suspendedState.img, true, '挂起占位渲染截屏图')
+  assert.ok(suspendedState.imgSrcPrefix.startsWith('data:image/png;base64,'), `截屏图为 PNG dataURL (${suspendedState.imgSrcPrefix})`)
+  assert.ok(suspendedState.filter.includes('grayscale(1)') && suspendedState.filter.includes('blur(6px)'), `截屏图灰色+模糊 (${suspendedState.filter})`)
+  assert.equal(suspendedState.button, true, '挂起占位有「运行」按钮')
+  assert.ok(suspendedState.buttonText.includes('运行') || suspendedState.buttonText.includes('Run'), `运行按钮文案 (${suspendedState.buttonText})`)
+  assert.equal(suspendedState.tabStatus, 'suspended', 'tab data-status=suspended')
+  assert.equal(suspendedState.holders, 1, `挂起后 iframe holder 减少为 1（实际 ${suspendedState.holders}）`)
+  assert.equal(suspendedState.iframes, 1, '挂起后仅剩另一实例 iframe')
+  assert.ok(suspendedState.statuses.includes(`${suspendTarget.instanceId}:suspended`), `面板状态含 suspended: ${suspendedState.statuses}`)
+  shotFiles.push(await screenshot('06-desktop-miniapp-suspended'))
+
+  // 仅挂起（另一实例仍 ready）时 beforeunload 仍拦截；若全挂起则不拦截（单独验证纯函数由 agent-runtime 覆盖）
+  // 点击「运行」按钮恢复：重新装载 → loading → ready，holder 回到 2，占位消失
+  await clickTestId('miniapp-resume-button')
+  await waitFor(`!document.querySelector('[data-testid="miniapp-suspended"]')`, 10_000, 'suspended placeholder gone after resume')
+  await waitFor(`document.querySelectorAll('[data-testid="miniapp-frame-holder"]').length === 2`, 15_000, 'holder restored after resume')
+  await waitFor(
+    `document.querySelector('[data-testid="miniapp-instance-tab"][data-instance-id="${suspendTarget.instanceId}"][data-status="ready"]')`,
+    20_000,
+    'resumed instance back to ready'
+  )
+  const resumedState = await evaluate(`(() => {
+    const panel = document.querySelector('[data-testid="miniapp-panel"]');
+    const slot = document.querySelector('[data-testid="miniapp-instance"][data-instance-id="${suspendTarget.instanceId}"]');
+    const holder = document.querySelector('[data-testid="miniapp-frame-holder"][data-instance-id="${suspendTarget.instanceId}"]');
+    return {
+      suspended: Boolean(document.querySelector('[data-testid="miniapp-suspended"]')),
+      holders: document.querySelectorAll('[data-testid="miniapp-frame-holder"]').length,
+      slotVisible: slot ? slot.getAttribute('data-visible') : null,
+      holderDisplay: holder ? holder.style.display : null,
+      statuses: panel.getAttribute('data-instance-statuses'),
+    };
+  })()`)
+  assert.equal(resumedState.suspended, false, '恢复后占位消失')
+  assert.equal(resumedState.holders, 2, '恢复后 holder 恢复 2')
+  assert.equal(resumedState.slotVisible, '1', '恢复后槽位可见')
+  assert.equal(resumedState.holderDisplay, 'block', '恢复后 holder 可见')
+  assert.ok(resumedState.statuses.includes(`${suspendTarget.instanceId}:ready`), `恢复后状态 ready: ${resumedState.statuses}`)
+  shotFiles.push(await screenshot('07-desktop-miniapp-resumed'))
+
+  // 关闭运行中会话双击确认：首次只进入确认态（data-confirming=1，仍运行），第二次才关闭（退出运行中区 + 停小程序）
+  await waitFor(`document.querySelector('[data-testid="session-bg-item"] [data-testid="session-bg-close"]')`, 8_000, 'bg close button')
+  const closeInfo = await evaluate(`(() => {
+    const item = document.querySelector('[data-testid="session-bg-item"]');
+    const btn = item ? item.querySelector('[data-testid="session-bg-close"]') : null;
+    return {
+      sessionId: item ? item.getAttribute('data-session-id') : '',
+      confirming: btn ? btn.getAttribute('data-confirming') : null,
+      aria: btn ? btn.getAttribute('aria-label') : '',
+    };
+  })()`)
+  assert.ok(closeInfo.sessionId, '运行中分区含当前会话')
+  assert.equal(closeInfo.confirming, '0', '初始 data-confirming=0')
+  // 第一次点击：进入红色「确认」态，会话仍在运行中区、小程序仍运行
+  await clickSelector(`[data-testid="session-bg-item"][data-session-id="${closeInfo.sessionId}"] [data-testid="session-bg-close"]`)
+  await sleep(200)
+  const firstClick = await evaluate(`(() => {
+    const item = document.querySelector('[data-testid="session-bg-item"][data-session-id="${closeInfo.sessionId}"]');
+    const btn = item ? item.querySelector('[data-testid="session-bg-close"]') : null;
+    const bg = btn ? getComputedStyle(btn).backgroundColor : '';
+    return {
+      inBg: Boolean(item),
+      confirming: btn ? btn.getAttribute('data-confirming') : null,
+      text: btn ? btn.textContent : '',
+      aria: btn ? btn.getAttribute('aria-label') : '',
+      bg,
+      holders: document.querySelectorAll('[data-testid="miniapp-frame-holder"]').length,
+      instances: document.querySelectorAll('[data-testid="miniapp-instance"]').length,
+    };
+  })()`)
+  assert.equal(firstClick.inBg, true, '第一次点击后会话仍在运行中区')
+  assert.equal(firstClick.confirming, '1', '第一次点击 data-confirming=1')
+  assert.ok(firstClick.text.includes('确认') || firstClick.text.includes('Confirm'), `第一次点击按钮显示「确认」 (${firstClick.text})`)
+  assert.ok(firstClick.aria.includes('确认') || firstClick.aria.includes('Confirm'), `aria-label 切为确认关闭 (${firstClick.aria})`)
+  assert.notEqual(firstClick.bg, 'rgba(0, 0, 0, 0)', `确认态按钮有红色背景 (${firstClick.bg})`)
+  assert.equal(firstClick.instances, 2, '第一次点击未停止小程序')
+  assert.equal(firstClick.holders, 2, '第一次点击未卸载 iframe')
+  shotFiles.push(await screenshot('08-session-close-confirming'))
+  // 失焦复位：blur 后回到 data-confirming=0
+  await evaluate(`(() => {
+    const item = document.querySelector('[data-testid="session-bg-item"][data-session-id="${closeInfo.sessionId}"]');
+    const btn = item.querySelector('[data-testid="session-bg-close"]');
+    btn.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    btn.blur();
+    return true;
+  })()`)
+  await sleep(200)
+  const afterBlur = await evaluate(`(() => {
+    const item = document.querySelector('[data-testid="session-bg-item"][data-session-id="${closeInfo.sessionId}"]');
+    const btn = item ? item.querySelector('[data-testid="session-bg-close"]') : null;
+    return { inBg: Boolean(item), confirming: btn ? btn.getAttribute('data-confirming') : null };
+  })()`)
+  assert.equal(afterBlur.inBg, true, '失焦后会话仍在运行中区')
+  assert.equal(afterBlur.confirming, '0', '失焦后确认态复位')
+  // 再次双击：第一次进入确认态，第二次真正关闭
+  await clickSelector(`[data-testid="session-bg-item"][data-session-id="${closeInfo.sessionId}"] [data-testid="session-bg-close"]`)
+  await sleep(150)
+  assert.equal(
+    await evaluate(`document.querySelector('[data-testid="session-bg-item"][data-session-id="${closeInfo.sessionId}"] [data-testid="session-bg-close"]')?.getAttribute('data-confirming')`),
+    '1',
+    '再次点击进入确认态'
+  )
+  await clickSelector(`[data-testid="session-bg-item"][data-session-id="${closeInfo.sessionId}"] [data-testid="session-bg-close"]`)
+  await waitFor(
+    `!document.querySelector('[data-testid="session-bg-item"][data-session-id="${closeInfo.sessionId}"]')`,
+    10_000,
+    'session removed from running section after second click'
+  )
+  await waitFor(`document.querySelectorAll('[data-testid="miniapp-frame-holder"]').length === 0`, 10_000, 'all miniapp frames stopped after close')
+  await waitFor(`document.querySelectorAll('[data-testid="miniapp-instance"]').length === 0`, 10_000, 'all miniapp instances removed after close')
+  const afterClose = await evaluate(`(() => {
+    const ev = new Event('beforeunload', { cancelable: true });
+    const dispatched = window.dispatchEvent(ev);
+    return {
+      inBg: Boolean(document.querySelector('[data-testid="session-bg-item"][data-session-id="${closeInfo.sessionId}"]')),
+      holders: document.querySelectorAll('[data-testid="miniapp-frame-holder"]').length,
+      instances: document.querySelectorAll('[data-testid="miniapp-instance"]').length,
+      beforeUnloadPrevented: ev.defaultPrevented,
+      beforeUnloadDispatched: dispatched,
+    };
+  })()`)
+  assert.equal(afterClose.inBg, false, '第二次点击后会话退出运行中区')
+  assert.equal(afterClose.holders, 0, '关闭运行中会话后小程序 iframe 全部停止')
+  assert.equal(afterClose.instances, 0, '关闭运行中会话后小程序实例全部移除')
+  assert.equal(afterClose.beforeUnloadPrevented, false, '无运行内容时 beforeunload 不拦截')
+  assert.equal(afterClose.beforeUnloadDispatched, true, '无运行内容时 beforeunload 正常放行')
+  shotFiles.push(await screenshot('09-desktop-after-close'))
+
   // 7) 状态栏上下文信息 + 中屏抽屉（Owner 2026-12-31 需求 10–11）
   // -----------------------------------------------------------------------
   // 回到桌面 1440×900，关闭小程序面板 → 在欢迎页输入并发送一条消息建立会话（mock SSE 带 usage）

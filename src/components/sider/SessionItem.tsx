@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { memo, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
   IconCloseOutline16,
@@ -15,11 +15,11 @@ import {
   type SessionStatus,
 } from '../../services/chat/sessionStatus.js'
 import {
-  closeBackgroundSession,
   pinBackgroundSession,
   unpinBackgroundSession,
   useBackgroundSessions,
 } from '../../services/chat/backgroundSessions.js'
+import { closeRunningSession } from '../../services/chat/sessionLifecycle.js'
 import type { SessionSummary } from '../../services/chat/types.js'
 import { IconButton } from '../base/IconButton.js'
 import { Menu } from '../base/Menu.js'
@@ -46,6 +46,36 @@ export const SessionItem = memo(function SessionItem({
 }) {
   const t = useTranslate()
   const [editing, setEditing] = useState(false)
+  // 运行中分区关闭按钮双重确认：首次点击只进入红色「确认」态（不关闭），再次点击才执行
+  // closeRunningSession；3 秒无二次点击或失焦复位（Owner 2026-12-31 / spec chat-session-runtime）。
+  const [confirmingClose, setConfirmingClose] = useState(false)
+  const confirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const clearConfirmTimer = () => {
+    if (confirmTimerRef.current !== null) {
+      clearTimeout(confirmTimerRef.current)
+      confirmTimerRef.current = null
+    }
+  }
+  const resetConfirming = () => {
+    clearConfirmTimer()
+    setConfirmingClose(false)
+  }
+  useEffect(() => {
+    if (!confirmingClose) {
+      clearConfirmTimer()
+      return
+    }
+    clearConfirmTimer()
+    confirmTimerRef.current = setTimeout(() => {
+      confirmTimerRef.current = null
+      setConfirmingClose(false)
+    }, 3000)
+    return clearConfirmTimer
+  }, [confirmingClose])
+  // 会话 id 变化（同一组件复用于另一条目）时复位确认态
+  useEffect(() => {
+    resetConfirming()
+  }, [session.id])
   const isBackground = useBackgroundSessions((state) => state.ids.includes(session.id))
   // 会话状态点来源（优先级见 sessionStatus.ts：error > waiting-input > streaming > unread > default）
   const unread = useChatStore((state) => state.unreadSessions[session.id] === true)
@@ -134,16 +164,35 @@ export const SessionItem = memo(function SessionItem({
       {background ? (
         <button
           type="button"
-          className={styles.bgClose}
-          aria-label={t('sessionBackgroundClose')}
-          title={t('sessionBackgroundCloseHint')}
+          className={clsx(styles.bgClose, confirmingClose && styles.bgCloseConfirm)}
+          aria-label={
+            confirmingClose
+              ? t('sessionBackgroundCloseConfirmHint')
+              : t('sessionBackgroundClose')
+          }
+          title={
+            confirmingClose
+              ? t('sessionBackgroundCloseConfirmHint')
+              : t('sessionBackgroundCloseHint')
+          }
           data-testid="session-bg-close"
+          data-confirming={confirmingClose ? '1' : '0'}
+          onBlur={resetConfirming}
           onClick={(event) => {
             event.stopPropagation()
-            closeBackgroundSession(session.id)
+            if (!confirmingClose) {
+              setConfirmingClose(true)
+              return
+            }
+            resetConfirming()
+            closeRunningSession(session.id)
           }}
         >
-          <IconCloseOutline16 />
+          {confirmingClose ? (
+            <span className={styles.bgCloseConfirmLabel}>{t('sessionBackgroundCloseConfirm')}</span>
+          ) : (
+            <IconCloseOutline16 />
+          )}
         </button>
       ) : null}
       <div className={styles.action} onClick={(event) => event.stopPropagation()}>

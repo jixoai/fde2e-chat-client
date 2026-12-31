@@ -30,6 +30,8 @@ writeFileSync(
 export * as background from '${root}/src/services/chat/backgroundSessions.ts'
 export * as sessionTools from '${root}/src/services/chat/sessionTools.ts'
 export * as sessionStatus from '${root}/src/services/chat/sessionStatus.ts'
+export * as runningGuard from '${root}/src/services/chat/runningGuard.ts'
+export * as sessionLifecycle from '${root}/src/services/chat/sessionLifecycle.ts'
 export * as host from '${root}/src/services/miniapp/host.ts'
 export * as storage from '${root}/src/services/miniapp/storage.ts'
 export * as manager from '${root}/src/services/miniapp/managerTools.ts'
@@ -136,6 +138,8 @@ const {
   idbMock,
   sessionTools,
   sessionStatus,
+  runningGuard,
+  sessionLifecycle,
   context,
   miniappTools,
   React,
@@ -222,10 +226,10 @@ config.useRuntimeConfig.setState({
   for (const name of sessionTools.SESSION_TOOL_NAMES) {
     assert.ok(names.includes(name), `missing ${name}`)
   }
-  // 工具数：21 trade（零存储本地交易）+ 5 someevents + 14 miniapp + 7 session（5 既有含
-  //       session_request_user_input + session_messages/session_message_get）+ 7 html（chat store 注册）
-  //       + 8 contacts（含 pending/accept/reject）+ 10 dm = 72
-  assert.equal(registry.getRegisteredTools().length, 72, 'tool count 72 (21 trade + 5 events + 14 miniapp + 7 session + 7 html + 8 contacts + 10 dm)')
+  // 工具数：21 trade（零存储本地交易）+ 5 someevents + 16 miniapp（含 suspend/resume）+ 9 session
+  //       （含 session_interrupt/session_resume）+ 7 html（chat store 注册）+ 8 contacts（含 pending/accept/reject）
+  //       + 10 dm = 76
+  assert.equal(registry.getRegisteredTools().length, 76, 'tool count 76 (21 trade + 5 events + 16 miniapp + 9 session + 7 html + 8 contacts + 10 dm)')
   assert.ok(summaries.some((t) => t.name === 'miniapp_list' && t.source === 'custom'))
   console.log('OK 2: 注册表工具清单与 listTools 可见')
 }
@@ -1689,6 +1693,213 @@ module.exports = {
     host.stopAllMiniApps()
   }
   console.log('OK 21: miniapp_run 激活对应会话面板（panelOpen + 切 activeId + 聚焦实例/focusNonce；幂等/失败路径）')
+}
+
+// ---------------------------------------------------------------------------
+// 22. Owner 2026-12-31：session_interrupt / session_resume 工具面 + 错误码
+// ---------------------------------------------------------------------------
+{
+  chatStore.newChat()
+  const srRes = await chatStore.runHostChat('中断恢复会话 IR')
+  assert.equal(srRes.ok, true)
+  const IR = srRes.sessionId
+  host.stopAllMiniApps()
+  host.setMiniAppPanelOpen(false)
+
+  // 非流式：interrupt 返回 interrupted:false + resumable/messageId，不报错
+  const idle = JSON.parse((await registry.executeTool('session_interrupt', { sessionId: IR })).text)
+  assert.equal(idle.ok, true, JSON.stringify(idle))
+  assert.equal(idle.interrupted, false, 'idle interrupt returns interrupted:false')
+  assert.equal(typeof idle.resumable, 'boolean')
+  assert.ok(idle.messageId, 'idle interrupt reports last assistant messageId')
+
+  // 未知会话
+  const nf = JSON.parse((await registry.executeTool('session_interrupt', { sessionId: 'no-such-session' })).text)
+  assert.equal(nf.error, 'SESSION_NOT_FOUND')
+  const rnf = JSON.parse((await registry.executeTool('session_resume', { sessionId: 'no-such-session' })).text)
+  assert.equal(rnf.error, 'SESSION_NOT_FOUND')
+
+  // 错误 messageId → SESSION_NOT_RESUMABLE（带 messageId）
+  const badMsg = JSON.parse((await registry.executeTool('session_resume', { sessionId: IR, messageId: 'msg-nope' })).text)
+  assert.equal(badMsg.error, 'SESSION_NOT_RESUMABLE', JSON.stringify(badMsg))
+  assert.equal(badMsg.messageId, 'msg-nope')
+
+  // 流式中 interrupt → stopped，messageId 报告；settle 后 session_resume 续写成功
+  chatStore.selectSession(IR)
+  fetchMode = 'hold'
+  const holdRes = chatStore.runHostChat('中断目标请求', { sessionId: IR })
+  await new Promise((r) => setTimeout(r, 60))
+  assert.ok(chat.getState().streaming[IR], 'IR is streaming before interrupt')
+  const intr = JSON.parse((await registry.executeTool('session_interrupt', { sessionId: IR })).text)
+  assert.equal(intr.ok, true, JSON.stringify(intr))
+  assert.equal(intr.interrupted, true, 'streaming interrupt returns interrupted:true')
+  assert.ok(intr.messageId, 'interrupt returns messageId')
+  if (streamHold) {
+    try { streamHold.close() } catch {}
+    streamHold = null
+  }
+  await holdRes.catch(() => {})
+  fetchMode = 'ok'
+  await new Promise((r) => setTimeout(r, 80))
+  const irSession = chat.getState().sessionCache[IR]
+  const interruptedMsg = irSession.messages.find((m) => m.id === intr.messageId)
+  assert.ok(interruptedMsg, 'interrupted message exists')
+  assert.equal(interruptedMsg.status, 'stopped', 'interrupted reply settles as stopped')
+
+  // 忙时 resume → SESSION_BUSY
+  fetchMode = 'hold'
+  const busyHold = chatStore.runHostChat('忙时新建回复', { sessionId: IR })
+  await new Promise((r) => setTimeout(r, 40))
+  const busyRes = JSON.parse((await registry.executeTool('session_resume', { sessionId: IR })).text)
+  assert.equal(busyRes.error, 'SESSION_BUSY', JSON.stringify(busyRes))
+  chatStore.stopReply(IR)
+  if (streamHold) {
+    try { streamHold.close() } catch {}
+    streamHold = null
+  }
+  await busyHold.catch(() => {})
+  fetchMode = 'ok'
+  await new Promise((r) => setTimeout(r, 80))
+
+  // 恢复 stopped 回复：缺省 messageId 取可见路径末条助手消息
+  const resumed = JSON.parse((await registry.executeTool('session_resume', { sessionId: IR })).text)
+  assert.equal(resumed.ok, true, JSON.stringify(resumed))
+  assert.equal(resumed.resumed, true)
+  assert.equal(resumed.sessionId, IR)
+  await new Promise((r) => setTimeout(r, 150))
+  const afterResume = chat.getState().sessionCache[IR].messages.find((m) => m.id === resumed.messageId)
+  assert.ok(afterResume, 'resumed message present')
+  assert.notEqual(afterResume.status, 'stopped', 'resumed reply is no longer stopped (streamed again)')
+  assert.equal(afterResume.status, 'done', 'resumed reply finishes done (no tool calls, end_turn)')
+  assert.ok(Object.keys(chat.getState().streaming).length === 0, 'resume stream finished')
+
+  // 完成后再次 resume → SESSION_NOT_RESUMABLE（done 且 stopReason 非 max_tokens）
+  const again = JSON.parse((await registry.executeTool('session_resume', { sessionId: IR })).text)
+  assert.equal(again.error, 'SESSION_NOT_RESUMABLE', JSON.stringify(again))
+
+  // 工具面 iframe 一律 FORBIDDEN
+  for (const name of ['session_interrupt', 'session_resume']) {
+    const outcome = await registry.executeTool(name, { sessionId: IR }, { iframe: true, instanceId: 'i' })
+    assert.equal(outcome.ok, false, `${name} rejected for iframe`)
+    assert.equal(outcome.error, 'FORBIDDEN', `${name} FORBIDDEN for iframe`)
+  }
+  console.log('OK 22: session_interrupt / session_resume（中断落 stopped、续写完成、错误码与 iframe FORBIDDEN）')
+}
+
+// ---------------------------------------------------------------------------
+// 23. Owner 2026-12-31：beforeunload 守卫纯函数 + closeRunningSession choke point
+// ---------------------------------------------------------------------------
+{
+  // 23a. 纯函数 shouldWarnBeforeUnload：无运行内容不拦截；流式或非 suspended 实例时拦截；仅 suspended 不拦截
+  assert.equal(runningGuard.shouldWarnBeforeUnload({ streamingIds: [], instances: [] }), false, 'idle → no warn')
+  assert.equal(runningGuard.shouldWarnBeforeUnload({ streamingIds: ['s1'], instances: [] }), true, 'streaming → warn')
+  assert.equal(
+    runningGuard.shouldWarnBeforeUnload({ streamingIds: [], instances: [{ status: 'loading' }] }),
+    true,
+    'running miniapp → warn'
+  )
+  assert.equal(
+    runningGuard.shouldWarnBeforeUnload({ streamingIds: [], instances: [{ status: 'ready' }] }),
+    true,
+    'ready miniapp → warn'
+  )
+  assert.equal(
+    runningGuard.shouldWarnBeforeUnload({ streamingIds: [], instances: [{ status: 'suspended' }] }),
+    false,
+    'suspended-only → no warn'
+  )
+  assert.equal(
+    runningGuard.shouldWarnBeforeUnload({ streamingIds: [], instances: [{ status: 'suspended' }, { status: 'ready' }] }),
+    true,
+    'suspended + running → warn'
+  )
+  // handler 语义：设置 preventDefault + returnValue=''；无运行内容不设置
+  const makeEvent = () => ({
+    defaultPrevented: false,
+    returnValue: undefined,
+    preventDefault() { this.defaultPrevented = true },
+  })
+  chatStore.newChat()
+  const rgRes = await chatStore.runHostChat('守卫会话 RG')
+  assert.equal(rgRes.ok, true)
+  const RG = rgRes.sessionId
+  host.stopAllMiniApps()
+  let event = makeEvent()
+  const idleRet = runningGuard.createBeforeUnloadHandler()(event)
+  assert.equal(idleRet, undefined, 'idle handler returns undefined')
+  assert.equal(event.defaultPrevented, false, 'idle handler does not preventDefault')
+  assert.equal(event.returnValue, undefined, 'idle handler leaves returnValue untouched')
+
+  fetchMode = 'hold'
+  const holdRg = chatStore.runHostChat('流式会话 RG', { sessionId: RG })
+  await new Promise((r) => setTimeout(r, 40))
+  assert.ok(chat.getState().streaming[RG], 'RG streaming')
+  event = makeEvent()
+  const warnRet = runningGuard.createBeforeUnloadHandler()(event)
+  assert.equal(warnRet, '', 'running handler returns ""')
+  assert.equal(event.defaultPrevented, true, 'running handler preventDefault')
+  assert.equal(event.returnValue, '', 'running handler sets returnValue = ""')
+  // 运行中小程序也触发（即使无流式）
+  chatStore.stopReply(RG)
+  if (streamHold) {
+    try { streamHold.close() } catch {}
+    streamHold = null
+  }
+  await holdRg.catch(() => {})
+  fetchMode = 'ok'
+  await new Promise((r) => setTimeout(r, 80))
+  assert.equal(Object.keys(chat.getState().streaming).length, 0, 'no streaming after stop')
+  event = makeEvent()
+  assert.equal(runningGuard.createBeforeUnloadHandler()(event), undefined, 'idle again → no warn')
+  const runRg = await host.runMiniAppInSession('guard-app', RG, { record: { id: 'guard-app', name: 'g', html: '', injectedHtml: '', originalHash: 'h', injectedHash: 'h', runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 } })
+  assert.equal(runRg.ok, true)
+  event = makeEvent()
+  assert.equal(runningGuard.createBeforeUnloadHandler()(event), '', 'running miniapp → warn')
+  assert.equal(event.defaultPrevented, true)
+  // 仅挂起 → 不拦截（suspended 不占运行资源）
+  await host.suspendMiniAppInstance(runRg.instanceId)
+  assert.equal(host.getInstance(runRg.instanceId)?.status, 'suspended', 'instance suspended')
+  event = makeEvent()
+  assert.equal(runningGuard.createBeforeUnloadHandler()(event), undefined, 'suspended-only → no warn')
+  host.stopMiniAppInstance(runRg.instanceId)
+
+  // 23b. closeRunningSession：停回复 + 停小程序 + dismissed；返回 {stoppedReply, stoppedApps}
+  chatStore.newChat()
+  const crRes = await chatStore.runHostChat('关闭运行中会话 CR')
+  assert.equal(crRes.ok, true)
+  const CR = crRes.sessionId
+  host.stopAllMiniApps()
+  background.pinBackgroundSession(CR)
+  const ra = await host.runMiniAppInSession('close-a', CR, { record: { id: 'close-a', name: 'a', html: '', injectedHtml: '', originalHash: 'ha', injectedHash: 'ha', runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 } })
+  const rb = await host.runMiniAppInSession('close-b', CR, { record: { id: 'close-b', name: 'b', html: '', injectedHtml: '', originalHash: 'hb', injectedHash: 'hb', runtimeVersion: 2, originalBytes: 1, createdAt: 0, updatedAt: 0 } })
+  assert.equal(ra.ok, true)
+  assert.equal(rb.ok, true)
+  assert.equal(host.getSessionRunningCount(CR), 2)
+  fetchMode = 'hold'
+  const closeHold = chatStore.runHostChat('关闭目标流式', { sessionId: CR })
+  await new Promise((r) => setTimeout(r, 60))
+  assert.ok(chat.getState().streaming[CR], 'CR streaming before closeRunningSession')
+  const result = sessionLifecycle.closeRunningSession(CR)
+  assert.equal(result.stoppedReply, true, 'closeRunningSession reports stoppedReply=true')
+  assert.equal(result.stoppedApps, 2, 'closeRunningSession stops 2 miniapps')
+  assert.equal(host.getSessionRunningCount(CR), 0, 'all miniapps stopped')
+  assert.equal(background.isBackgroundSession(CR), false, 'removed from running section')
+  assert.equal(background.useBackgroundSessions.getState().dismissed.has(CR), true, 'marked dismissed')
+  if (streamHold) {
+    try { streamHold.close() } catch {}
+    streamHold = null
+  }
+  await closeHold.catch(() => {})
+  fetchMode = 'ok'
+  await new Promise((r) => setTimeout(r, 80))
+  assert.equal(Object.keys(chat.getState().streaming).length, 0, 'streaming cleared')
+  const closeMsg = chat.getState().sessionCache[CR].messages.at(-1)
+  assert.equal(closeMsg?.role, 'assistant')
+  assert.equal(closeMsg?.status, 'stopped', 'reply settled as stopped')
+  // 不存在的会话：幂等空操作
+  const empty = sessionLifecycle.closeRunningSession('no-such-session-close')
+  assert.deepEqual(empty, { stoppedReply: false, stoppedApps: 0 })
+  console.log('OK 23: beforeunload 守卫纯函数/handler + closeRunningSession 停回复/停小程序/dismissed')
 }
 
 globalThis.fetch = baseFetch

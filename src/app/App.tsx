@@ -28,6 +28,7 @@ import {
 import { showToast } from '../components/base/toastState.js'
 import { setMiniAppPanelOpen, stopAllMiniApps, useMiniApp } from '../services/miniapp/host.js'
 import { resetBackgroundSessions } from '../services/chat/backgroundSessions.js'
+import { useBeforeUnloadGuard } from '../services/chat/runningGuard.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
 import { closeSearchPanel } from '../components/search/searchPanelState.js'
 import { SessionView } from '../components/session/SessionView.js'
@@ -106,6 +107,8 @@ export const App = () => {
   const oidcMountedRef = useRef(true)
 
   usePreventPageScroll(isMobile)
+  // 有流式回复或运行中小程序时 beforeunload 原生离开确认；无运行内容不拦截
+  useBeforeUnloadGuard()
 
   useEffect(() => {
     document.documentElement.lang = locale
