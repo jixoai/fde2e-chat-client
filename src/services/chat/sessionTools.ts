@@ -294,18 +294,19 @@ export const createSessionTools = (): WebMcpTool[] => [
       const wasStreaming = Object.prototype.hasOwnProperty.call(state.streaming, sessionId)
       const path = (await chatStore.getVisibleSessionMessages(sessionId)) ?? []
       const last = path.at(-1)
-      const lastAssistant = [...path].reverse().find((message) => message.role === 'assistant')
+      // 与 design §3 对齐：messageId 仅取「当前可见路径末条 assistant」（即 session_resume 默认目标）；
+      // 末条是 user/空路径时不返回 messageId，resumable 与 messageId 口径一致。
+      const lastAssistant = last?.role === 'assistant' ? last : undefined
       if (wasStreaming) {
         chatStore.stopReply(sessionId)
-        const messageId = lastAssistant?.id ?? last?.id
         return {
           ok: true,
           sessionId,
           interrupted: true,
-          ...(messageId ? { messageId } : {}),
+          ...(lastAssistant ? { messageId: lastAssistant.id } : {}),
         }
       }
-      const resumable = last?.role === 'assistant' && canContinueReply(last)
+      const resumable = lastAssistant !== undefined && canContinueReply(lastAssistant)
       return {
         ok: true,
         sessionId,

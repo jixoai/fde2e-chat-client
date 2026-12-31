@@ -675,3 +675,11 @@ export const IconRecallOutline16 = () => (
     />
   </svg>
 )
+
+/** 挂起/暂停：双竖条（单色 16px currentColor；lucide pause 风格） */
+export const IconPauseOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect x="3.5" y="2.5" width="3" height="11" rx="1" fill="currentColor" />
+    <rect x="9.5" y="2.5" width="3" height="11" rx="1" fill="currentColor" />
+  </svg>
+)

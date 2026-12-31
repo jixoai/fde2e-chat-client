@@ -317,7 +317,9 @@ const ToolsTab = () => {
   const activeId = useMiniApp((state) => state.activeId)
   const status = useMiniApp((state) => state.status)
   const actions = useMiniApp((state) => state.actions)
-  const openApp = !!activeId && status !== 'closed'
+  // P2-2：suspended 无 iframe 不可调工具 → 按「未打开」处理并提示先恢复
+  const suspended = status === 'suspended'
+  const openApp = !!activeId && status !== 'closed' && !suspended
   const toolOptions = useMemo(() => {
     const dom = HTML_TOOL_NAMES.map((name) => ({ value: name, label: name, description: '' }))
     const semantic = actions.map((action) => ({
@@ -446,7 +448,7 @@ const ToolsTab = () => {
     <div className={styles.section}>
       <section className={styles.toolSection}>
         <h3 className={styles.sectionTitle}>{t('miniAppDebugToolSection')}</h3>
-        {!openApp ? <div className={styles.hint}>{t('miniAppDebugToolNoApp')}</div> : null}
+        {!openApp ? <div className={styles.hint}>{suspended ? t('miniAppDebugToolSuspended') : t('miniAppDebugToolNoApp')}</div> : null}
         <label className={styles.fieldLabel} htmlFor="miniapp-debug-tool-select">
           {t('miniAppDebugToolSelectLabel')}
         </label>

@@ -395,8 +395,9 @@ export const setActiveMiniAppSession = (sessionId: string | null): void => {
     return
   }
   const list = getSessionInstances(sessionId)
-  if (lastFocusedInstanceId && !list.some((item) => item.instanceId === lastFocusedInstanceId)) {
-    setFocusedInstanceId(list[list.length - 1]?.instanceId ?? null)
+  // P2-1/P2-3：切会话聚焦回退排除 suspended（挂起实例无 iframe 不可操作，不应成为默认工具目标）
+  if (!lastFocusedInstanceId || !list.some((item) => item.instanceId === lastFocusedInstanceId && item.status !== 'suspended')) {
+    setFocusedInstanceId(pickFallbackFocused(undefined, sessionId))
   }
   syncLegacyToActive()
 }
@@ -421,9 +422,13 @@ const patchInstanceState = (
           return item
         }
         changed = true
-        // 显式 undefined 的字段删除（挂起恢复时清 screenshot/suspendedAt，不保留空键）
+        // P2-10：仅删除 patch 中「显式传 undefined」的键（挂起恢复时清 screenshot/suspendedAt），
+        // 其余既有字段一律保留（避免未来 patch 传 undefined 表示 no-op 时误删字段）
+        const clearedKeys = new Set(
+          Object.keys(patch).filter((key) => (patch as Record<string, unknown>)[key] === undefined)
+        )
         const merged = Object.fromEntries(
-          Object.entries({ ...item, ...patch }).filter(([, value]) => value !== undefined)
+          Object.entries({ ...item, ...patch }).filter(([key]) => !clearedKeys.has(key))
         ) as unknown as MiniAppInstance
         updated = merged
         return updated
@@ -463,7 +468,8 @@ const syncLegacyFromInstance = (instance: MiniAppInstance | null): void => {
 
 /**
  * 选当前镜像实例：仅在存在活跃会话时，从其运行实例中选最近聚焦的（lastFocusedInstanceId
- * 属于该会话）否则会话最后一个；无活跃会话时返回 null（不回退到其它会话的旧实例，P2-9）。
+ * 属于该会话且非 suspended）否则会话最后一个非 suspended 实例；无活跃会话时返回 null
+ * （不回退到其它会话的旧实例，P2-9）。
  */
 const currentMirrorInstance = (): MiniAppInstance | null => {
   if (!activeSessionId) {
@@ -474,12 +480,21 @@ const currentMirrorInstance = (): MiniAppInstance | null => {
     return null
   }
   if (lastFocusedInstanceId) {
-    const focused = list.find((item) => item.instanceId === lastFocusedInstanceId)
+    const focused = list.find(
+      (item) => item.instanceId === lastFocusedInstanceId && item.status !== 'suspended'
+    )
     if (focused) {
       return focused
     }
   }
-  return list[list.length - 1] ?? null
+  // 回退取最后一个非 suspended 实例（挂起实例无 iframe，不应成为默认工具目标）
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const candidate = list[i]
+    if (candidate && candidate.status !== 'suspended') {
+      return candidate
+    }
+  }
+  return null
 }
 
 /**
@@ -547,11 +562,15 @@ export const activateMiniAppSessionPanel = async (
   requestMiniAppFocus(instanceId)
 }
 
-const pickFallbackFocused = (excludeId?: string): string | null => {
-  if (!activeSessionId) {
+/**
+ * 选一个可聚焦的实例（回退聚焦用）：排除 `excludeId` 与 `suspended` 实例（挂起无 iframe 不可操作），
+ * 限定 `sessionId`（缺省当前活跃会话）。无候选返回 null。
+ */
+const pickFallbackFocused = (excludeId?: string, sessionId: string | null = activeSessionId): string | null => {
+  if (!sessionId) {
     return null
   }
-  const candidates = getSessionInstances(activeSessionId).filter(
+  const candidates = getSessionInstances(sessionId).filter(
     (item) => item.status !== 'suspended' && item.instanceId !== excludeId
   )
   return candidates[candidates.length - 1]?.instanceId ?? null
@@ -693,8 +712,14 @@ export const runMiniAppInSession = async (
     // 同会话幂等重开也要恢复后台运行（清除手动关闭 dismissed）；仅命中已存在实例时触发
     noteSessionMiniApp(targetSessionId)
     if (existing.status === 'suspended') {
-      // Owner 2026-12-31：再次 run 挂起实例 = 等价恢复（重新装载记录并重启），不返回死实例
-      await resumeMiniAppInstance(existing.instanceId)
+      // Owner 2026-12-31：再次 run 挂起实例 = 等价恢复（重新装载记录并重启），不返回死实例。
+      // P1-2 复核：恢复失败（record 已删除 MINIAPP_NOT_FOUND 等）不得返回假成功——移除该悬挂条目并
+      // 按 runMiniAppInSession 既有失败形状返回 {ok:false, code, message}；再走下方正常新建路径。
+      const resumed = await resumeMiniAppInstance(existing.instanceId)
+      if (!resumed.ok) {
+        stopMiniAppInstance(existing.instanceId)
+        return { ok: false, code: resumed.code, message: resumed.message }
+      }
     }
     if (activeSessionId === targetSessionId) {
       setFocusedInstanceId(existing.instanceId)
@@ -1165,7 +1190,8 @@ const resolveTargetInstanceId = (opts: RequestMiniAppToolOptions): string | null
   const explicitSession = typeof opts.sessionId === 'string' && opts.sessionId ? opts.sessionId : null
   const sessionId = explicitSession ?? activeSessionId
   if (opts.appId) {
-    const pool = getRunningInstances()
+    // suspended 实例无 iframe 不可操作，默认路由只从可操作实例中选
+    const pool = getRunningInstances().filter((item) => item.status !== 'suspended')
     const candidates = pool.filter((item) => item.appId === opts.appId)
     if (sessionId) {
       const inSession = candidates.filter((item) => item.sessionId === sessionId)
@@ -1186,8 +1212,8 @@ const resolveTargetInstanceId = (opts: RequestMiniAppToolOptions): string | null
     const mirror = currentMirrorInstance()
     return mirror?.instanceId ?? null
   }
-  // 显式指定了非活跃会话：优先该会话内的聚焦实例，否则会话末尾实例
-  const list = getSessionInstances(sessionId)
+  // 显式指定了非活跃会话：优先该会话内的聚焦实例，否则该会话末尾非 suspended 实例
+  const list = getSessionInstances(sessionId).filter((item) => item.status !== 'suspended')
   if (list.length === 0) {
     return null
   }

@@ -1777,6 +1777,40 @@ module.exports = {
   const again = JSON.parse((await registry.executeTool('session_resume', { sessionId: IR })).text)
   assert.equal(again.error, 'SESSION_NOT_RESUMABLE', JSON.stringify(again))
 
+  // P2-4（复核）：messageId 仅在可见路径末条为 assistant 时给出，与 resumable 口径一致
+  {
+    const userOnlySession = 'user-only-session'
+    chatStore.useChatStore.setState((state) => ({
+      sessions: [
+        ...state.sessions.filter((item) => item.id !== userOnlySession),
+        { id: userOnlySession, title: 'user-only', createdAt: Date.now(), updatedAt: Date.now() },
+      ],
+      sessionCache: {
+        ...state.sessionCache,
+        [userOnlySession]: {
+          id: userOnlySession,
+          title: 'user-only',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          messages: [
+            { id: 'u-only-1', role: 'user', content: 'only user', files: [], createdAt: Date.now() },
+          ],
+          rootMessageId: undefined,
+        },
+      },
+    }))
+    const userOnly = JSON.parse((await registry.executeTool('session_interrupt', { sessionId: userOnlySession })).text)
+    assert.equal(userOnly.ok, true, JSON.stringify(userOnly))
+    assert.equal(userOnly.interrupted, false)
+    assert.equal(userOnly.resumable, false, 'P2-4: last is user → resumable false')
+    assert.equal('messageId' in userOnly, false, 'P2-4: messageId omitted when last visible message is not assistant')
+    const userOnlyResume = JSON.parse((await registry.executeTool('session_resume', { sessionId: userOnlySession })).text)
+    assert.equal(userOnlyResume.error, 'SESSION_NOT_RESUMABLE', 'P2-4: resume on user-only path not resumable')
+    chatStore.useChatStore.setState((state) => ({
+      sessions: state.sessions.filter((item) => item.id !== userOnlySession),
+    }))
+  }
+
   // 工具面 iframe 一律 FORBIDDEN
   for (const name of ['session_interrupt', 'session_resume']) {
     const outcome = await registry.executeTool(name, { sessionId: IR }, { iframe: true, instanceId: 'i' })

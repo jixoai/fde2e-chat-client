@@ -792,6 +792,9 @@ const HTML_EDIT = `<!doctype html>
   assert.ok(!bootHtml.includes('<iframe'), 'bootstrap html has no nested iframe')
   assert.ok(frameHost.frameBootstrapDataUrl('tok-probe-1').startsWith('data:text/html;charset=utf-8,'), 'bootstrap data url prefix')
   // 系统提示词含类手机窗口/竖屏/env 说明
+  assert.ok(store.includes('miniapp_suspend') && store.includes('miniapp_resume'), 'miniAppSystemContext mentions suspend/resume tools')
+  assert.ok(store.includes('该实例已挂起（suspended）'), 'miniAppSystemContext marks suspended instances as non-operable (P2-1)')
+  assert.ok(store.includes("instance.status === 'suspended'") || store.includes("suspendedCount"), 'miniAppSystemContext handles suspended status explicitly')
   assert.ok(store.includes('类手机窗口'), 'miniAppSystemContext mentions phone-like viewport')
   assert.ok(store.includes('FDE2E_HOST.env'), 'miniAppSystemContext mentions FDE2E_HOST.env')
   assert.ok(store.includes('竖屏'), 'miniAppSystemContext mentions portrait adaptation')
@@ -815,14 +818,17 @@ const HTML_EDIT = `<!doctype html>
   }
   assert.equal(manager.MINIAPP_MANAGER_TOOL_NAMES.length, 16, 'MINIAPP_MANAGER_TOOL_NAMES = 16 (14 + suspend/resume)')
   // 挂起槽位 testid / CSS 静态断言
-  for (const id of ['miniapp-suspended', 'miniapp-resume-button', 'miniapp-tab-suspended-dot']) {
+  for (const id of ['miniapp-suspended', 'miniapp-resume-button', 'miniapp-tab-suspended-dot', 'miniapp-suspend-button', 'miniapp-tab-suspend', 'miniapp-split-suspend']) {
     assert.ok(panel.includes(`"${id}"`), `MiniAppPanel missing suspended testid ${id}`)
   }
   assert.ok(panel.includes('resumeMiniAppInstance('), 'resume button calls resumeMiniAppInstance')
+  assert.ok(panel.includes('suspendMiniAppInstance('), 'suspend button calls suspendMiniAppInstance (Owner UI 挂起入口)')
+  assert.ok(panel.includes("t('miniAppSuspend')"), 'suspend button uses i18n miniAppSuspend')
+  assert.ok(panel.includes('IconPauseOutline16'), 'suspend button uses pause icon')
   const panelCssStatic = readFileSync(path.join(root, 'src/components/miniapp/MiniAppPanel.module.css'), 'utf8')
   assert.ok(panelCssStatic.includes('filter: grayscale(1) blur(6px)'), 'suspended shot CSS greyscale + blur')
   assert.ok(panel.includes("t('miniAppResume')"), 'resume button uses i18n miniAppResume')
-  for (const key of ['miniAppResume', 'sessionBackgroundCloseConfirm', 'sessionBackgroundCloseConfirmHint']) {
+  for (const key of ['miniAppResume', 'miniAppSuspend', 'miniAppSuspendHint', 'sessionBackgroundCloseConfirm', 'sessionBackgroundCloseConfirmHint', 'miniAppDebugToolSuspended']) {
     assert.ok(zh.includes(`${key}:`) && en.includes(`${key}:`), `i18n key ${key} present in zh+en`)
   }
   // tool_result 多模态：reply.ts 输出 image block；store 写入 resultImages
@@ -1815,6 +1821,53 @@ const HTML_EDIT = `<!doctype html>
   })
   assert.equal(fifth.ok, false)
   assert.equal(fifth.code, 'MINIAPP_LIMIT_REACHED', 'suspended instances occupy the 4 slots')
+  host.stopAllMiniApps()
+  // P1-2（复核）：run 命中 suspended 且恢复失败（record 已丢失 → MINIAPP_NOT_FOUND）必须返回 ok:false，
+  // 不得假成功；且移除该悬挂条目（不残留 suspended 幽灵）
+  const ghostId = 'ghost-suspended-1'
+  host.useMiniApp.setState((state) => ({
+    instances: {
+      ...state.instances,
+      [suspendSession]: [
+        ...(state.instances[suspendSession] ?? []),
+        {
+          instanceId: ghostId,
+          appId: 'ghost-app',
+          sessionId: suspendSession,
+          status: 'suspended',
+          title: '',
+          actions: [],
+          state: null,
+          error: null,
+          suspendedAt: Date.now(),
+        },
+      ],
+    },
+  }))
+  assert.equal(host.getSessionRunningCount(suspendSession), 1, 'precondition: ghost suspended instance present')
+  const ghostRun = await host.runMiniAppInSession('ghost-app', suspendSession, {
+    record: { ...record, id: 'ghost-app', name: 'ghost-app' },
+  })
+  assert.equal(ghostRun.ok, false, 'P1-2: run on suspended with missing record returns ok:false (no false success)')
+  assert.equal(ghostRun.code, 'MINIAPP_NOT_FOUND', 'P1-2: failure code propagated from resumeMiniAppInstance')
+  assert.ok(typeof ghostRun.message === 'string' && ghostRun.message.length > 0, 'P1-2: failure message present')
+  assert.equal('instanceId' in ghostRun, false, 'P1-2: failed result does not claim instanceId success shape')
+  assert.equal(host.getInstance(ghostId), undefined, 'P1-2: failed suspended entry removed (no ghost left)')
+  assert.equal(host.getSessionRunningCount(suspendSession), 0, 'P1-2: session instance count back to 0')
+  // P2-1/P2-3：聚焦回退排除 suspended——仅剩 suspended 实例时 currentMirror/getOpenMiniApp 为 null
+  const onlySusp = await host.runMiniAppInSession('only-susp', suspendSession, {
+    record: { ...record, id: 'only-susp', name: 'only-susp' },
+  })
+  assert.equal(onlySusp.ok, true)
+  await host.suspendMiniAppInstance(onlySusp.instanceId)
+  assert.equal(host.getInstance(onlySusp.instanceId)?.status, 'suspended')
+  assert.equal(host.getOpenMiniApp(), null, 'P2-1: only suspended instances → getOpenMiniApp null (no dead target)')
+  assert.equal(host.getFocusedMiniAppInstanceId(), null, 'P2-3: focus fallback excludes suspended → null')
+  // 切会话后聚焦回退也排除 suspended：在两个会话间切换，仅 suspended 的会话不回退挂起实例
+  host.setActiveMiniAppSession(null)
+  host.setActiveMiniAppSession(suspendSession)
+  assert.equal(host.getFocusedMiniAppInstanceId(), null, 'P2-3: setActiveMiniAppSession fallback excludes suspended')
+  assert.equal(host.getOpenMiniApp(), null, 'P2-3: no mirror for suspended-only session')
   host.stopAllMiniApps()
   host.setActiveMiniAppSession(null)
   console.log('OK 10: miniapp_suspend/miniapp_resume 工具面（suspended 状态、list_running、幂等恢复、stop 移除、未知实例错误、挂起占槽位）')

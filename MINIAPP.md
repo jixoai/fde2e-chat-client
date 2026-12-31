@@ -314,7 +314,19 @@ HTML/DOM tool results are marked untrusted and clamped to 8 KB.
   sets status `loading` and clears screenshot/`suspendedAt` (`loading → ready` as the fresh
   iframe loads — a restart, not a resume of old memory). `runMiniAppInSession` / `miniapp_run`
   hitting an existing suspended instance resume it instead of returning a dead instance;
+  if that resume fails (e.g. the record was deleted → `MINIAPP_NOT_FOUND`) the suspended
+  entry is removed and the run returns `{ok:false, code, message}` (no false success).
   `stopMiniAppInstance` / `miniapp_stop` still remove a suspended instance.
+  **UI suspend entry** (Owner 2026-12-31 / review P1-1): the panel has a "Pause" button —
+  header action `[data-testid="miniapp-suspend-button"]` for the selected instance, plus a
+  per-instance button on each tab (`[data-testid="miniapp-tab-suspend"]`) and split cell
+  (`[data-testid="miniapp-split-suspend"]`) — i18n `miniAppSuspend` (zh「挂起」/ en `Pause`)
+  with `miniAppSuspendHint`, `IconPauseOutline16`; clicking it calls
+  `suspendMiniAppInstance(instance.instanceId)` (disabled while busy / already suspended) and
+  the slot switches to the suspended placeholder + Run button. Default routing/focus fallback
+  (`currentMirrorInstance`, `setActiveMiniAppSession`, `pickFallbackFocused`,
+  `resolveTargetInstanceId`) excludes `suspended` instances, and the AI system prompt marks
+  suspended instances as non-operable (use `miniapp_resume` first).
 - **Session status dot** (`SessionItem`, single dot at the row lead):
   `default` brand blue (blue in the Running section); `streaming` breathing blue while
   the AI is streaming (disabled under `prefers-reduced-motion: reduce`);

@@ -46,7 +46,7 @@ if (!existsSync(chromePath)) {
 mkdirSync(shotDir, { recursive: true })
 mkdirSync(responsiveShotDir, { recursive: true })
 const PORT = Number(process.env.MINIAPP_LAYOUT_PROBE_PORT ?? 13692)
-const CDP_PORT = Number(process.env.MINIAPP_LAYOUT_CDP_PORT ?? 9342)
+const CDP_PORT = Number(process.env.MINIAPP_LAYOUT_PROBE_CDP_PORT ?? process.env.MINIAPP_LAYOUT_CDP_PORT ?? 9342)
 const ORIGIN = `http://127.0.0.1:${PORT}`
 const distDir = path.join(root, 'dist')
 
@@ -80,6 +80,7 @@ const json = (res, code, body) => {
   res.end(JSON.stringify(body))
 }
 
+const heldStreamResponses = new Set()
 const server = createServer((req, res) => {
   const url = new URL(req.url ?? '/', ORIGIN)
   const pathname = url.pathname
@@ -126,24 +127,45 @@ const server = createServer((req, res) => {
     return json(res, 200, { data: [{ id: 'mock-model', display_name: 'Mock Model' }] })
   }
   if (pathname.endsWith('/v1/messages') && req.method === 'POST') {
-    // SSE 回复（带 usage，供状态栏上下文浮层断言）
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      Connection: 'keep-alive',
+    let bodyText = ''
+    req.on('data', (chunk) => { bodyText += chunk })
+    req.on('end', () => {
+      let lastUserText = bodyText
+      try {
+        const parsed = JSON.parse(bodyText)
+        const messages = Array.isArray(parsed.messages) ? parsed.messages : []
+        const lastUser = [...messages].reverse().find((m) => m && m.role === 'user')
+        if (lastUser) lastUserText = JSON.stringify(lastUser)
+      } catch {}
+      if (lastUserText.includes('流式中关闭探针')) {
+        // SSE 流式回复：发送 message_start/首个文本增量后保持连接（不结束），供「流式中关闭运行中会话」断言
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', Connection: 'keep-alive' })
+        res.write(`event: message\ndata: ${JSON.stringify({ type: 'message_start', message: { id: 'm-hold', model: 'mock-model', usage: {} } })}\n\n`)
+        res.write(`event: message\ndata: ${JSON.stringify({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } })}\n\n`)
+        res.write(`event: message\ndata: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'streaming' } })}\n\n`)
+        heldStreamResponses.add(res)
+        res.on('close', () => heldStreamResponses.delete(res))
+        return
+      }
+      // 普通 SSE 回复（带 usage，供状态栏上下文浮层断言）
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+      })
+      const frames = [
+        { type: 'message_start', message: { id: 'm-probe', model: 'mock-model', usage: { input_tokens: 120, cache_creation_input_tokens: 30, cache_read_input_tokens: 40, output_tokens: 0 } } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '你好，我是测试回复。' } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { input_tokens: 120, cache_creation_input_tokens: 30, cache_read_input_tokens: 40, output_tokens: 25 } },
+        { type: 'message_stop' },
+      ]
+      for (const frame of frames) {
+        res.write(`event: message\ndata: ${JSON.stringify(frame)}\n\n`)
+      }
+      res.end()
     })
-    const frames = [
-      { type: 'message_start', message: { id: 'm-probe', model: 'mock-model', usage: { input_tokens: 120, cache_creation_input_tokens: 30, cache_read_input_tokens: 40, output_tokens: 0 } } },
-      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
-      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '你好，我是测试回复。' } },
-      { type: 'content_block_stop', index: 0 },
-      { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { input_tokens: 120, cache_creation_input_tokens: 30, cache_read_input_tokens: 40, output_tokens: 25 } },
-      { type: 'message_stop' },
-    ]
-    for (const frame of frames) {
-      res.write(`event: message\ndata: ${JSON.stringify(frame)}\n\n`)
-    }
-    res.end()
     return
   }
   if (pathname.startsWith('/v1/')) {
@@ -301,6 +323,11 @@ const cleanup = async () => {
   try {
     chrome.kill('SIGKILL')
   } catch {}
+  for (const res of heldStreamResponses) {
+    try { res.end() } catch {}
+  }
+  heldStreamResponses.clear()
+  try { server.closeAllConnections?.() } catch {}
   await new Promise((resolve) => server.close(resolve))
   await sleep(200)
   rmSync(tmpRoot, { recursive: true, force: true })
@@ -959,12 +986,32 @@ try {
   assert.equal(beforeUnloadRunning.prevented, true, '运行中小程序时 beforeunload 触发 preventDefault')
   assert.equal(beforeUnloadRunning.dispatched, false, 'beforeunload 被取消（dispatchEvent false）')
 
-  // 通过 WebMCP miniapp_suspend 挂起选中实例
-  const suspendOutcome = await evaluate(
-    `document.modelContext.executeTool('miniapp_suspend', { instanceId: ${JSON.stringify(suspendTarget.instanceId)} }).then((r) => r ?? null, (e) => ({ error: String(e) }))`
+  // P1-1 复核：UI 挂起入口——header 挂起按钮（选中实例）+ 每个 tab 的挂起按钮存在
+  const suspendButtons = await evaluate(`(() => {
+    const header = document.querySelector('[data-testid="miniapp-suspend-button"]');
+    const tabs = [...document.querySelectorAll('[data-testid="miniapp-tab-suspend"]')];
+    return {
+      header: Boolean(header),
+      headerAria: header ? header.getAttribute('aria-label') : '',
+      headerTitle: header ? header.getAttribute('title') : '',
+      tabCount: tabs.length,
+      tabAria: tabs[0] ? tabs[0].getAttribute('aria-label') : '',
+      disabled: header ? header.disabled : null,
+    };
+  })()`)
+  assert.equal(suspendButtons.header, true, '挂起按钮（header data-testid="miniapp-suspend-button"）存在')
+  assert.ok(suspendButtons.headerAria.includes('挂起') || suspendButtons.headerAria.includes('Pause'), `挂起按钮 aria-label (${suspendButtons.headerAria})`)
+  assert.ok(suspendButtons.headerTitle.length > 0, '挂起按钮 title 存在')
+  assert.equal(suspendButtons.tabCount, 2, '每个实例 tab 均有挂起按钮')
+  assert.ok(suspendButtons.tabAria.includes('挂起') || suspendButtons.tabAria.includes('Pause'), `tab 挂起按钮 aria-label (${suspendButtons.tabAria})`)
+  assert.equal(suspendButtons.disabled, false, '就绪实例挂起按钮可点击')
+  // 真实点击挂起按钮（非工具注入）触发挂起：先截屏（异步 PNG）→ 释放 iframe → suspended 占位
+  await clickTestId('miniapp-suspend-button')
+  await waitFor(
+    `Boolean(document.querySelector('[data-testid="miniapp-suspended"]'))`,
+    20_000,
+    'suspended placeholder rendered after clicking UI suspend button'
   )
-  assert.ok(suspendOutcome && suspendOutcome.ok === true, `miniapp_suspend 工具成功: ${JSON.stringify(suspendOutcome)}`)
-  assert.equal(suspendOutcome.instanceId, suspendTarget.instanceId)
   await waitFor(
     `Boolean(document.querySelector('[data-testid="miniapp-suspended"]'))`,
     10_000,
@@ -1037,7 +1084,52 @@ try {
   assert.ok(resumedState.statuses.includes(`${suspendTarget.instanceId}:ready`), `恢复后状态 ready: ${resumedState.statuses}`)
   shotFiles.push(await screenshot('07-desktop-miniapp-resumed'))
 
-  // 关闭运行中会话双击确认：首次只进入确认态（data-confirming=1，仍运行），第二次才关闭（退出运行中区 + 停小程序）
+  // 保留工具面探针：对另一实例用 WebMCP miniapp_suspend/resume 往返（真实 Chrome）
+  const otherInstanceId = await evaluate(`(() => {
+    const panel = document.querySelector('[data-testid="miniapp-panel"]');
+    const statuses = (panel.getAttribute('data-instance-statuses') || '').split(',');
+    const match = statuses.map((item) => item.split(':')).find((parts) => parts[0] && parts[0] !== ${JSON.stringify(suspendTarget.instanceId)});
+    return match ? match[0] : '';
+  })()`)
+  assert.ok(otherInstanceId, '可解析另一实例 id')
+  const toolSuspend = await evaluate(
+    `document.modelContext.executeTool('miniapp_suspend', { instanceId: ${JSON.stringify(otherInstanceId)} }).then((r) => r ?? null, (e) => ({ error: String(e) }))`
+  )
+  assert.ok(toolSuspend && toolSuspend.ok === true, `工具面 miniapp_suspend 成功: ${JSON.stringify(toolSuspend)}`)
+  assert.equal(toolSuspend.instanceId, otherInstanceId)
+  assert.equal(typeof toolSuspend.screenshot, 'boolean', '工具面 miniapp_suspend 返回 screenshot:boolean')
+  await waitFor(
+    `document.querySelector('[data-testid="miniapp-instance-tab"][data-instance-id="${otherInstanceId}"][data-status="suspended"]')`,
+    15_000,
+    'tool-suspended instance tab status'
+  )
+  const toolResume = await evaluate(
+    `document.modelContext.executeTool('miniapp_resume', { instanceId: ${JSON.stringify(otherInstanceId)} }).then((r) => r ?? null, (e) => ({ error: String(e) }))`
+  )
+  assert.ok(toolResume && toolResume.ok === true, `工具面 miniapp_resume 成功: ${JSON.stringify(toolResume)}`)
+  assert.equal(toolResume.status, 'loading', '工具面 resume 返回 loading（异步 ready）')
+  await waitFor(
+    `document.querySelector('[data-testid="miniapp-instance-tab"][data-instance-id="${otherInstanceId}"][data-status="ready"]')`,
+    20_000,
+    'tool-resumed instance back to ready'
+  )
+  await waitFor(`document.querySelectorAll('[data-testid="miniapp-frame-holder"]').length === 2`, 15_000, 'holders 2 after tool resume')
+
+  // P2-6：让当前会话进入流式回复（mock /v1/messages hold SSE），验证二次关闭后回复落 stopped
+  const sentText = await evaluate(`(() => {
+    const textarea = document.querySelector('textarea');
+    if (!textarea) return false;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(textarea, '流式中关闭探针');
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`)
+  assert.equal(sentText, true, '输入框可写入探针文本')
+  await sleep(150)
+  await clickSelector('button[aria-label="发送"]')
+  await waitFor(`Boolean(document.querySelector('button[aria-label="停止生成"]'))`, 10_000, 'streaming reply started (stop button visible)')
+
+  // 关闭运行中会话双击确认：首次只进入确认态（data-confirming=1，仍运行），第二次才关闭（退出运行中区 + 停小程序 + 停回复）
   await waitFor(`document.querySelector('[data-testid="session-bg-item"] [data-testid="session-bg-close"]')`, 8_000, 'bg close button')
   const closeInfo = await evaluate(`(() => {
     const item = document.querySelector('[data-testid="session-bg-item"]');
@@ -1074,6 +1166,11 @@ try {
   assert.notEqual(firstClick.bg, 'rgba(0, 0, 0, 0)', `确认态按钮有红色背景 (${firstClick.bg})`)
   assert.equal(firstClick.instances, 2, '第一次点击未停止小程序')
   assert.equal(firstClick.holders, 2, '第一次点击未卸载 iframe')
+  assert.equal(
+    await evaluate(`Boolean(document.querySelector('button[aria-label="停止生成"]'))`),
+    true,
+    '第一次点击后流式回复仍在进行（停止按钮仍在）'
+  )
   shotFiles.push(await screenshot('08-session-close-confirming'))
   // 失焦复位：blur 后回到 data-confirming=0
   await evaluate(`(() => {
@@ -1123,6 +1220,22 @@ try {
   assert.equal(afterClose.instances, 0, '关闭运行中会话后小程序实例全部移除')
   assert.equal(afterClose.beforeUnloadPrevented, false, '无运行内容时 beforeunload 不拦截')
   assert.equal(afterClose.beforeUnloadDispatched, true, '无运行内容时 beforeunload 正常放行')
+  // P2-6：第二次点击关闭运行中会话后，该会话的流式回复落 stopped（停止按钮消失、继续生成按钮出现）
+  await waitFor(`!document.querySelector('button[aria-label="停止生成"]')`, 10_000, 'streaming stopped after close')
+  const stoppedReply = await evaluate(`(() => {
+    const buttons = [...document.querySelectorAll('button')].map((el) => el.textContent || '');
+    const continueBtn = buttons.find((text) => text.includes('继续生成') || text.includes('Continue'));
+    const text = document.body.textContent || '';
+    return {
+      continueButton: Boolean(continueBtn),
+      continueText: continueBtn || '',
+      streamedText: text.includes('streaming'),
+      hasStopButton: Boolean(document.querySelector('button[aria-label="停止生成"]')),
+    };
+  })()`)
+  assert.equal(stoppedReply.hasStopButton, false, '关闭运行中会话后流式停止（停止按钮消失）')
+  assert.equal(stoppedReply.continueButton, true, `关闭运行中会话后回复落 stopped（出现「继续生成」按钮：${stoppedReply.continueText}）`)
+  assert.equal(stoppedReply.streamedText, true, '已收到的部分回复文本保留在界面')
   shotFiles.push(await screenshot('09-desktop-after-close'))
 
   // 7) 状态栏上下文信息 + 中屏抽屉（Owner 2026-12-31 需求 10–11）

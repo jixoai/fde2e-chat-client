@@ -17,6 +17,7 @@ import {
   MAX_MINIAPP_PER_SESSION,
   runMiniAppInSession,
   resumeMiniAppInstance,
+  suspendMiniAppInstance,
   setMiniAppNotice,
   setMiniAppPanelOpen,
   stopMiniAppInstance,
@@ -41,6 +42,7 @@ import {
   IconEditOutline16,
   IconLoadingOutline16,
   IconMenuOutline20,
+  IconPauseOutline16,
   IconPlayMediaOutline16,
   IconRefreshOutline16,
   IconUploadOutline14,
@@ -155,6 +157,7 @@ export const MiniAppPanel = () => {
   const focusedInstanceId = useMiniApp((state) => state.focusedInstanceId)
   const focusNonce = useMiniApp((state) => state.focusNonce)
   const [showList, setShowList] = useState(false)
+  const [suspendingId, setSuspendingId] = useState<string | null>(null)
   const [sessionPickerAnchor, setSessionPickerAnchor] = useState<{ top: number; left: number; width: number } | null>(null)
   const [splitView, setSplitView] = useState(() => readStoredSplit())
   const [resizing, setResizing] = useState(false)
@@ -435,6 +438,26 @@ export const MiniAppPanel = () => {
   const appName = (appId: string): string | null =>
     apps.find((app) => app.id === appId)?.name ?? null
 
+  // Owner 2026-12-31 / 复核 P1-1：UI 挂起入口（中断）——调用同一 choke point suspendMiniAppInstance
+  //（先截屏，再释放 iframe/控制器，保留实例为 suspended 并显示占位+「运行」按钮）。
+  const suspendInstance = async (instance: MiniAppInstance) => {
+    if (suspendingId) {
+      return
+    }
+    if (instance.status === 'suspended') {
+      return
+    }
+    setSuspendingId(instance.instanceId)
+    try {
+      const result = await suspendMiniAppInstance(instance.instanceId)
+      if (!result.ok) {
+        setMiniAppNotice({ text: result.message ?? t('miniAppRunFailed', { message: '' }), error: true })
+      }
+    } finally {
+      setSuspendingId(null)
+    }
+  }
+
   const selected = instances.find((item) => item.instanceId === effectiveSelectedId) ?? null
   const selectedRecordName = selected
     ? appName(selected.appId) ?? getInstanceRecord(selected.instanceId)?.name ?? null
@@ -566,6 +589,21 @@ export const MiniAppPanel = () => {
               onClick={toggleSessionPicker}
             >
               <IconMenuOutline20 />
+            </button>
+          ) : null}
+          {showInstances && selected && selected.status !== 'suspended' ? (
+            <button
+              type="button"
+              className={styles.iconButton}
+              aria-label={t('miniAppSuspend')}
+              title={t('miniAppSuspendHint')}
+              data-testid="miniapp-suspend-button"
+              disabled={suspendingId === selected.instanceId}
+              onClick={() => {
+                void suspendInstance(selected)
+              }}
+            >
+              <IconPauseOutline16 />
             </button>
           ) : null}
           {showInstances && selected ? (
@@ -733,6 +771,21 @@ export const MiniAppPanel = () => {
                   <button
                     type="button"
                     className={styles.tabClose}
+                    aria-label={`${t('miniAppSuspend')} ${label}`}
+                    title={t('miniAppSuspendHint')}
+                    data-testid="miniapp-tab-suspend"
+                    data-instance-id={instance.instanceId}
+                    disabled={instance.status === 'suspended' || suspendingId === instance.instanceId}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      void suspendInstance(instance)
+                    }}
+                  >
+                    <IconPauseOutline16 />
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.tabClose}
                     aria-label={`${t('miniAppStop')} ${label}`}
                     title={t('miniAppStop')}
                     data-testid="miniapp-instance-close"
@@ -798,6 +851,21 @@ export const MiniAppPanel = () => {
                           <span className={styles.tabSuspendedDot} aria-hidden="true" />
                         ) : null}
                         <span className={styles.splitCellName}>{label}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.tabClose}
+                        aria-label={`${t('miniAppSuspend')} ${label}`}
+                        title={t('miniAppSuspendHint')}
+                        data-testid="miniapp-split-suspend"
+                        data-instance-id={instance.instanceId}
+                        disabled={instance.status === 'suspended' || suspendingId === instance.instanceId}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          void suspendInstance(instance)
+                        }}
+                      >
+                        <IconPauseOutline16 />
                       </button>
                       <button
                         type="button"
