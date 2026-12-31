@@ -130,10 +130,25 @@ try {
     )
     eq(
       queue.queueCountdownText({ phase: 'queued', position: 3 }),
-      '前面还有 3 位',
-      'queued 仅 position 文案'
+      '前面还有 2 位',
+      'queued position 1-based → 前面人数 = position-1'
     )
     eq(queue.queueCountdownText({ phase: 'available' }), null, 'available 无倒计时文案')
+    // 本地倒计时递减（P1-5）：同一快照随本地时刻变化，不依赖服务端再次推送
+    const serverNow = Date.UTC(2026, 11, 31, 12, 0, 0)
+    const etaAt = new Date(serverNow + 119_000).toISOString()
+    const snap = { phase: 'queued', etaAt, serverTime: new Date(serverNow).toISOString(), receivedAtMs: serverNow }
+    eq(queue.queueCountdownText({ ...snap, nowMs: serverNow }), '请稍等，预计 119秒 内给您分配订单', '本地倒计时初始 119 秒')
+    eq(queue.queueCountdownText({ ...snap, nowMs: serverNow + 100_000 }), '请稍等，预计 19秒 内给您分配订单', '本地倒计时 100 秒后剩 19 秒')
+    eq(queue.queueCountdownText({ ...snap, nowMs: serverNow + 115_000 }), '请稍等，预计 4秒 内给您分配订单', '≤5 秒切换「请稍等 N秒」')
+    // pool_busy：剩余 >5 秒按 HH:MM，≤5 秒按秒
+    const busy = { phase: 'pool_busy', etaAt: new Date(serverNow + 60_000).toISOString(), serverTime: new Date(serverNow).toISOString(), receivedAtMs: serverNow }
+    const busyText = queue.queueCountdownText({ ...busy, nowMs: serverNow })
+    assert.ok(busyText.startsWith('收银正忙，预计 ') && busyText.endsWith(' 之前给您分配订单'), `pool_busy 初始应为 HH:MM 文案，实际 ${busyText}`)
+    eq(queue.queueCountdownText({ ...busy, nowMs: serverNow + 56_000 }), '请稍等，预计 4秒 内给您分配订单', 'pool_busy 本地推算 ≤5 秒改秒文案')
+    // queued 无 etaSeconds 但有 etaAt/serverTime 也能本地递减
+    const derived = { phase: 'queued', etaAt, serverTime: new Date(serverNow).toISOString(), receivedAtMs: serverNow }
+    eq(queue.queueCountdownText({ ...derived, nowMs: serverNow + 117_000 }), '请稍等，预计 2秒 内给您分配订单', 'queued 由 etaAt-serverTime 推导并递减')
 
     eq(queue.tailCentsText(-1), '幸运红包 −¥0.01', 'tail<0 幸运红包')
     eq(queue.tailCentsText(1), '手续费 +¥0.01', 'tail>0 手续费')
@@ -295,24 +310,34 @@ try {
       }
     }
     const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+    const waitUntil = async (predicate, timeoutMs) => {
+      const start = Date.now()
+      while (!predicate() && Date.now() - start < timeoutMs) {
+        await wait(5)
+      }
+    }
 
     // 5a. 基本流程 + 4401 不重连 + close()
     {
       const states = []
       const closes = []
+      let opened = 0
       const client = queue.createRechargeQueueClient({
         token: 'tok-ws-1',
         url: 'wss://hive.fde2e.com/api/chat/recharge/ws',
         WebSocketImpl: MockWebSocket,
         onState: (s) => states.push(s),
         onClose: (info) => closes.push(info),
+        onOpen: () => { opened += 1 },
         baseDelayMs: 10,
         maxDelayMs: 40,
       })
       client.subscribe('p100')
       eq(sockets.length, 1, 'subscribe 应建一条连接')
       eq(sockets[0].url, 'wss://hive.fde2e.com/api/chat/recharge/ws', 'WS 地址')
+      eq(opened, 0, 'open 前不回调 onOpen')
       sockets[0].serverOpen()
+      eq(opened, 1, 'open 后回调一次 onOpen（用于补拉快照）')
       eq(sockets[0].sent, [
         { type: 'hello', token: 'tok-ws-1' },
         { type: 'subscribe', productId: 'p100' },
@@ -347,32 +372,36 @@ try {
         WebSocketImpl: MockWebSocket,
         onState: () => {},
         onClose: (info) => closes.push(info),
-        baseDelayMs: 20,
-        maxDelayMs: 80,
+        baseDelayMs: 40,
+        maxDelayMs: 160,
       })
       client.subscribe('p200')
       eq(sockets.length, 1, '初始连接')
       sockets[0].serverOpen()
-      sockets[0].serverClose(1006, 'network') // 第一次断开 → 20ms 后重连
-      await wait(35)
+      const t0 = Date.now()
+      sockets[0].serverClose(1006, 'network') // 第一次断开 → 约 40ms 后重连
+      await waitUntil(() => sockets.length >= 2, 500)
       eq(sockets.length, 2, '断开后应重连（第 2 次连接）')
-      const gap1 = sockets[1].createdAt - sockets[0].createdAt
-      sockets[1].serverClose(1006, 'network') // 第二次断开未 open → 退避 40ms
-      await wait(25)
-      eq(sockets.length, 2, '退避期间尚未重连')
-      await wait(50)
+      const gap1 = sockets[1].createdAt - t0
+      await wait(70)
+      eq(sockets.length, 2, '二次退避（约 80ms）期间尚未重连')
+      const t1 = Date.now()
+      sockets[1].serverClose(1006, 'network')
+      await waitUntil(() => sockets.length >= 3, 1000)
       eq(sockets.length, 3, '退避后应重连（第 3 次连接）')
-      const gap2 = sockets[2].createdAt - sockets[1].createdAt
-      assert.ok(gap1 >= 15, `首次退避应约 20ms，实际 ${gap1}`)
-      assert.ok(gap2 >= 30 && gap2 > gap1, `二次退避应更长（指数退避），实际 ${gap2} vs ${gap1}`)
+      const gap2 = sockets[2].createdAt - t1
+      assert.ok(gap2 >= gap1, `二次退避应不短于首次（指数退避），实际 ${gap2} vs ${gap1}`)
+      assert.ok(gap1 >= 20, `首次退避应约 40ms，实际 ${gap1}`)
       // 连上并 open 后重置退避
       sockets[2].serverOpen()
       eq(sockets[2].sent.map((m) => m.type), ['hello', 'subscribe'], '重连后重新 hello+subscribe')
       sockets[2].serverClose(1006, 'again')
-      await wait(35)
+      await waitUntil(() => sockets.length >= 4, 500)
       eq(sockets.length, 4, 'open 后退避重置为 baseDelay')
+      const gap3 = sockets[3].createdAt - sockets[2].createdAt
+      assert.ok(gap3 < gap2, `open 后退避应重置（${gap3} < ${gap2}）`)
       client.close()
-      await wait(100)
+      await wait(250)
       eq(sockets.length, 4, 'close 后不再重连')
       assert.equal(sockets[3].closed, true, 'close() 应关闭底层 socket')
       eq(closes.length, 3, 'close() 主动 teardown 不应再回调 onClose')

@@ -270,7 +270,18 @@
 }
 
 .confirmSummary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   font-size: 13px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.confirmProduct {
+  color: var(--dsw-alias-label-primary);
+}
+
+.confirmAmount {
   color: var(--dsw-alias-label-secondary);
 }
 
@@ -407,8 +418,16 @@
 }
 
 .recentMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   font-size: 12px;
   color: var(--dsw-alias-label-tertiary);
+}
+
+.recentAmount,
+.recentTime {
+  white-space: nowrap;
 }
 
 .statusTag {

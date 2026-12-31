@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { useTranslate } from '../../i18n/index.js'
@@ -36,6 +36,14 @@ import { closeHiveAccount, formatBalance, openHiveLogin, useHiveAuthDialog } fro
 import { openTradePanel } from '../trade/tradeUiState.js'
 import { IdentityQrBlock } from '../dm/IdentityQr.js'
 import styles from './HiveAuth.module.css'
+
+const PRODUCT_PAGE_SIZE = 20
+/** 到期后补刷新的最小间隔（毫秒） */
+const EXPIRY_REFRESH_INTERVAL_MS = 2500
+/** WS 状态不符触发现单校验的最小间隔（毫秒） */
+const WS_RECHECK_INTERVAL_MS = 800
+/** expiresAt 到期后对同一订单的最大补刷新次数 */
+const EXPIRY_REFRESH_MAX_ATTEMPTS = 6
 
 /** 价格展示：分 → 元（去掉多余的 .00 尾零，保留两位小数以内）。 */
 const formatPriceYuan = (cents: number): string => {
@@ -93,7 +101,16 @@ const ORDER_STATUS_KEY = {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
 
-/** 从 409/400 的 details 中取出 activeOrder / 手动金额范围。 */
+type ManualState = {
+  product: HiveProduct
+  minCents: number
+  maxCents: number
+  amountText: string
+  replacePending: boolean
+  error: string | null
+}
+
+/** 从 409 的 details 中取出 activeOrder。 */
 const extractActiveOrder = (err: unknown): HiveRechargeOrder | null => {
   if (!(err instanceof HiveApiError) || !isRecord(err.details)) {
     return null
@@ -105,6 +122,7 @@ const extractActiveOrder = (err: unknown): HiveRechargeOrder | null => {
   return null
 }
 
+/** 从 400 的 details 中取出手动金额范围。 */
 const extractManualRange = (err: unknown): { minPayableCents: number; maxPayableCents: number } | null => {
   if (!(err instanceof HiveApiError) || !isRecord(err.details)) {
     return null
@@ -117,6 +135,24 @@ const extractManualRange = (err: unknown): { minPayableCents: number; maxPayable
   return null
 }
 
+const orderDeadlineMs = (order: HiveRechargeOrder | null): { expiresMs: number; recycleMs: number } | null => {
+  if (!order) {
+    return null
+  }
+  const activatedMs = order.activatedAt ? Date.parse(order.activatedAt) : NaN
+  const expiresMs = order.expiresAt
+    ? Date.parse(order.expiresAt)
+    : Number.isFinite(activatedMs)
+      ? activatedMs + 300_000
+      : NaN
+  const recycleMs = order.recycleAt
+    ? Date.parse(order.recycleAt)
+    : Number.isFinite(activatedMs)
+      ? activatedMs + 120_000
+      : expiresMs
+  return { expiresMs, recycleMs }
+}
+
 /** 登录者账户与专属 Magpie Key 状态弹窗（含退出登录/切换账号/充值积分视图）。 */
 export const HiveAccountDialog = () => {
   const t = useTranslate()
@@ -127,6 +163,7 @@ export const HiveAccountDialog = () => {
   const runtime = useRuntimeConfig((state) => state.hiveRuntime)
   const rechargeState = useRuntimeConfig((state) => state.hiveRecharge)
   const token = useHiveSession((state) => state.token)
+  const manualErrorId = useId()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [view, setView] = useState<'account' | 'recharge'>('account')
@@ -137,82 +174,96 @@ export const HiveAccountDialog = () => {
   const [rechargeError, setRechargeError] = useState<string | null>(null)
   const [activeCategory, setActiveCategory] = useState<string | null>(null)
   const [products, setProducts] = useState<HiveProduct[]>([])
-  const [productsTotal, setProductsTotal] = useState(0)
+  const [hasMoreProducts, setHasMoreProducts] = useState(false)
   const [productsLoading, setProductsLoading] = useState(false)
   const [productsLoadingMore, setProductsLoadingMore] = useState(false)
   const [actionBusy, setActionBusy] = useState(false)
   const [activeOrder, setActiveOrder] = useState<HiveRechargeOrder | null>(null)
   const [recentOrders, setRecentOrders] = useState<HiveRechargeOrder[]>([])
   const [confirm, setConfirm] = useState<{ product: HiveProduct; order: HiveRechargeOrder | null } | null>(null)
-  const [manual, setManual] = useState<{
-    product: HiveProduct
-    minCents: number
-    maxCents: number
-    amountText: string
-    replacePending: boolean
-    error: string | null
-  } | null>(null)
+  const [manual, setManual] = useState<ManualState | null>(null)
   const [watchInfo, setWatchInfo] = useState<{ productId: string; product: HiveProduct | null } | null>(null)
-  const [wsState, setWsState] = useState<RechargeState | null>(null)
+  const [wsState, setWsState] = useState<(RechargeState & { receivedAtMs?: number }) | null>(null)
   const [wsAuthFailed, setWsAuthFailed] = useState(false)
   const [nowMs, setNowMs] = useState(() => Date.now())
 
-  // 在途请求/异步结果序号：关闭弹窗/切换账号后忽略迟到结果
-  const seqRef = useRef(0)
+  // 异步结果守卫：关闭弹窗/切换账号/重置时递增 epoch，迟到的旧结果一律丢弃
+  const epochRef = useRef(0)
+  // 当前下单/取消动作序号
+  const actionSeqRef = useRef(0)
+  const productsReqRef = useRef(0)
+  const currentReqRef = useRef(0)
+  const recentReqRef = useRef(0)
+  const wsRecheckAtRef = useRef(0)
   // 同一商品选品期间复用同一幂等键
   const idemRef = useRef<{ key: string; keyTag: string } | null>(null)
-  // 已到 expiresAt 触发过的补刷新订单 id，避免每秒重复请求
-  const expiryRefreshedRef = useRef<string | null>(null)
+  // 到期后已尝试刷新当前订单的次数/时间点（有限重试）
+  const expiryAttemptRef = useRef<{ id: string | null; at: number; count: number }>({ id: null, at: 0, count: 0 })
   const wsClientRef = useRef<RechargeQueueClient | null>(null)
   const activeOrderRef = useRef<HiveRechargeOrder | null>(null)
   const confirmRef = useRef<{ product: HiveProduct; order: HiveRechargeOrder | null } | null>(null)
+  const manualRef = useRef<ManualState | null>(null)
   const watchProductRef = useRef<HiveProduct | null>(null)
   activeOrderRef.current = activeOrder
   confirmRef.current = confirm
+  manualRef.current = manual
   watchProductRef.current = watchInfo?.product ?? null
 
   const accountKey = account?.id ?? ''
 
+  const setManualState = useCallback((next: ManualState | null) => {
+    manualRef.current = next
+    setManual(next)
+  }, [])
+
+  const resetRechargeTransient = useCallback(() => {
+    epochRef.current += 1
+    productsReqRef.current += 1
+    currentReqRef.current += 1
+    recentReqRef.current += 1
+    setConfirm(null)
+    setManualState(null)
+    setRechargeError(null)
+    setActionBusy(false)
+    idemRef.current = null
+    setWsState(null)
+    setWsAuthFailed(false)
+  }, [setManualState])
+
   useEffect(() => {
     if (!open) {
-      seqRef.current += 1
+      resetRechargeTransient()
       setBusy(false)
       setError(null)
       setView('account')
       setCategories([])
+      setCategoriesLoading(false)
       setActiveCategory(null)
       setProducts([])
-      setProductsTotal(0)
+      setHasMoreProducts(false)
+      setProductsLoading(false)
+      setProductsLoadingMore(false)
       setActiveOrder(null)
       setRecentOrders([])
-      setConfirm(null)
-      setManual(null)
       setWatchInfo(null)
-      setWsState(null)
-      setWsAuthFailed(false)
-      setRechargeError(null)
-      setActionBusy(false)
-      idemRef.current = null
-      expiryRefreshedRef.current = null
+      expiryAttemptRef.current = { id: null, at: 0, count: 0 }
       return
     }
     void refreshHiveMeta()
-  }, [open])
+  }, [open, resetRechargeTransient])
 
   useEffect(() => {
-    seqRef.current += 1
+    resetRechargeTransient()
     setView('account')
     setCategories([])
     setActiveCategory(null)
     setProducts([])
+    setHasMoreProducts(false)
     setActiveOrder(null)
     setRecentOrders([])
-    setConfirm(null)
-    setManual(null)
     setWatchInfo(null)
-    setWsState(null)
-    setWsAuthFailed(false)
-  }, [accountKey])
+    expiryAttemptRef.current = { id: null, at: 0, count: 0 }
+  }, [accountKey, resetRechargeTransient])
 
   // 会话失效（退出/401）时退回账号视图，避免未登录仍停留在充值页
   useEffect(() => {
@@ -220,44 +271,62 @@ export const HiveAccountDialog = () => {
       resetRechargeTransient()
       setView('account')
     }
-  }, [token, view])
+  }, [token, view, resetRechargeTransient])
 
   const recharge = rechargeState ?? runtime?.recharge ?? null
   const rechargeConfigured = Boolean(recharge?.enabled)
   const rechargeShowOpen = Boolean(account && key?.bound && rechargeConfigured)
 
-  const refreshRecent = useCallback(async () => {
+  const refreshRecent = useCallback(async (): Promise<HiveRechargeOrder[] | undefined> => {
     const currentToken = getHiveToken()
     if (!currentToken) {
-      return
+      return undefined
     }
+    const epoch = epochRef.current
+    const req = ++recentReqRef.current
     try {
       const items = await fetchHiveRechargeOrders(currentToken, 20)
+      if (epoch !== epochRef.current || req !== recentReqRef.current) {
+        return undefined
+      }
       setRecentOrders(items)
+      return items
     } catch {
       // 列表刷新失败保持现状
+      return undefined
     }
   }, [])
 
-  const refreshCurrent = useCallback(async () => {
+  /** 以服务端为准刷新当前充值中订单；返回 undefined 表示请求失败/已过期被丢弃。 */
+  const refreshCurrent = useCallback(async (): Promise<HiveRechargeOrder | null | undefined> => {
     const currentToken = getHiveToken()
     if (!currentToken) {
-      return null
+      return undefined
     }
+    const epoch = epochRef.current
+    const req = ++currentReqRef.current
     try {
       const order = await fetchHiveCurrentRechargeOrder(currentToken)
+      if (epoch !== epochRef.current || req !== currentReqRef.current) {
+        return undefined
+      }
       setActiveOrder(order)
+      if (order) {
+        setWatchInfo((prev) => prev ?? { productId: order.productId, product: null })
+      }
       return order
     } catch {
-      return activeOrder
+      return undefined
     }
-  }, [activeOrder])
+  }, [])
 
-  const loadProducts = useCallback(async (category: string, offset: number) => {
+  const loadProducts = useCallback(async (category: string, offset: number): Promise<void> => {
     const currentToken = getHiveToken()
     if (!currentToken) {
       return
     }
+    const epoch = epochRef.current
+    const req = ++productsReqRef.current
     if (offset === 0) {
       setProductsLoading(true)
     } else {
@@ -265,7 +334,14 @@ export const HiveAccountDialog = () => {
     }
     setRechargeError(null)
     try {
-      const page = await fetchHiveProducts(currentToken, { category, limit: 20, offset })
+      const page = await fetchHiveProducts(currentToken, {
+        category,
+        limit: PRODUCT_PAGE_SIZE,
+        offset,
+      })
+      if (epoch !== epochRef.current || req !== productsReqRef.current) {
+        return
+      }
       if (offset === 0) {
         setProducts(page.items)
       } else {
@@ -274,14 +350,43 @@ export const HiveAccountDialog = () => {
           return [...prev, ...page.items.filter((item) => !seen.has(item.id))]
         })
       }
-      setProductsTotal(page.total)
+      // 后端 total 是「本页条数」：按本页是否拉满推导是否还有下一页
+      const pageLimit = page.limit > 0 ? page.limit : PRODUCT_PAGE_SIZE
+      setHasMoreProducts(page.items.length >= pageLimit)
     } catch (err) {
+      if (epoch !== epochRef.current || req !== productsReqRef.current) {
+        return
+      }
       setRechargeError(err instanceof Error ? err.message : String(err))
     } finally {
-      setProductsLoading(false)
-      setProductsLoadingMore(false)
+      if (epoch === epochRef.current && req === productsReqRef.current) {
+        setProductsLoading(false)
+        setProductsLoadingMore(false)
+      }
     }
   }, [])
+
+  // WS 状态与本地充值中订单不符时，以服务端 current 为准刷新；订单消失则补刷余额与最近订单
+  const recheckCurrentOrder = useCallback(async (): Promise<void> => {
+    const now = Date.now()
+    if (now - wsRecheckAtRef.current < WS_RECHECK_INTERVAL_MS) {
+      return
+    }
+    wsRecheckAtRef.current = now
+    const before = activeOrderRef.current
+    const serverOrder = await refreshCurrent()
+    if (serverOrder === undefined) {
+      return
+    }
+    if (serverOrder) {
+      return
+    }
+    if (before && isHiveRechargeOrderActive(before)) {
+      setConfirm((prev) => (prev && prev.order?.id === before.id ? null : prev))
+      setManualState(null)
+      await Promise.all([refreshRecent(), refreshHiveMeta()])
+    }
+  }, [refreshCurrent, refreshRecent, setManualState])
 
   // 打开充值视图：拉分类、当前充值中订单、最近订单
   useEffect(() => {
@@ -309,31 +414,12 @@ export const HiveAccountDialog = () => {
           setCategoriesLoading(false)
         }
       })
-    fetchHiveCurrentRechargeOrder(token)
-      .then((order) => {
-        if (!cancelled) {
-          setActiveOrder(order)
-          if (order) {
-            setWatchInfo((prev) => prev ?? { productId: order.productId, product: null })
-          }
-        }
-      })
-      .catch(() => {
-        // 当前订单查询失败不阻塞商品列表
-      })
-    fetchHiveRechargeOrders(token, 20)
-      .then((items) => {
-        if (!cancelled) {
-          setRecentOrders(items)
-        }
-      })
-      .catch(() => {
-        // 列表失败保持空
-      })
+    void refreshCurrent()
+    void refreshRecent()
     return () => {
       cancelled = true
     }
-  }, [open, view, account, token])
+  }, [open, view, account, token, refreshCurrent, refreshRecent])
 
   // 切换分类：重置并拉第一页
   useEffect(() => {
@@ -341,37 +427,47 @@ export const HiveAccountDialog = () => {
       return
     }
     setProducts([])
-    setProductsTotal(0)
+    setHasMoreProducts(false)
     void loadProducts(activeCategory, 0)
   }, [open, view, token, activeCategory, loadProducts])
 
-  // 充值中订单 pending 时每秒刷新倒计时
+  // 充值视图打开期间每秒刷新本地时钟（订单倒计时、排队倒计时本地递减）
   useEffect(() => {
-    if (!open || view !== 'recharge' || !activeOrder || activeOrder.status !== 'pending') {
+    if (!open || view !== 'recharge') {
       return
     }
     setNowMs(Date.now())
     const timer = setInterval(() => setNowMs(Date.now()), 1000)
     return () => clearInterval(timer)
-  }, [open, view, activeOrder])
+  }, [open, view])
 
-  // 到达 expiresAt：触发一次当前订单刷新
+  // 到达 expiresAt：刷新当前订单；若服务端仍为 pending 则每隔一段时间重试直到状态变化
   useEffect(() => {
-    if (!open || view !== 'recharge' || !activeOrder || activeOrder.status !== 'pending' || !activeOrder.expiresAt) {
+    if (!open || view !== 'recharge' || !activeOrder || activeOrder.status !== 'pending') {
       return
     }
-    const expiresMs = Date.parse(activeOrder.expiresAt)
-    if (!Number.isFinite(expiresMs) || nowMs < expiresMs) {
+    const deadlines = orderDeadlineMs(activeOrder)
+    if (!deadlines || !Number.isFinite(deadlines.expiresMs) || nowMs < deadlines.expiresMs) {
       return
     }
-    if (expiryRefreshedRef.current === activeOrder.id) {
+    const last = expiryAttemptRef.current
+    const attempts = last.id === activeOrder.id ? last.count : 0
+    if (attempts >= EXPIRY_REFRESH_MAX_ATTEMPTS) {
       return
     }
-    expiryRefreshedRef.current = activeOrder.id
-    void refreshCurrent().then(() => refreshRecent())
+    if (last.id === activeOrder.id && nowMs - last.at < EXPIRY_REFRESH_INTERVAL_MS) {
+      return
+    }
+    expiryAttemptRef.current = { id: activeOrder.id, at: nowMs, count: attempts + 1 }
+    void refreshCurrent().then((serverOrder) => {
+      if (serverOrder === null) {
+        void refreshRecent()
+        void refreshHiveMeta()
+      }
+    })
   }, [open, view, activeOrder, nowMs, refreshCurrent, refreshRecent])
 
-  // WS：充值视图打开且选中带二维码池的商品或存在充值中订单时订阅
+  // WS：充值视图打开且选中商品或存在充值中订单时订阅
   useEffect(() => {
     if (!open || view !== 'recharge' || !token) {
       return
@@ -388,13 +484,26 @@ export const HiveAccountDialog = () => {
         if (state.productId !== productId) {
           return
         }
-        setWsState(state)
+        setWsState({ ...state, receivedAtMs: Date.now() })
         if (state.phase === 'order_active' && state.order) {
           setActiveOrder(state.order)
           setConfirm(null)
-          setManual(null)
-          expiryRefreshedRef.current = null
+          setManualState(null)
+          expiryAttemptRef.current = { id: null, at: 0, count: 0 }
           void refreshRecent()
+          return
+        }
+        const current = activeOrderRef.current
+        if (current && isHiveRechargeOrderActive(current)) {
+          const stateOrder = state.order
+          const matches =
+            stateOrder !== undefined &&
+            stateOrder.id === current.id &&
+            isHiveRechargeOrderActive(stateOrder)
+          if (!matches) {
+            // 入账/回收/过期/替换后，快照不再包含当前订单：以服务端为准刷新
+            void recheckCurrentOrder()
+          }
         }
         if (
           state.phase === 'manual_amount' &&
@@ -404,8 +513,13 @@ export const HiveAccountDialog = () => {
           const minCents = state.minPayableCents
           const maxCents = state.maxPayableCents
           const product = watchProductRef.current
-          const current = activeOrderRef.current
-          if (product && product.id === state.productId && !confirmRef.current && !(current && isHiveRechargeOrderActive(current))) {
+          const currentOrder = activeOrderRef.current
+          if (
+            product &&
+            product.id === state.productId &&
+            !confirmRef.current &&
+            !(currentOrder && isHiveRechargeOrderActive(currentOrder))
+          ) {
             setManual((prev) => {
               if (prev) {
                 return prev.product.id === product.id ? { ...prev, minCents, maxCents } : prev
@@ -429,6 +543,15 @@ export const HiveAccountDialog = () => {
           setWsAuthFailed(true)
         }
       },
+      onOpen: () => {
+        // 首次连接/重连后补拉一次当前订单与列表，避免断线期间漏掉入账/分配推送
+        void refreshCurrent().then((serverOrder) => {
+          if (serverOrder === null) {
+            void refreshHiveMeta()
+          }
+        })
+        void refreshRecent()
+      },
     })
     wsClientRef.current = client
     client.subscribe(productId)
@@ -438,21 +561,11 @@ export const HiveAccountDialog = () => {
         wsClientRef.current = null
       }
     }
-  }, [open, view, token, watchInfo?.productId, refreshRecent])
+  }, [open, view, token, watchInfo?.productId, refreshCurrent, refreshRecent, recheckCurrentOrder, setManualState])
 
+  // 所有 hook 必须在条件 return 之前（react/rules-of-hooks）
   if (!open) {
     return null
-  }
-
-  const resetRechargeTransient = () => {
-    seqRef.current += 1
-    setConfirm(null)
-    setManual(null)
-    setRechargeError(null)
-    setActionBusy(false)
-    idemRef.current = null
-    setWsState(null)
-    setWsAuthFailed(false)
   }
 
   const rememberBaselineBeforeCheckout = () => {
@@ -468,42 +581,40 @@ export const HiveAccountDialog = () => {
     window.location.assign(order.checkoutUrl)
   }
 
-  const goManual = (
+  const openManual = (
     product: HiveProduct,
-    options: { minCents?: number; maxCents?: number; replacePending?: boolean; error?: string | null } = {}
+    options: { minCents?: number; maxCents?: number; replacePending?: boolean } = {}
   ) => {
     const minCents = options.minCents ?? product.minPayableCents ?? product.priceCents - 10
     const maxCents = options.maxCents ?? product.maxPayableCents ?? product.priceCents + 10
     setConfirm(null)
-    setManual({
+    setManualState({
       product,
       minCents,
       maxCents,
       amountText: formatPriceYuan(product.priceCents),
       replacePending: options.replacePending ?? false,
-      error: options.error ?? null,
+      error: null,
     })
     setWatchInfo({ productId: product.id, product })
   }
 
-  const submitCreate = async (
+  /** 真正下单：调用方已置 actionBusy 并持有 seq。 */
+  const createOrderFlow = async (
     product: HiveProduct,
-    options: { amountCents?: number; replace?: boolean } = {}
-  ) => {
-    if (actionBusy) {
-      return
-    }
+    options: { amountCents?: number; replace?: boolean },
+    seq: number
+  ): Promise<void> => {
     const currentToken = getHiveToken()
     if (!currentToken) {
       setRechargeError(t('hiveRechargeAuthFailed'))
       return
     }
-    setActionBusy(true)
     setRechargeError(null)
-    if (manual) {
-      setManual({ ...manual, error: null })
+    const currentManual = manualRef.current
+    if (currentManual) {
+      setManualState({ ...currentManual, error: null })
     }
-    const seq = ++seqRef.current
     const tag = `${product.id}:${options.amountCents ?? ''}:${options.replace ? 'r' : ''}`
     if (!idemRef.current || idemRef.current.keyTag !== tag) {
       idemRef.current = { keyTag: tag, key: newRechargeIdempotencyKey() }
@@ -516,35 +627,31 @@ export const HiveAccountDialog = () => {
         idempotencyKey,
         ...(options.replace ? { replace: true } : {}),
       })
-      if (seq !== seqRef.current) {
+      if (seq !== actionSeqRef.current) {
         return
       }
       idemRef.current = null
       setConfirm(null)
-      setManual(null)
+      setManualState(null)
       setActiveOrder(order)
       setWatchInfo({ productId: order.productId || product.id, product })
-      expiryRefreshedRef.current = null
+      expiryAttemptRef.current = { id: null, at: 0, count: 0 }
       void refreshRecent()
-      // pending 订单：留在充值视图展示二维码/收银台；queued 订单：由 WS 推送排队/分配
-      if (order.status === 'pending' && order.checkoutUrl) {
-        // 不自动跳转：面板内展示二维码与「打开收银台」
-      }
     } catch (err) {
-      if (seq !== seqRef.current) {
+      if (seq !== actionSeqRef.current) {
         return
       }
       const active = extractActiveOrder(err)
       if (active) {
         setActiveOrder(active)
-        setManual(null)
+        setManualState(null)
         setConfirm({ product, order: active })
         setWatchInfo({ productId: active.productId || product.id, product })
         return
       }
       const range = extractManualRange(err)
       if (range) {
-        goManual(product, {
+        openManual(product, {
           minCents: range.minPayableCents,
           maxCents: range.maxPayableCents,
           replacePending: options.replace ?? false,
@@ -552,14 +659,11 @@ export const HiveAccountDialog = () => {
         return
       }
       const message = err instanceof Error ? err.message : String(err)
-      if (manual) {
-        setManual({ ...manual, error: message })
+      const pendingManual = manualRef.current
+      if (pendingManual && pendingManual.product.id === product.id) {
+        setManualState({ ...pendingManual, error: message })
       } else {
         setRechargeError(message)
-      }
-    } finally {
-      if (seq === seqRef.current) {
-        setActionBusy(false)
       }
     }
   }
@@ -569,36 +673,53 @@ export const HiveAccountDialog = () => {
       return
     }
     setConfirm(null)
-    setManual(null)
+    setManualState(null)
     setRechargeError(null)
-    // 有当前充值中订单（本地或服务端）→ 先提示选择「取消旧单并新建」或「继续原订单」
-    let current = activeOrder
-    const currentToken = getHiveToken()
-    if (currentToken) {
-      try {
-        const serverOrder = await fetchHiveCurrentRechargeOrder(currentToken)
-        if (serverOrder) {
-          current = serverOrder
-          setActiveOrder(serverOrder)
-        } else if (current && isHiveRechargeOrderActive(current)) {
-          current = null
-          setActiveOrder(null)
+    setActionBusy(true)
+    const seq = ++actionSeqRef.current
+    try {
+      // 有当前充值中订单（本地或服务端）→ 先提示选择「取消旧单并新建」或「继续原订单」
+      let current = activeOrder
+      const currentToken = getHiveToken()
+      if (currentToken) {
+        try {
+          const serverOrder = await fetchHiveCurrentRechargeOrder(currentToken)
+          if (seq !== actionSeqRef.current) {
+            return
+          }
+          if (serverOrder) {
+            current = serverOrder
+            setActiveOrder(serverOrder)
+          } else if (current && isHiveRechargeOrderActive(current)) {
+            current = null
+            setActiveOrder(null)
+          }
+        } catch {
+          if (seq !== actionSeqRef.current) {
+            return
+          }
+          // 查询失败沿用本地状态
         }
-      } catch {
-        // 查询失败沿用本地状态
+      }
+      if (seq !== actionSeqRef.current) {
+        return
+      }
+      if (current) {
+        setWatchInfo({ productId: current.productId || product.id, product })
+        setConfirm({ product, order: current })
+        return
+      }
+      if (product.qrPoolCount === 0) {
+        openManual(product)
+        return
+      }
+      setWatchInfo({ productId: product.id, product })
+      await createOrderFlow(product, {}, seq)
+    } finally {
+      if (seq === actionSeqRef.current) {
+        setActionBusy(false)
       }
     }
-    if (current) {
-      setWatchInfo({ productId: current.productId || product.id, product })
-      setConfirm({ product, order: current })
-      return
-    }
-    if (product.qrPoolCount === 0) {
-      goManual(product)
-      return
-    }
-    setWatchInfo({ productId: product.id, product })
-    await submitCreate(product)
   }
 
   const confirmReplace = async () => {
@@ -607,36 +728,63 @@ export const HiveAccountDialog = () => {
     }
     const product = confirm.product
     if (product.qrPoolCount === 0) {
-      goManual(product, { replacePending: true })
-      setConfirm(null)
+      openManual(product, { replacePending: true })
       return
     }
-    await submitCreate(product, { replace: true })
+    setActionBusy(true)
+    const seq = ++actionSeqRef.current
+    try {
+      await createOrderFlow(product, { replace: true }, seq)
+    } finally {
+      if (seq === actionSeqRef.current) {
+        setActionBusy(false)
+      }
+    }
   }
 
   const confirmContinue = () => {
     setConfirm(null)
-    setManual(null)
+    setManualState(null)
     setWatchInfo((prev) =>
-      prev && prev.productId === activeOrder?.productId ? prev : activeOrder ? { productId: activeOrder.productId, product: null } : null
+      prev && prev.productId === activeOrder?.productId
+        ? prev
+        : activeOrder
+          ? { productId: activeOrder.productId, product: null }
+          : null
     )
   }
 
   const submitManual = async () => {
-    if (!manual || actionBusy) {
+    const currentManual = manualRef.current
+    if (!currentManual || actionBusy) {
       return
     }
-    const cents = parseYuanToCents(manual.amountText)
-    const minYuan = formatPriceYuan(manual.minCents)
-    const maxYuan = formatPriceYuan(manual.maxCents)
-    if (cents === null || cents < manual.minCents || cents > manual.maxCents) {
-      setManual({ ...manual, error: t('hiveRechargeManualInvalid', { min: minYuan, max: maxYuan }) })
+    const cents = parseYuanToCents(currentManual.amountText)
+    const minYuan = formatPriceYuan(currentManual.minCents)
+    const maxYuan = formatPriceYuan(currentManual.maxCents)
+    if (cents === null || cents < currentManual.minCents || cents > currentManual.maxCents) {
+      setManualState({
+        ...currentManual,
+        error: t('hiveRechargeManualInvalid', { min: minYuan, max: maxYuan }),
+      })
       return
     }
-    await submitCreate(manual.product, {
-      amountCents: cents,
-      ...(manual.replacePending ? { replace: true } : {}),
-    })
+    setActionBusy(true)
+    const seq = ++actionSeqRef.current
+    try {
+      await createOrderFlow(
+        currentManual.product,
+        {
+          amountCents: cents,
+          ...(currentManual.replacePending ? { replace: true } : {}),
+        },
+        seq
+      )
+    } finally {
+      if (seq === actionSeqRef.current) {
+        setActionBusy(false)
+      }
+    }
   }
 
   const cancelOrder = async (order: HiveRechargeOrder) => {
@@ -650,8 +798,13 @@ export const HiveAccountDialog = () => {
     }
     setActionBusy(true)
     setRechargeError(null)
+    const epoch = epochRef.current
+    const seq = ++actionSeqRef.current
     try {
       await cancelHiveRechargeOrder(currentToken, order.id)
+      if (epoch !== epochRef.current || seq !== actionSeqRef.current) {
+        return
+      }
       setActiveOrder((prev) => (prev && prev.id === order.id ? null : prev))
       setConfirm(null)
       if (watchInfo?.productId === order.productId) {
@@ -660,10 +813,22 @@ export const HiveAccountDialog = () => {
       setWsState(null)
       await refreshRecent()
     } catch (err) {
+      if (epoch !== epochRef.current || seq !== actionSeqRef.current) {
+        return
+      }
       setRechargeError(err instanceof Error ? err.message : String(err))
+      if (err instanceof HiveApiError && err.status === 409) {
+        // 订单已被回收/入账/过期：同步当前订单与余额
+        const serverOrder = await refreshCurrent()
+        if (serverOrder === null) {
+          await refreshHiveMeta()
+        }
+      }
       await refreshRecent()
     } finally {
-      setActionBusy(false)
+      if (epoch === epochRef.current && seq === actionSeqRef.current) {
+        setActionBusy(false)
+      }
     }
   }
 
@@ -671,7 +836,8 @@ export const HiveAccountDialog = () => {
     if (busy) {
       return
     }
-    seqRef.current += 1
+    epochRef.current += 1
+    actionSeqRef.current += 1
     setError(null)
     closeHiveAccount()
   }
@@ -713,45 +879,35 @@ export const HiveAccountDialog = () => {
   }
 
   const orderNowMs = nowMs
-  const activeOrderDeadlines = useMemo(() => {
-    if (!activeOrder) {
-      return null
-    }
-    const activatedMs = activeOrder.activatedAt ? Date.parse(activeOrder.activatedAt) : NaN
-    const expiresMs = activeOrder.expiresAt
-      ? Date.parse(activeOrder.expiresAt)
-      : Number.isFinite(activatedMs)
-        ? activatedMs + 300_000
-        : NaN
-    const recycleMs = activeOrder.recycleAt
-      ? Date.parse(activeOrder.recycleAt)
-      : Number.isFinite(activatedMs)
-        ? activatedMs + 120_000
-        : expiresMs
-    return { expiresMs, recycleMs }
-  }, [activeOrder])
-
+  const deadlines = orderDeadlineMs(activeOrder)
   const activeOrderExpired =
-    activeOrderDeadlines !== null &&
-    Number.isFinite(activeOrderDeadlines.expiresMs) &&
-    orderNowMs >= activeOrderDeadlines.expiresMs
+    deadlines !== null && Number.isFinite(deadlines.expiresMs) && orderNowMs >= deadlines.expiresMs
   const activeOrderRecycled =
-    activeOrderDeadlines !== null &&
-    Number.isFinite(activeOrderDeadlines.recycleMs) &&
-    orderNowMs >= activeOrderDeadlines.recycleMs
-  const activeOrderMasked = activeOrderExpired || activeOrderRecycled
+    deadlines !== null &&
+    !activeOrderExpired &&
+    Number.isFinite(deadlines.recycleMs) &&
+    orderNowMs >= deadlines.recycleMs
   const recycleRemaining =
-    activeOrderDeadlines !== null && Number.isFinite(activeOrderDeadlines.recycleMs)
-      ? Math.max(0, Math.ceil((activeOrderDeadlines.recycleMs - orderNowMs) / 1000))
+    deadlines !== null && Number.isFinite(deadlines.recycleMs)
+      ? Math.max(0, Math.ceil((deadlines.recycleMs - orderNowMs) / 1000))
+      : secondsUntil(activeOrder?.expiresAt, orderNowMs)
+  const expiresRemaining =
+    deadlines !== null && Number.isFinite(deadlines.expiresMs)
+      ? Math.max(0, Math.ceil((deadlines.expiresMs - orderNowMs) / 1000))
       : secondsUntil(activeOrder?.expiresAt, orderNowMs)
 
   const wsProductId = watchInfo?.productId ?? null
-  const wsForWatched = wsState && wsProductId && wsState.productId === wsProductId ? wsState : null
+  const wsForWatched =
+    wsState && wsProductId && wsState.productId === wsProductId
+      ? { ...wsState, nowMs: orderNowMs }
+      : null
   const showWsQueueBanner =
-    wsForWatched && (wsForWatched.phase === 'pool_busy' || wsForWatched.phase === 'queue_head_soon')
+    wsForWatched &&
+    (wsForWatched.phase === 'pool_busy' ||
+      wsForWatched.phase === 'queue_head_soon' ||
+      wsForWatched.phase === 'queued')
   const wsUnavailable = wsForWatched?.phase === 'unavailable'
   const rechargeUnavailable = !rechargeConfigured
-  const hasMoreProducts = products.length < productsTotal
 
   const renderAccountView = () => (
     <>
@@ -828,15 +984,19 @@ export const HiveAccountDialog = () => {
     }
     const isPending = activeOrder.status === 'pending'
     const isQueued = activeOrder.status === 'queued'
-    const qrUrl = isPending && !activeOrderMasked ? checkoutQrUrl(activeOrder.checkoutUrl) : null
+    const qrUrl = isPending && !activeOrderExpired ? checkoutQrUrl(activeOrder.checkoutUrl) : null
     const payable = activeOrder.payableCents ?? activeOrder.requestedCents ?? activeOrder.priceCents
     const tailText = tailCentsText(activeOrder.tailCents)
     const queueText = isQueued
-      ? wsForWatched && (wsForWatched.phase === 'queue_head_soon' || wsForWatched.phase === 'queued' || wsForWatched.phase === 'pool_busy')
+      ? wsForWatched &&
+        (wsForWatched.phase === 'queue_head_soon' ||
+          wsForWatched.phase === 'queued' ||
+          wsForWatched.phase === 'pool_busy')
         ? queueCountdownText(wsForWatched)
         : t('hiveRechargeQueueWaiting')
       : null
     const canCancel = isHiveRechargeOrderActive(activeOrder)
+    const countdownSeconds = activeOrderRecycled ? expiresRemaining : recycleRemaining
     return (
       <div className={styles.orderPanel} data-testid="account-topup-order">
         <div className={styles.orderHeader}>
@@ -852,7 +1012,12 @@ export const HiveAccountDialog = () => {
         </div>
         {isPending ? (
           <>
-            {qrUrl && !activeOrderMasked ? (
+            {activeOrderExpired ? (
+              <div className={styles.qrMasked} data-testid="account-topup-order-masked">
+                <div className={styles.qrBlur} aria-hidden="true" />
+                <span className={styles.qrMaskText}>{t('hiveRechargeOrderExpired')}</span>
+              </div>
+            ) : qrUrl ? (
               <div className={styles.qrWrap}>
                 <img
                   className={styles.qrImage}
@@ -864,25 +1029,18 @@ export const HiveAccountDialog = () => {
                   }}
                 />
               </div>
-            ) : activeOrderMasked ? (
-              <div className={styles.qrMasked} data-testid="account-topup-order-masked">
-                <div className={styles.qrBlur} aria-hidden="true" />
-                <span className={styles.qrMaskText}>
-                  {activeOrderExpired ? t('hiveRechargeOrderExpired') : t('hiveRechargeOrderMayRecycled')}
-                </span>
-              </div>
             ) : null}
-            {activeOrderRecycled && !activeOrderExpired ? (
+            {activeOrderRecycled ? (
               <p className={styles.warn} data-testid="account-topup-order-recycled">
                 {t('hiveRechargeOrderMayRecycled')}
               </p>
             ) : null}
-            {!activeOrderMasked && recycleRemaining !== null ? (
+            {!activeOrderExpired && countdownSeconds !== null ? (
               <p className={styles.countdown} data-testid="account-topup-order-countdown">
-                {t('hiveRechargeOrderCountdown', { time: formatCountdown(recycleRemaining) })}
+                {t('hiveRechargeOrderCountdown', { time: formatCountdown(countdownSeconds) })}
               </p>
             ) : null}
-            {!activeOrderMasked && activeOrder.checkoutUrl ? (
+            {!activeOrderExpired && activeOrder.checkoutUrl ? (
               <Button
                 variant="primary"
                 size="m"
@@ -927,7 +1085,10 @@ export const HiveAccountDialog = () => {
         <div className={styles.confirmTitle}>{t('hiveRechargeConfirmTitle')}</div>
         {order ? (
           <div className={styles.confirmSummary}>
-            {order.productName} · {t('hiveRechargeOrderAmount', { amount: formatPriceYuan(payable) })}
+            <span className={styles.confirmProduct}>{order.productName}</span>
+            <span className={styles.confirmAmount}>
+              {t('hiveRechargeOrderAmount', { amount: formatPriceYuan(payable) })}
+            </span>
           </div>
         ) : null}
         <div className={styles.confirmActions}>
@@ -963,9 +1124,7 @@ export const HiveAccountDialog = () => {
     return (
       <div className={styles.manualPanel} data-testid="account-topup-manual">
         <div className={styles.confirmTitle}>{manual.product.name}</div>
-        <p className={styles.lead}>
-          {t('hiveRechargeManualAmount', { min: minYuan, max: maxYuan })}
-        </p>
+        <p className={styles.lead}>{t('hiveRechargeManualAmount', { min: minYuan, max: maxYuan })}</p>
         <input
           className={styles.input}
           type="text"
@@ -973,15 +1132,24 @@ export const HiveAccountDialog = () => {
           autoComplete="off"
           placeholder={`${minYuan} – ${maxYuan}`}
           aria-label={t('hiveRechargeAmountLabel')}
+          aria-invalid={manual.error ? true : undefined}
+          aria-describedby={manual.error ? manualErrorId : undefined}
           data-testid="account-topup-manual-input"
           value={manual.amountText}
           disabled={actionBusy}
           onChange={(event) => {
-            setManual({ ...manual, amountText: event.target.value, error: null })
+            if (manual) {
+              setManualState({ ...manual, amountText: event.target.value, error: null })
+            }
           }}
         />
         {manual.error ? (
-          <p className={styles.error} role="alert" data-testid="account-topup-manual-error">
+          <p
+            id={manualErrorId}
+            className={styles.error}
+            role="alert"
+            data-testid="account-topup-manual-error"
+          >
             {manual.error}
           </p>
         ) : null}
@@ -991,7 +1159,7 @@ export const HiveAccountDialog = () => {
             size="s"
             disabled={actionBusy}
             onClick={() => {
-              setManual(null)
+              setManualState(null)
               setConfirm(null)
             }}
           >
@@ -1020,12 +1188,14 @@ export const HiveAccountDialog = () => {
         <div className={styles.sectionTitle}>{t('hiveRechargeRecentTitle')}</div>
         {recentOrders.map((order) => {
           const payable = order.payableCents ?? order.requestedCents ?? order.priceCents
+          const time = formatOrderTime(order.createdAt)
           return (
             <div key={order.id} className={styles.recentItem} data-testid="account-topup-recent-item">
               <div className={styles.recentMain}>
                 <span className={styles.recentName}>{order.productName}</span>
                 <span className={styles.recentMeta}>
-                  ¥{formatPriceYuan(payable)} · {formatOrderTime(order.createdAt)}
+                  <span className={styles.recentAmount}>¥{formatPriceYuan(payable)}</span>
+                  {time ? <span className={styles.recentTime}>{time}</span> : null}
                 </span>
               </div>
               <span className={styles.statusTag}>{t(ORDER_STATUS_KEY[order.status])}</span>
@@ -1097,9 +1267,15 @@ export const HiveAccountDialog = () => {
                   className={`${styles.categoryTab} ${cat.category === activeCategory ? styles.categoryTabActive : ''}`}
                   data-testid={`account-topup-category-${cat.category}`}
                   onClick={() => {
+                    if (cat.category === activeCategory) {
+                      return
+                    }
+                    productsReqRef.current += 1
                     setActiveCategory(cat.category)
+                    setProducts([])
+                    setHasMoreProducts(false)
                     setConfirm(null)
-                    setManual(null)
+                    setManualState(null)
                     setRechargeError(null)
                   }}
                 >
@@ -1119,7 +1295,11 @@ export const HiveAccountDialog = () => {
               {products.map((product) => {
                 const selected = watchInfo?.productId === product.id
                 const queueBanner =
-                  selected && wsForWatched && (wsForWatched.phase === 'pool_busy' || wsForWatched.phase === 'queue_head_soon')
+                  selected &&
+                  wsForWatched &&
+                  (wsForWatched.phase === 'pool_busy' ||
+                    wsForWatched.phase === 'queue_head_soon' ||
+                    wsForWatched.phase === 'queued')
                     ? queueCountdownText(wsForWatched)
                     : null
                 return (
@@ -1156,6 +1336,7 @@ export const HiveAccountDialog = () => {
                       variant="primary"
                       size="s"
                       data-testid={`account-topup-buy-${product.id}`}
+                      aria-label={`${t('hiveRechargePay')} ${product.name}`}
                       disabled={actionBusy}
                       onClick={() => void handlePayClick(product)}
                     >

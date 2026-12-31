@@ -51,34 +51,69 @@ export const formatEtaClock = (etaAtISO: string | null | undefined): string => {
   return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`
 }
 
-/** etaSeconds：显式值优先，否则由 etaAt - serverTime 推导；非正/无效返回 null。 */
-export const etaSecondsOf = (state: Pick<RechargeState, 'etaSeconds' | 'etaAt' | 'serverTime'>): number | null => {
+/**
+ * 本地倒计时基准：快照到达时（receivedAtMs）的剩余秒数 − 已流逝秒数。
+ * 基准优先取显式 etaSeconds，其次 etaAt − serverTime（或 etaAt − receivedAtMs）。
+ * 返回向上取整的剩余秒数（可能 ≤0）；无法推导返回 null。
+ */
+export const etaSecondsOf = (
+  state: Pick<RechargeState, 'etaSeconds' | 'etaAt' | 'serverTime'> & { receivedAtMs?: number },
+  nowMs: number = Date.now()
+): number | null => {
+  let base: number | null = null
   if (typeof state.etaSeconds === 'number' && Number.isFinite(state.etaSeconds)) {
-    return state.etaSeconds > 0 ? Math.ceil(state.etaSeconds) : null
-  }
-  if (state.etaAt) {
+    base = state.etaSeconds
+  } else if (state.etaAt && state.serverTime) {
     const eta = new Date(state.etaAt).getTime()
-    const base = state.serverTime ? new Date(state.serverTime).getTime() : Date.now()
-    if (Number.isFinite(eta) && Number.isFinite(base)) {
-      const diff = Math.ceil((eta - base) / 1000)
-      return diff > 0 ? diff : null
+    const server = new Date(state.serverTime).getTime()
+    if (Number.isFinite(eta) && Number.isFinite(server)) {
+      base = (eta - server) / 1000
+    }
+  } else if (state.etaAt && typeof state.receivedAtMs === 'number') {
+    const eta = new Date(state.etaAt).getTime()
+    if (Number.isFinite(eta)) {
+      base = (eta - state.receivedAtMs) / 1000
+    }
+  } else if (state.etaAt) {
+    const eta = new Date(state.etaAt).getTime()
+    if (Number.isFinite(eta)) {
+      base = (eta - nowMs) / 1000
     }
   }
-  return null
+  if (base === null || !Number.isFinite(base)) {
+    return null
+  }
+  const elapsed = typeof state.receivedAtMs === 'number' ? Math.max(0, (nowMs - state.receivedAtMs) / 1000) : 0
+  return Math.ceil(base - elapsed)
 }
 
 /**
- * 队列/繁忙倒计时文案（i18n 组装）：
- * - pool_busy →「收银正忙，预计 HH:MM 之前给您分配订单」
+ * 队列/繁忙倒计时文案（i18n 组装；按 nowMs 本地递减，不依赖服务端持续推送）：
+ * - pool_busy →「收银正忙，预计 HH:MM 之前给您分配订单」；本地推算剩余 ≤5 秒时改「请稍等，预计 N秒 内给您分配订单」
  * - queue_head_soon →「请稍等，预计 N秒 内给您分配订单」（N ∈ 1..5）
- * - queued → 同样给 N 秒；无 etaSeconds 但有 position 时「前面还有 X 位」
+ * - queued → 本地推算剩余 ≤5 秒显示「请稍等，预计 N秒 内给您分配订单」；
+ *            剩余 >5 秒且有 position(>1) 时「前面还有 X 位」（position 1-based，前面人数 = position - 1）；
+ *            否则给剩余秒数文案；无 eta 时显示「排队中」
  * 其他 phase 返回 null（不展示倒计时文案）。
  */
 export const queueCountdownText = (
-  state: Pick<RechargeState, 'phase' | 'etaAt' | 'etaSeconds' | 'serverTime' | 'position'>,
+  state: Pick<RechargeState, 'phase' | 'etaAt' | 'etaSeconds' | 'serverTime' | 'position'> & {
+    /** 本地基准时刻（毫秒）；缺省 Date.now() */
+    nowMs?: number
+    /** 快照到达本地时刻（毫秒），用于本地递减 */
+    receivedAtMs?: number
+  },
   t: TranslateFn = translate
 ): string | null => {
+  const nowMs = typeof state.nowMs === 'number' ? state.nowMs : Date.now()
+  const remaining = etaSecondsOf(state, nowMs)
+  const soonSeconds = remaining !== null && remaining > 0 && remaining <= 5
+    ? Math.max(remaining, 1)
+    : null
   if (state.phase === 'pool_busy') {
+    if (soonSeconds !== null) {
+      return t('hiveRechargeQueueSoon', { seconds: soonSeconds })
+    }
     const clock = formatEtaClock(state.etaAt)
     return clock
       ? t('hiveRechargePoolBusyEta', { time: clock })
@@ -86,18 +121,22 @@ export const queueCountdownText = (
   }
   if (state.phase === 'queue_head_soon') {
     const raw = state.etaSeconds
-    const seconds = typeof raw === 'number' && Number.isFinite(raw)
-      ? Math.min(Math.max(Math.ceil(raw), 1), 5)
-      : 5
+    const seconds = soonSeconds
+      ?? (typeof raw === 'number' && Number.isFinite(raw) ? Math.min(Math.max(Math.ceil(raw), 1), 5) : 5)
     return t('hiveRechargeQueueSoon', { seconds })
   }
   if (state.phase === 'queued') {
-    const seconds = etaSecondsOf(state)
-    if (seconds !== null) {
-      return t('hiveRechargeQueueSoon', { seconds })
+    if (remaining !== null && remaining > 0) {
+      if (soonSeconds !== null) {
+        return t('hiveRechargeQueueSoon', { seconds: soonSeconds })
+      }
+      if (typeof state.position === 'number' && state.position > 1) {
+        return t('hiveRechargeQueuePosition', { count: state.position - 1 })
+      }
+      return t('hiveRechargeQueueSoon', { seconds: remaining })
     }
-    if (typeof state.position === 'number' && state.position >= 1) {
-      return t('hiveRechargeQueuePosition', { count: state.position })
+    if (typeof state.position === 'number' && state.position > 1) {
+      return t('hiveRechargeQueuePosition', { count: state.position - 1 })
     }
     return t('hiveRechargeQueueWaiting')
   }
@@ -155,6 +194,8 @@ export type RechargeQueueClientOptions = {
   getToken?: () => string | null
   onState: (state: RechargeState) => void
   onClose?: (info: RechargeQueueCloseInfo) => void
+  /** 每次连接 open 且已发送 hello/subscribe 后回调（含重连）：用于补拉漏掉的快照 */
+  onOpen?: () => void
   /** 连接的 WS 地址；缺省 rechargeWsUrl() */
   url?: string
   /** 测试注入的 WebSocket 实现；缺省 globalThis.WebSocket */
@@ -275,6 +316,7 @@ export const createRechargeQueueClient = (
       if (productId) {
         sendJson(ws, { type: 'subscribe', productId })
       }
+      options.onOpen?.()
     }
     ws.onmessage = (event) => {
       if (socket !== ws) {
