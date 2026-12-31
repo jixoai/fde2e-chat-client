@@ -774,6 +774,7 @@ try {
     })()`,
   })
   await send('Page.navigate', { url: `${ORIGIN}/` })
+  await waitFor(`document.documentElement.dataset.bootPhase === 'kernel'`, 25_000, 'kernel phase')
   await waitFor(`document.querySelector('[data-testid="open-messages-panel"]')`, 20_000, 'sider messages entry')
 
   // 1a) 会话状态点运行时 computed 断言（P1-1 reduced-motion 特异性 + P1-2 亮/暗对比度 ≥3:1）

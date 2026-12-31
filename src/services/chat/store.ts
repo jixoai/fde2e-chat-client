@@ -1076,6 +1076,7 @@ export const sendMessage = (targetSessionId: string | null) => {
   }
   const ok = submitPreparedMessage(targetSessionId, prepared)
   if (ok) {
+    // 草稿发送成功即清空（排队快照由壳在入队时清空，不在此处清，避免清掉用户新输入）。
     clearSentDraft(targetSessionId)
   }
   return ok
@@ -1161,7 +1162,6 @@ export const submitPreparedMessage = (
   persist(sessionId)
   // P1-8：新用户消息清除 dismissed 并回归后台运行
   noteSessionMessage(sessionId)
-  clearSentDraft(targetSessionId)
   void streamReply(sessionId, reply, { history, question })
   return true
 }

@@ -24,7 +24,7 @@
  */
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -1987,5 +1987,81 @@ const HTML_EDIT = `<!doctype html>
   console.log('OK 12: miniapp_suspend/miniapp_resume 工具面（suspended 状态、list_running、幂等恢复、stop 移除、未知实例错误、挂起占槽位）')
 }
 
-console.log('PROBE PASS: miniapp-shell（env/screenshot 协议 + 编辑工具 + lint 自动返回 + iframe 白名单 + 移动端 shell 静态 + 截屏临时显示 + 面板 resize/并排 + Dock/桌面/设计器/图标 + 挂起/恢复）全部通过')
+// ---------------------------------------------------------------------------
+// 13. 启动壳静态断言（合并后）：main.tsx / boot/* 不静态 import 内核模块；kernel.tsx 为动态 import 目标
+// ---------------------------------------------------------------------------
+{
+  const readSrc11 = (rel) => readFileSync(path.join(root, rel), 'utf8')
+  const mainSrc = readSrc11('src/main.tsx')
+  assert.ok(mainSrc.includes("from './boot/BootShell.js'"), 'main.tsx renders BootShell')
+  assert.ok(mainSrc.includes('scheduleKernelLoad'), 'main.tsx schedules deferred kernel load')
+  assert.ok(!/from ['"][^'"]*\/App\.js['"]/.test(mainSrc), 'main.tsx must not statically import App.js')
+  assert.ok(!mainSrc.includes('ensureKatex'), 'main.tsx must not eager-call ensureKatex')
+  assert.ok(!/from ['"][^'"]*services\/chat\/store/.test(mainSrc), 'main.tsx must not import chat store')
+  const bootDir = path.join(root, 'src/boot')
+  const bootFiles = readdirSync(bootDir).filter((f) => /\.(tsx?|css)$/.test(f))
+  assert.ok(bootFiles.length >= 5, `boot/ should contain BootShell/bootState/kernelLoader/draftDb/shellData/CSS (got ${bootFiles.join(',')})`)
+  for (const file of bootFiles) {
+    const src = readFileSync(path.join(bootDir, file), 'utf8')
+    for (const pattern of [
+      /from ['"][^'"]*\/app\/App\.js['"]/,
+      /from ['"][^'"]*services\/chat\/store\.js['"]/,
+      /from ['"][^'"]*services\/chat\/db\.js['"]/,
+      /from ['"][^'"]*services\/chat\/branches\.js['"]/,
+      /from ['"][^'"]*services\/chat\/reply\.js['"]/,
+      /from ['"][^'"]*services\/miniapp\//,
+      /from ['"][^'"]*services\/trade\//,
+      /from ['"][^'"]*services\/dm\//,
+      /from ['"][^'"]*services\/comm\//,
+      /from ['"][^'"]*services\/markdown\//,
+      /from ['"][^'"]*components\/messages\//,
+      /from ['"][^'"]*components\/sider\/Sider\.js['"]/,
+      /from ['"][^'"]*components\/chatInput\/ChatInput\.js['"]/,
+      /from ['"][^'"]*components\/session\/SessionView\.js['"]/,
+      /from ['"]['"]katex/,
+      /from ['"]['"]mermaid/,
+      /from ['"]['"]kubai-icons-react/,
+      /from ['"][^'"]*\/lint\//,
+      /from ['"][^'"]*services\/hive\.js['"]/,
+      /from ['"][^'"]*services\/config\.js['"]/,
+    ]) {
+      assert.ok(!pattern.test(src), `src/boot/${file} must not statically import kernel module ${pattern}`)
+    }
+  }
+  // kernel 入口静态 import App + store，动态入口用 webpackChunkName kernel
+  const kernelSrc = readSrc11('src/kernel.tsx')
+  assert.ok(kernelSrc.includes("from './app/App.js'"), 'kernel.tsx imports App')
+  assert.ok(kernelSrc.includes("from './services/chat/store.js'"), 'kernel.tsx imports chat store')
+  const loaderSrc = readSrc11('src/boot/kernelLoader.ts')
+  assert.ok(
+    loaderSrc.includes("import(/* webpackChunkName: \"kernel\" */ '../kernel.js')"),
+    'kernelLoader dynamically imports kernel chunk (webpackChunkName kernel)'
+  )
+  assert.ok(mainSrc.includes("setBootPhase('shell')"), 'main sets bootPhase=shell at startup')
+  assert.ok(loaderSrc.includes("setBootPhase('kernel')"), 'kernelLoader sets bootPhase=kernel after takeover')
+  // schema v15 = v14 channels/hostRoutes + v15 drafts；activeId localStorage key 存在共享层
+  const schemaSrc = readSrc11('src/services/chat/schema.ts')
+  assert.ok(schemaSrc.includes('CHAT_DEMO_DB_VERSION = 15'), 'schema v15 bumped')
+  assert.ok(schemaSrc.includes("db.createObjectStore('drafts', { keyPath: 'key' })") || schemaSrc.includes("createObjectStore('drafts', { keyPath: 'key' })"), 'schema creates drafts store')
+  assert.ok(schemaSrc.includes("createObjectStore('channels', { keyPath: 'key' })") && schemaSrc.includes("createObjectStore('hostRoutes', { keyPath: 'key' })"), 'schema keeps v14 channels/hostRoutes stores')
+  assert.ok(schemaSrc.includes('LocalChannelRecord') && schemaSrc.includes('LocalHostRouteRecord'), 'schema keeps channel/hostRoute record types')
+  const activeSrc = readSrc11('src/services/chat/activeSession.ts')
+  assert.ok(activeSrc.includes('chat-demo:active-session-id'), 'activeSession localStorage key')
+  // i18n 新键 zh/en 同步
+  const zh11 = readSrc11('src/i18n/zh.ts')
+  const en11 = readSrc11('src/i18n/en.ts')
+  for (const key of ['bootShellRestoring', 'bootKernelLoading', 'bootKernelLoadFailed', 'bootKernelLoadTimeout', 'bootKernelRetrying', 'bootQueuedStatus', 'bootQueuedSendRestored']) {
+    assert.ok(zh11.includes(`${key}:`) && en11.includes(`${key}:`), `boot i18n key ${key} in zh+en`)
+  }
+  // BootShell 关键 testid
+  const shellSrc = readSrc11('src/boot/BootShell.tsx')
+  for (const id of ['boot-chat-input', 'boot-session-list', 'boot-session-item', 'boot-kernel-loading', 'boot-queued-message', 'boot-queued-status', 'boot-kernel-error', 'boot-kernel-retry', 'boot-sider-open', 'boot-sider-collapse', 'boot-collapsed-open', 'boot-collapsed-new']) {
+    assert.ok(shellSrc.includes(`"${id}"`), `BootShell missing data-testid ${id}`)
+  }
+  assert.ok(shellSrc.includes("welcomeMessageChat250808"), 'shell welcome shows welcomeMessageChat250808')
+  assert.ok(shellSrc.includes('groupSessions'), 'shell session list reuses groupSessions')
+  console.log('OK 13: 启动壳静态断言（main/boot 不静态 import 内核；kernel 动态 chunk；schema v15 union/activeId/i18n/testid）')
+}
+
+console.log('PROBE PASS: miniapp-shell（env/screenshot 协议 + 编辑工具 + lint 自动返回 + iframe 白名单 + 移动端 shell 静态 + 截屏临时显示 + 面板 resize/并排 + Dock/桌面/设计器/图标 + 挂起/恢复 + 启动壳静态）全部通过')
 process.exit(0)

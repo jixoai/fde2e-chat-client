@@ -401,6 +401,7 @@ export const BootShell = () => {
   const locale = useSettings((state) => state.locale)
   const activeId = useBootState((state) => state.activeId)
   const summaries = useBootState((state) => state.summaries)
+  const summariesLoaded = useBootState((state) => state.summariesLoaded)
   const [drawerOpen, setDrawerOpen] = useState(false)
 
   // 活跃会话优先取摘要（标题）；IDB 尚未返回时用占位摘要保持标题栏/输入框可用。
@@ -414,6 +415,16 @@ export const BootShell = () => {
   useEffect(() => {
     document.documentElement.lang = locale
   }, [locale])
+
+  // IDB 摘要返回后：持久化的活跃会话已不存在则回到新对话（避免壳停留在悬空会话）。
+  useEffect(() => {
+    if (!summariesLoaded || activeId === null) {
+      return
+    }
+    if (!summaries.some((session) => session.id === activeId)) {
+      setActiveShellSession(null)
+    }
+  }, [summariesLoaded, summaries, activeId])
 
   const onSelect = (id: string | null) => {
     setActiveShellSession(id)

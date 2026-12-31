@@ -420,6 +420,7 @@ try {
     })()`,
   })
   await send('Page.navigate', { url: `${ORIGIN}/` })
+  await waitFor(`document.documentElement.dataset.bootPhase === 'kernel'`, 25_000, 'kernel phase')
   await waitFor(`document.querySelector('[data-testid="miniapp-launcher"], button[aria-label="小程序"]')`, 20_000, 'app loaded')
   await waitFor(`document.querySelector('button[aria-label="小程序"]')`, 20_000, 'miniapp launcher')
 
@@ -928,6 +929,7 @@ try {
   // -----------------------------------------------------------------------
   const dialogsBeforeReload = pageDialogs.length
   await send('Page.reload')
+  await waitFor(`document.documentElement.dataset.bootPhase === 'kernel'`, 25_000, 'kernel phase ' + 'reloaded')
   await waitFor(`document.querySelector('button[aria-label="小程序"]')`, 20_000, 'reloaded')
   assert.ok(pageDialogs.length > dialogsBeforeReload, '运行中小程序存在时刷新触发原生 beforeunload 离开确认对话框')
   await waitFor(`document.querySelector('[data-testid="miniapp-panel"]')`, 10_000, 'panel mounted after reload')
@@ -1281,6 +1283,7 @@ try {
   // 非法持久化比例：写入 garbage 后刷新 → 回退默认比例（≈416）
   await evaluate(`localStorage.setItem('chat-demo:miniapp-panel-ratio', 'garbage')`)
   await send('Page.reload')
+  await waitFor(`document.documentElement.dataset.bootPhase === 'kernel'`, 25_000, 'kernel phase ' + 'reloaded garbage')
   await waitFor(`document.querySelector('button[aria-label="小程序"]')`, 20_000, 'reloaded garbage')
   if (await evaluate(`document.querySelector('[data-testid="miniapp-panel"]')?.getAttribute('data-open') === '0'`)) {
     await clickSelector('button[aria-label="小程序"]')
@@ -1296,6 +1299,7 @@ try {
   await sleep(300)
   await evaluate(`localStorage.removeItem('chat-demo:miniapp-panel-ratio'); localStorage.setItem('chat-demo:miniapp-panel-width', '600')`)
   await send('Page.reload')
+  await waitFor(`document.documentElement.dataset.bootPhase === 'kernel'`, 25_000, 'kernel phase ' + 'reloaded legacy')
   await waitFor(`document.querySelector('button[aria-label="小程序"]')`, 20_000, 'reloaded legacy')
   if (await evaluate(`document.querySelector('[data-testid="miniapp-panel"]')?.getAttribute('data-open') === '0'`)) {
     await clickSelector('button[aria-label="小程序"]')
@@ -1950,7 +1954,7 @@ try {
   await clickTestId('tablet-sider-open')
   await waitFor(`document.querySelector('[data-testid="tablet-sider"]')`, 4_000, 'tablet drawer reopened')
   const itemClicked = await evaluate(`(() => {
-    const item = document.querySelector('[data-testid="session-item"]');
+    const item = document.querySelector('[data-testid="session-item"], [data-testid="session-bg-item"]');
     if (!item) return false;
     item.click();
     return true;

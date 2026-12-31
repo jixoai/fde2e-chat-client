@@ -1694,7 +1694,7 @@ const footnote = (session) => session.messages.map((m) => m.content ?? m.blocks?
 // 8. v12 -> v13 chat-demo schema upgrade (union stores, idempotent)
 // ===========================================================================
 {
-  assert.equal(schemaMod.CHAT_DEMO_DB_VERSION, 14, 'schema version bumped to 14')
+  assert.equal(schemaMod.CHAT_DEMO_DB_VERSION, 15, 'schema version bumped to 15 (v14 channels/hostRoutes + v15 drafts)')
   const created = new Set(['sessions', 'files', 'sessionsStaging', 'filesStaging', 'sessionSummaries', 'products', 'orders', 'deliveries', 'goodsKeys'])
   const keyPaths = new Map([['sessions', 'id'], ['files', 'id'], ['sessionsStaging', 'id'], ['filesStaging', 'id'], ['sessionSummaries', 'id'], ['products', 'id'], ['orders', 'id'], ['deliveries', 'orderId'], ['goodsKeys', 'accountId']])
   const indexes = new Map([['sessionSummaries', new Set(['fileIds'])]])
@@ -1716,8 +1716,8 @@ const footnote = (session) => session.messages.map((m) => m.content ?? m.blocks?
     }),
   }
   schemaMod.ensureChatDemoSchema(fakeDb, fakeTx)
-  for (const name of ['sessionChunks', 'messageIndex', 'sessionCompactions']) {
-    assert.equal(created.has(name), true, `v13 upgrade creates ${name}`)
+  for (const name of ['sessionChunks', 'messageIndex', 'sessionCompactions', 'drafts']) {
+    assert.equal(created.has(name), true, `v13/v14 upgrade creates ${name}`)
     assert.equal(keyPaths.get(name), 'key', `${name} uses keyPath "key"`)
   }
   for (const name of ['channels', 'hostRoutes']) {
@@ -1736,7 +1736,7 @@ const footnote = (session) => session.messages.map((m) => m.content ?? m.blocks?
   const spy = { ...fakeDb, createObjectStore: (n, o) => { createdCalls += 1; return fakeDb.createObjectStore(n, o) } }
   schemaMod.ensureChatDemoSchema(spy, fakeTx)
   assert.equal(createdCalls, 0, 'ensureChatDemoSchema idempotent on fully migrated store set')
-  // P2-7：真正构造「只含旧 store 的纯 v13 DB」→ open v14 必须触发 upgrade（用独立 __IDB_CLIENT__ 隔离库，避免共享库已是 14 导致跳过）
+  // P2-7：真正构造「只含旧 store 的纯 v13 DB」→ open v15 必须触发 upgrade（用独立 __IDB_CLIENT__ 隔离库，避免共享库已是 15 导致跳过）
   {
     const prevClient = globalThis.__IDB_CLIENT__
     globalThis.__IDB_CLIENT__ = 'v13-pure-upgrade-probe'
@@ -1752,38 +1752,104 @@ const footnote = (session) => session.messages.map((m) => m.content ?? m.blocks?
       })
       assert.equal(pureV13.objectStoreNames.contains('channels'), false, 'P2-7: pure v13 DB has no channels store')
       assert.equal(pureV13.objectStoreNames.contains('hostRoutes'), false, 'P2-7: pure v13 DB has no hostRoutes store')
+      assert.equal(pureV13.objectStoreNames.contains('drafts'), false, 'P2-7: pure v13 DB has no drafts store')
       await pureV13.put('products', { id: 'p-v13', name: 'kept' })
       await pureV13.put('orders', { id: 'ord-v13', status: 'paid' })
       let upgradeCalls = 0
       let seenOldVersion = null
-      const upgraded = await idbMock.openDB('chat-demo', 14, {
+      const upgraded = await idbMock.openDB('chat-demo', 15, {
         upgrade(udb, oldVersion, _newVersion, tx) {
           upgradeCalls += 1
           seenOldVersion = oldVersion
           schemaMod.ensureChatDemoSchema(udb, tx)
         },
       })
-      assert.equal(upgradeCalls, 1, 'P2-7: v14 open triggers upgrade exactly once on pure v13 DB')
+      assert.equal(upgradeCalls, 1, 'P2-7: v15 open triggers upgrade exactly once on pure v13 DB')
       assert.equal(seenOldVersion, 13, 'P2-7: upgrade oldVersion is 13 (not skipped)')
-      for (const name of [...V13_STORES, 'channels', 'hostRoutes']) {
-        assert.equal(upgraded.objectStoreNames.contains(name), true, `openDB v14 upgrade keeps/creates ${name}`)
+      for (const name of [...V13_STORES, 'channels', 'hostRoutes', 'drafts']) {
+        assert.equal(upgraded.objectStoreNames.contains(name), true, `openDB v15 upgrade keeps/creates ${name}`)
       }
-      assert.equal((await upgraded.get('products', 'p-v13'))?.name, 'kept', 'P2-7: v13 products survive real v14 upgrade')
-      assert.equal((await upgraded.get('orders', 'ord-v13'))?.status, 'paid', 'P2-7: v13 orders survive real v14 upgrade')
+      assert.equal((await upgraded.get('products', 'p-v13'))?.name, 'kept', 'P2-7: v13 products survive real v15 upgrade')
+      assert.equal((await upgraded.get('orders', 'ord-v13'))?.status, 'paid', 'P2-7: v13 orders survive real v15 upgrade')
       // 新 store 可写（按账号 key）
-      await upgraded.put('channels', { key: 'acc|chan-v14', accountId: 'acc', channelId: 'chan-v14', signPubKey: 'pub', wrappedSignSecretKey: 'w', createdAt: '2026', updatedAt: '2026' })
+      await upgraded.put('channels', { key: 'acc|chan-v15', accountId: 'acc', channelId: 'chan-v15', signPubKey: 'pub', wrappedSignSecretKey: 'w', createdAt: '2026', updatedAt: '2026' })
       await upgraded.put('hostRoutes', { key: 'acc|GET /status', accountId: 'acc', method: 'GET', path: '/status', status: 200, headers: {}, body: { ok: true }, createdAt: '2026', updatedAt: '2026' })
-      assert.equal((await upgraded.get('channels', 'acc|chan-v14'))?.channelId, 'chan-v14', 'channels store writable after v14 upgrade')
-      assert.equal((await upgraded.get('hostRoutes', 'acc|GET /status'))?.path, '/status', 'hostRoutes store writable after v14 upgrade')
-      // 二次 open v14 不再 upgrade（同版本不重复触发）
+      assert.equal((await upgraded.get('channels', 'acc|chan-v15'))?.channelId, 'chan-v15', 'channels store writable after v15 upgrade')
+      assert.equal((await upgraded.get('hostRoutes', 'acc|GET /status'))?.path, '/status', 'hostRoutes store writable after v15 upgrade')
+      await upgraded.put('drafts', { key: 'S1', text: 'draft-v15', updatedAt: 1 })
+      assert.equal((await upgraded.get('drafts', 'S1'))?.text, 'draft-v15', 'drafts store writable after v15 upgrade')
+      // 二次 open v15 不再 upgrade（同版本不重复触发）
       let secondUpgrade = 0
-      await idbMock.openDB('chat-demo', 14, { upgrade() { secondUpgrade += 1 } })
+      await idbMock.openDB('chat-demo', 15, { upgrade() { secondUpgrade += 1 } })
       assert.equal(secondUpgrade, 0, 'P2-7: same-version re-open does not re-run upgrade')
     } finally {
       globalThis.__IDB_CLIENT__ = prevClient
     }
   }
-  console.log('OK 8: pure v13->v14 schema upgrade (real upgrade triggered, old data preserved, channels/hostRoutes created, idempotent)')
+  // 旧 v14 库升级数据保留（两个方向）：
+  // (a) main v14（channels/hostRoutes，无 drafts）→ v15：保留旧数据 + 创建 drafts 可写
+  // (b) 本分支旧 v14（drafts，无 channels/hostRoutes）→ v15：保留 drafts + 创建 channels/hostRoutes 可写
+  {
+    const prevClient = globalThis.__IDB_CLIENT__
+    try {
+      globalThis.__IDB_CLIENT__ = 'v14-main-upgrade-probe'
+      const v14MainStores = ['sessions', 'files', 'sessionsStaging', 'filesStaging', 'sessionSummaries', 'products', 'orders', 'deliveries', 'goodsKeys', 'sessionChunks', 'messageIndex', 'sessionCompactions', 'channels', 'hostRoutes']
+      const mainV14 = await idbMock.openDB('chat-demo', 14, {
+        upgrade(udb) {
+          const kp = { sessions: 'id', files: 'id', sessionsStaging: 'id', filesStaging: 'id', sessionSummaries: 'id', products: 'id', orders: 'id', deliveries: 'orderId', goodsKeys: 'accountId', sessionChunks: 'key', messageIndex: 'key', sessionCompactions: 'key', channels: 'key', hostRoutes: 'key' }
+          for (const n of v14MainStores) {
+            if (!udb.objectStoreNames.contains(n)) udb.createObjectStore(n, { keyPath: kp[n] })
+          }
+        },
+      })
+      await mainV14.put('products', { id: 'p-v14m', name: 'keep-main' })
+      await mainV14.put('channels', { key: 'acc|chan-v14', accountId: 'acc', channelId: 'chan-v14', createdAt: '2026', updatedAt: '2026' })
+      await mainV14.put('hostRoutes', { key: 'acc|GET /x', accountId: 'acc', method: 'GET', path: '/x', status: 200, headers: {}, body: {}, createdAt: '2026', updatedAt: '2026' })
+      assert.equal(mainV14.objectStoreNames.contains('drafts'), false, 'main v14 DB has no drafts store')
+      let seenOld = null
+      const mainUpgraded = await idbMock.openDB('chat-demo', 15, {
+        upgrade(udb, oldVersion, _nv, tx) {
+          seenOld = oldVersion
+          schemaMod.ensureChatDemoSchema(udb, tx)
+        },
+      })
+      assert.equal(seenOld, 14, 'main v14 DB triggers real upgrade on open 15')
+      assert.equal((await mainUpgraded.get('products', 'p-v14m'))?.name, 'keep-main', 'main v14 products preserved')
+      assert.equal((await mainUpgraded.get('channels', 'acc|chan-v14'))?.channelId, 'chan-v14', 'main v14 channels preserved')
+      assert.equal((await mainUpgraded.get('hostRoutes', 'acc|GET /x'))?.path, '/x', 'main v14 hostRoutes preserved')
+      await mainUpgraded.put('drafts', { key: '__new__', text: 'after-main-v14', updatedAt: 2 })
+      assert.equal((await mainUpgraded.get('drafts', '__new__'))?.text, 'after-main-v14', 'drafts created and writable after main v14→v15')
+
+      globalThis.__IDB_CLIENT__ = 'v14-drafts-upgrade-probe'
+      const v14DraftsStores = ['sessions', 'files', 'sessionsStaging', 'filesStaging', 'sessionSummaries', 'products', 'orders', 'deliveries', 'goodsKeys', 'sessionChunks', 'messageIndex', 'sessionCompactions', 'drafts']
+      const draftsV14 = await idbMock.openDB('chat-demo', 14, {
+        upgrade(udb) {
+          const kp = { sessions: 'id', files: 'id', sessionsStaging: 'id', filesStaging: 'id', sessionSummaries: 'id', products: 'id', orders: 'id', deliveries: 'orderId', goodsKeys: 'accountId', sessionChunks: 'key', messageIndex: 'key', sessionCompactions: 'key', drafts: 'key' }
+          for (const n of v14DraftsStores) {
+            if (!udb.objectStoreNames.contains(n)) udb.createObjectStore(n, { keyPath: kp[n] })
+          }
+        },
+      })
+      await draftsV14.put('drafts', { key: 'S1', text: 'keep-drafts', updatedAt: 3 })
+      assert.equal(draftsV14.objectStoreNames.contains('channels'), false, 'branch v14 DB has no channels store')
+      let seenOldD = null
+      const draftsUpgraded = await idbMock.openDB('chat-demo', 15, {
+        upgrade(udb, oldVersion, _nv, tx) {
+          seenOldD = oldVersion
+          schemaMod.ensureChatDemoSchema(udb, tx)
+        },
+      })
+      assert.equal(seenOldD, 14, 'branch v14 DB triggers real upgrade on open 15')
+      assert.equal((await draftsUpgraded.get('drafts', 'S1'))?.text, 'keep-drafts', 'branch v14 drafts preserved')
+      await draftsUpgraded.put('channels', { key: 'acc|chan-v15b', accountId: 'acc', channelId: 'chan-v15b', createdAt: '2026', updatedAt: '2026' })
+      await draftsUpgraded.put('hostRoutes', { key: 'acc|GET /y', accountId: 'acc', method: 'GET', path: '/y', status: 200, headers: {}, body: {}, createdAt: '2026', updatedAt: '2026' })
+      assert.equal((await draftsUpgraded.get('channels', 'acc|chan-v15b'))?.channelId, 'chan-v15b', 'channels created and writable after branch v14→v15')
+      assert.equal((await draftsUpgraded.get('hostRoutes', 'acc|GET /y'))?.path, '/y', 'hostRoutes created and writable after branch v14→v15')
+    } finally {
+      globalThis.__IDB_CLIENT__ = prevClient
+    }
+  }
+  console.log('OK 8: pure v13->v15 / main v14->v15 / drafts v14->v15 schema upgrade (real upgrade triggered, old data preserved, channels/hostRoutes/drafts union, idempotent)')
 }
 
 function chatHelpersReset() {}

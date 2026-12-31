@@ -6,6 +6,7 @@
  * - 失败时把已排队文本回填草稿，不丢内容。
  */
 import type { Root } from 'react-dom/client'
+import { translate } from '../i18n/index.js'
 import { restorePendingSendsToDrafts, useBootState } from './bootState.js'
 
 export type BootPhase = 'shell' | 'kernel'
@@ -18,6 +19,10 @@ export const setBootPhase = (phase: BootPhase): void => {
 
 let kernelRoot: Root | null = null
 let kernelTask: Promise<boolean> | null = null
+let kernelAttempt = 0
+
+/** 内核 chunk 加载超时（ms）：超时按失败处理（错误态 + 重试，排队文本回填草稿）。 */
+export const KERNEL_LOAD_TIMEOUT_MS = 20_000
 
 const describeError = (error: unknown): string => {
   if (error instanceof Error && error.message) {
@@ -43,19 +48,49 @@ export const loadKernel = (): Promise<boolean> => {
     return Promise.resolve(true)
   }
   useBootState.setState({ kernelStatus: 'loading', kernelError: undefined })
+  const attempt = ++kernelAttempt
   const task = (async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error('timeout'))
+      }, KERNEL_LOAD_TIMEOUT_MS)
+    })
     try {
-      const module = await import(/* webpackChunkName: "kernel" */ '../kernel.js')
+      const module = await Promise.race([
+        import(/* webpackChunkName: "kernel" */ '../kernel.js'),
+        timeout,
+      ])
+      if (attempt !== kernelAttempt) {
+        // 已被超时/新一次重试取代：忽略迟到的成功结果。
+        return false
+      }
       // 内核在 startKernel 内 render App 并等待其挂载完成；随后接管阶段。
-      await module.startKernel(root)
+      await Promise.race([module.startKernel(root), timeout])
+      if (attempt !== kernelAttempt) {
+        return false
+      }
       useBootState.setState({ kernelStatus: 'ready', kernelError: undefined })
       setBootPhase('kernel')
       return true
     } catch (error) {
+      if (attempt !== kernelAttempt) {
+        return false
+      }
+      // 超时后的迟到成功不得接管渲染，重试时重新开始。
+      kernelAttempt += 1
       restorePendingSendsToDrafts()
-      useBootState.setState({ kernelStatus: 'error', kernelError: describeError(error) })
+      const message =
+        error instanceof Error && error.message === 'timeout'
+          ? translate('bootKernelLoadTimeout')
+          : describeError(error)
+      useBootState.setState({ kernelStatus: 'error', kernelError: message })
       setBootPhase('shell')
       return false
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+      }
     }
   })()
   kernelTask = task

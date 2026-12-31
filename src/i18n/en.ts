@@ -551,6 +551,7 @@ export const en = {
   bootKernelLoading: 'Loading conversation…',
   bootKernelLoadFailed: 'Failed to load the chat engine: {message}',
   bootKernelRetrying: 'Retrying…',
+  bootKernelLoadTimeout: 'Loading timed out. Check your connection and retry.',
   bootQueuedStatus: 'Engine loading — {count} queued, will send when ready',
   bootQueuedSendRestored: 'Queued message was not sent and has been restored to the draft',
 } satisfies Record<keyof typeof zh, string>

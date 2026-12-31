@@ -32,7 +32,12 @@ const dirtyKeys = new Set<string>()
 /** 待落盘的 key → 文本（空串表示删行）。 */
 const pendingText = new Map<string, string>()
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>()
-let resetPending = false
+/** 串行写队列：保证 clearAllDrafts 的删除先于其后新草稿的写入，flushDrafts 能等待全部落盘完成。 */
+let writeChain: Promise<void> = Promise.resolve()
+const enqueueWrite = (task: () => Promise<void>): Promise<void> => {
+  writeChain = writeChain.then(task).catch(reportDraftError)
+  return writeChain
+}
 
 /** 防抖持久化间隔（ms） */
 export const DRAFT_PERSIST_DEBOUNCE_MS = 200
@@ -50,17 +55,11 @@ const currentTextOfKey = (key: string): string => {
   return getDraft(sessionId).text
 }
 
-const writeKey = async (key: string): Promise<void> => {
-  const text = pendingText.get(key) ?? currentTextOfKey(key)
-  pendingText.delete(key)
-  try {
-    if (text === '') {
-      await deleteDraft(key)
-    } else {
-      await putDraft(key, text)
-    }
-  } catch (error) {
-    reportDraftError(error)
+const writeText = async (key: string, text: string): Promise<void> => {
+  if (text === '') {
+    await deleteDraft(key)
+  } else {
+    await putDraft(key, text)
   }
 }
 
@@ -71,7 +70,9 @@ const schedulePersist = (key: string) => {
   }
   const timer = setTimeout(() => {
     persistTimers.delete(key)
-    void writeKey(key)
+    const text = pendingText.has(key) ? (pendingText.get(key) as string) : currentTextOfKey(key)
+    pendingText.delete(key)
+    void enqueueWrite(() => writeText(key, text))
   }, DRAFT_PERSIST_DEBOUNCE_MS)
   persistTimers.set(key, timer)
 }
@@ -164,7 +165,7 @@ export const clearDraft = (sessionId: string | null) => {
   markDirty(sessionId)
 }
 
-/** 清空全部草稿（替换历史）：内存与持久化行一并清理。 */
+/** 清空全部草稿（替换历史）：内存与持久化行一并清理（删除排在写队列最前，其后新输入按序写入）。 */
 export const clearAllDrafts = () => {
   for (const timer of persistTimers.values()) {
     clearTimeout(timer)
@@ -172,8 +173,8 @@ export const clearAllDrafts = () => {
   persistTimers.clear()
   pendingText.clear()
   dirtyKeys.clear()
-  resetPending = true
   useDrafts.setState({ drafts: new Map() })
+  void enqueueWrite(() => deleteAllDrafts())
 }
 
 /**
@@ -217,7 +218,7 @@ export const hydrateDrafts = (
 }
 
 /**
- * 尽力把待落盘草稿写入 IndexedDB（清空待处理定时器）。
+ * 尽力把待落盘草稿写入 IndexedDB（清空待处理定时器并串行写入）。
  * 供 pagehide/visibilitychange(hidden) 与内核发送/持久化前调用；失败不抛出。
  */
 export const flushDrafts = async (): Promise<void> => {
@@ -225,42 +226,20 @@ export const flushDrafts = async (): Promise<void> => {
     clearTimeout(timer)
   }
   persistTimers.clear()
-  if (resetPending) {
-    resetPending = false
-    try {
-      await deleteAllDrafts()
-    } catch (error) {
-      reportDraftError(error)
-    }
-  }
   const entries = [...pendingText.entries()]
   pendingText.clear()
   for (const [key, text] of entries) {
-    try {
-      if (text === '') {
-        await deleteDraft(key)
-      } else {
-        await putDraft(key, text)
-      }
-    } catch (error) {
-      reportDraftError(error)
-    }
+    void enqueueWrite(() => writeText(key, text))
   }
-  // 兜底：防抖定时器已取消但未进入 pendingText 的（例如直接 clearAllDrafts 后的输入）
+  // 兜底：防抖定时器已取消但未进入 pendingText 的 dirty 草稿（例如刚 clearAllDrafts 后的新输入）
   for (const sessionId of useDrafts.getState().drafts.keys()) {
     const key = draftKeyFor(sessionId)
     const text = getDraft(sessionId).text
-    if (text === '') {
-      continue
-    }
-    if (dirtyKeys.has(key) && !entries.some(([k]) => k === key)) {
-      try {
-        await putDraft(key, text)
-      } catch (error) {
-        reportDraftError(error)
-      }
+    if (text !== '' && dirtyKeys.has(key) && !entries.some(([k]) => k === key)) {
+      void enqueueWrite(() => writeText(key, text))
     }
   }
+  await writeChain
 }
 
 /** 页面隐藏/离开时兜底 flush（幂等安装；返回卸载函数）。 */
