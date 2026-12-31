@@ -42,12 +42,26 @@ import {
   getMiniApp,
   importMiniAppFromText,
   replaceMiniAppHtml,
+  updateMiniAppIcon,
   updateMiniAppMetadata,
   validateMiniAppHtml,
   type MiniAppMeta,
   type MiniAppRecord,
 } from './storage.js'
 import { lintForHtml } from './lintBridge.js'
+import type { RuntimeAction } from './bridge.js'
+import {
+  extractSvgPaths,
+  isValidKubaiName,
+  validateMiniAppIcon,
+  validatePalette,
+  validateGlass,
+  type ValidationResult,
+} from './iconGen/validate.js'
+import { loadKubaiPath } from './iconGen/kubai.js'
+import { iconSpecHash, ICON_CACHE_PNG_SIZE, ICON_THUMB_SIZE, renderIconToPng } from './iconGen/glrender.js'
+import type { IconGlass, MiniAppIcon } from './iconGen/types.js'
+import { utf8ByteLength } from './utf8.js'
 
 const str = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
 
@@ -68,16 +82,177 @@ const activeSessionId = async (): Promise<string | null> => {
   }
 }
 
-const appMetaSummary = (meta: MiniAppMeta) => ({
-  id: meta.id,
-  name: meta.name,
-  ...(meta.description ? { description: meta.description } : {}),
-  title: meta.title ?? '',
-  actions: meta.actions ?? [],
-  createdAt: meta.createdAt,
-  updatedAt: meta.updatedAt,
-  bytes: meta.originalBytes,
-})
+/** 工具结果里 path 摘要的总预算（UTF-8 字节，所有层合计）：典型 kubai 图标（d≈2.5KB）完整返回，多层长 path 截断 */
+const ICON_SUMMARY_PATH_BUDGET_BYTES = 2400
+/** 单个层 id 的 UTF-8 字节上限（64 个 CJK 字符 = 192B × 16 层会单独把整结果撑过 8KB） */
+const ICON_SUMMARY_LAYER_ID_BUDGET_BYTES = 24
+/** iconSummary 整个对象（不含外部其它字段）的 UTF-8 字节上限：给 miniapp_get/update/set_icon 的其余字段留出余量 */
+const ICON_SUMMARY_MAX_TOTAL_BYTES = 6000
+
+const truncateBytes = (text: string, maxBytes: number): string => {
+  if (utf8ByteLength(text) <= maxBytes) {
+    return text
+  }
+  let bytes = 0
+  let out = ''
+  for (const char of text) {
+    const size = utf8ByteLength(char)
+    if (bytes + size > maxBytes - 3) {
+      break
+    }
+    out += char
+    bytes += size
+  }
+  return `${out}…`
+}
+
+/**
+ * 图标摘要（工具结果专用，全字段按 UTF-8 字节预算，保证整个结果 <8KB 可解析）：
+ * - 彻底不含 png 与 thumb（base64 dataURL 会挤爆 8KB clamp）；
+ * - 所有层 path `d` 合计最多 2400 字节，超出按层截断并附 `dLength`/`dHash`（供模型引用/重生成）；
+ * - 单层 id 超过 24 字节截断并附 `idLength`；
+ * - 极端最坏情况（16 层 × 64 个 CJK id × 全字段全 path）时逐级压缩（先缩 d 预算，再省略
+ *   glass/fill/stroke/viewBox 等装饰字段，标记 compressed:true），每次压缩后重新测量，
+ *   直到整个 summary ≤ ICON_SUMMARY_MAX_TOTAL_BYTES。
+ */
+const buildIconSummary = (
+  icon: MiniAppIcon,
+  options: { pathBudgetBytes: number; omitDecorations: 0 | 1 | 2 | 3; omitD: boolean }
+): Record<string, unknown> => {
+  let budget = options.pathBudgetBytes
+  const layers = icon.layers.map((layer) => {
+    const d = layer.d ?? ''
+    let dField: Record<string, unknown> = {}
+    if (d) {
+      if (options.omitD || budget <= 0) {
+        dField = { dLength: d.length, dHash: iconSpecHash({ layers: [layer] }) }
+      } else if (utf8ByteLength(d) <= budget) {
+        budget -= utf8ByteLength(d)
+        dField = { d }
+      } else {
+        const cut = truncateBytes(d, budget)
+        budget = Math.max(0, budget - utf8ByteLength(cut))
+        dField = { d: cut, dLength: d.length, dHash: iconSpecHash({ layers: [layer] }) }
+      }
+    }
+    const rawId = layer.id ?? ''
+    const idBytes = utf8ByteLength(rawId)
+    const idTruncated = idBytes > ICON_SUMMARY_LAYER_ID_BUDGET_BYTES
+    const id = idTruncated ? truncateBytes(rawId, ICON_SUMMARY_LAYER_ID_BUDGET_BYTES) : rawId
+    const decorationLevel = options.omitDecorations
+    return {
+      id,
+      kind: layer.kind,
+      ...(idTruncated ? { idLength: rawId.length } : {}),
+      ...dField,
+      ...(decorationLevel < 2 && layer.viewBox ? { viewBox: layer.viewBox } : {}),
+      ...(decorationLevel < 1 && layer.fill !== undefined ? { fill: layer.fill } : {}),
+      ...(decorationLevel < 1 && layer.stroke ? { stroke: layer.stroke } : {}),
+      ...(decorationLevel < 1 && layer.strokeWidth !== undefined ? { strokeWidth: layer.strokeWidth } : {}),
+      ...(decorationLevel < 1 && layer.opacity !== undefined ? { opacity: layer.opacity } : {}),
+      ...(decorationLevel < 3 && layer.glass ? { glass: layer.glass } : {}),
+    }
+  })
+  return {
+    generator: icon.generator,
+    version: icon.version,
+    appearance: icon.appearance,
+    layers,
+    hasPng: Boolean(icon.png),
+    hasThumb: Boolean(icon.thumb),
+  }
+}
+
+const iconSummary = (
+  icon: MiniAppIcon | undefined,
+  maxTotalBytes: number = ICON_SUMMARY_MAX_TOTAL_BYTES
+): Record<string, unknown> | undefined => {
+  if (!icon) {
+    return undefined
+  }
+  const cap = Math.max(256, Math.min(maxTotalBytes, ICON_SUMMARY_MAX_TOTAL_BYTES))
+  // 逐级降级：完整 → 缩 d 预算 → 去 strokeWidth/opacity → 去 fill/stroke → 去 viewBox → 去 glass → 去 d
+  const attempts: Array<Parameters<typeof buildIconSummary>[1]> = [
+    { pathBudgetBytes: ICON_SUMMARY_PATH_BUDGET_BYTES, omitDecorations: 0, omitD: false },
+    { pathBudgetBytes: 1200, omitDecorations: 0, omitD: false },
+    { pathBudgetBytes: 1200, omitDecorations: 1, omitD: false },
+    { pathBudgetBytes: 1200, omitDecorations: 2, omitD: false },
+    { pathBudgetBytes: 600, omitDecorations: 3, omitD: false },
+    { pathBudgetBytes: 0, omitDecorations: 3, omitD: true },
+  ]
+  let last: Record<string, unknown> = {}
+  for (const attempt of attempts) {
+    last = buildIconSummary(icon, attempt)
+    if (utf8ByteLength(JSON.stringify(last)) <= cap) {
+      return attempt === attempts[0] || attempt === attempts[1]
+        ? last
+        : { ...last, compressed: true }
+    }
+  }
+  return { ...last, compressed: true }
+}
+
+/**
+ * list 条目的轻量 icon 摘要（不内嵌 layers；详情走 miniapp_get）：
+ * 只回 hasIcon / iconHash / hasPng / hasThumb，保证 50 条带图标记录仍 <8KB 可解析。
+ */
+const iconListSummary = (meta: MiniAppMeta): Record<string, unknown> | undefined => {
+  if (!meta.icon) {
+    return undefined
+  }
+  return {
+    hasIcon: true,
+    iconHash: iconSpecHash(meta.icon),
+    layerCount: meta.icon.layers.length,
+    hasPng: meta.hasPng === true,
+    hasThumb: meta.hasThumb === true,
+  }
+}
+
+/**
+ * actions 存储/返回总字节预算（P2-2）：桥接层允许 24 条 action（description 200 等），
+ * 原样落库/返回会让单条记录在 8KB clamp 下变成不可解析 wrapped partial（即使无图标）。
+ * 按 UTF-8 字节保留整条 action，超出预算时只保留 actionCount 摘要（actionsOmitted:true）。
+ */
+const MAX_ACTIONS_STORE_BYTES = 3600
+const compactActions = (
+  actions: RuntimeAction[] | undefined,
+  budgetBytes: number = MAX_ACTIONS_STORE_BYTES
+): { actions: RuntimeAction[]; actionCount: number; actionsOmitted?: true } => {
+  const list = Array.isArray(actions) ? actions : []
+  const actionCount = list.length
+  const kept: RuntimeAction[] = []
+  let bytes = 2 // []
+  for (const action of list) {
+    const actionBytes = utf8ByteLength(JSON.stringify(action)) + 1
+    if (kept.length > 0 && bytes + actionBytes > budgetBytes) {
+      break
+    }
+    kept.push(action)
+    bytes += actionBytes
+  }
+  return kept.length === actionCount
+    ? { actions: kept, actionCount }
+    : { actions: kept, actionCount, actionsOmitted: true }
+}
+
+const appMetaSummary = (meta: MiniAppMeta) => {
+  const actionView = compactActions(meta.actions)
+  return {
+    id: meta.id,
+    name: meta.name,
+    ...(meta.description ? { description: meta.description } : {}),
+    title: meta.title ?? '',
+    ...actionView,
+    ...(meta.icon ? { icon: iconListSummary(meta) } : {}),
+    createdAt: meta.createdAt,
+    updatedAt: meta.updatedAt,
+    bytes: meta.originalBytes,
+  }
+}
+
+const MAX_LIST_ITEMS = 50
+const LIST_DEFAULT_LIMIT = 50
 
 const listMetaFromStore = async (): Promise<MiniAppMeta[]> => {
   const state = useMiniApp.getState()
@@ -236,7 +411,7 @@ const metadataPayload = async (record: MiniAppRecord) => {
     lineCount: split.lines.length,
     originalHash: record.originalHash,
     injectedHash: record.injectedHash,
-    actions: record.actions ?? [],
+    ...compactActions(record.actions),
     title: record.title ?? '',
     ...(record.updatedAt ? { updatedAt: record.updatedAt } : {}),
     lint,
@@ -272,25 +447,73 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
     name: 'miniapp_list',
     source: 'custom',
     description:
-      '列出本地保存的小程序（IndexedDB，不上传）。返回 {items:[{id,name,description?,title,actions,createdAt,updatedAt,bytes?}]}。',
+      `列出本地保存的小程序（IndexedDB，不上传；轻量条目，不内嵌图标 layers，详情用 miniapp_get）。返回 {items:[{id,name,description?,title,actions,actionCount,actionsOmitted?,icon?{hasIcon,iconHash,layerCount,hasPng,hasThumb},createdAt,updatedAt,bytes}], total, limit, offset, nextOffset?, hasMore?}（actions 按 ${MAX_ACTIONS_STORE_BYTES}B 预算裁剪，超出时 actionsOmitted:true 且 actionCount 仍为全量）。支持 limit（默认 ${LIST_DEFAULT_LIMIT}，最大 ${MAX_LIST_ITEMS}）/offset 分页；结果始终 <8KB 可解析（超出按字节预算裁剪并标 nextOffset/hasMore 供 offset 续读；未返回全部时 items.length < total）。`,
     inputSchema: {
       type: 'object',
-      properties: { includeHtml: { type: 'boolean' } },
+      properties: {
+        includeHtml: { type: 'boolean' },
+        limit: { type: 'integer', minimum: 1, maximum: MAX_LIST_ITEMS },
+        offset: { type: 'integer', minimum: 0 },
+      },
       additionalProperties: false,
     },
     annotations: { readOnlyHint: true },
     markUntrusted: true,
-    execute: async () => {
+    execute: async (args) => {
       const metas = await listMetaFromStore()
-      const items = metas.map(appMetaSummary)
-      return { items, total: items.length }
+      const total = metas.length
+      const rawLimit = typeof args.limit === 'number' ? Math.floor(args.limit) : LIST_DEFAULT_LIMIT
+      const limit = Math.min(Math.max(1, Number.isFinite(rawLimit) ? rawLimit : LIST_DEFAULT_LIMIT), MAX_LIST_ITEMS)
+      const rawOffset = typeof args.offset === 'number' ? Math.floor(args.offset) : 0
+      const offset = Math.min(Math.max(0, Number.isFinite(rawOffset) ? rawOffset : 0), total)
+      // 预算导向裁剪：从 offset 起逐条累加，摘要结果 UTF-8 字节数超过安全上限（留出 wrapper/untrusted 余量）即停止，
+      // 并返回 nextOffset 供模型续读（即使未来单条记录字段变长，结果也不会被 registry 包成不可解析的 partial）。
+      const LIST_RESULT_BYTE_BUDGET = 7600
+      const base = { items: [] as Record<string, unknown>[], total, limit, offset }
+      let bytes = utf8ByteLength(JSON.stringify(base)) + 32
+      const items: Record<string, unknown>[] = []
+      for (let i = offset; i < Math.min(total, offset + limit); i += 1) {
+        const meta = metas[i] as MiniAppMeta
+        let item: Record<string, unknown> = { ...appMetaSummary(meta) }
+        let itemBytes = utf8ByteLength(JSON.stringify(item)) + 1
+        if (bytes + itemBytes > LIST_RESULT_BYTE_BUDGET) {
+          if (items.length > 0) {
+            break
+          }
+          // 单条记录（首条）自身超预算：先省略 actions 正文只留 actionCount（P2-2），确保结果仍 <8KB 可解析
+          const { actions, ...rest } = item
+          item = {
+            ...rest,
+            actions: [],
+            actionCount: Array.isArray(actions) ? actions.length : (meta.actions?.length ?? 0),
+            actionsOmitted: true,
+          }
+          itemBytes = utf8ByteLength(JSON.stringify(item)) + 1
+          if (bytes + itemBytes > LIST_RESULT_BYTE_BUDGET) {
+            // 仍超（极端描述/名称）：去掉可选 description 后兜底（保留 title 字段形状）
+            delete item.description
+            itemBytes = utf8ByteLength(JSON.stringify(item)) + 1
+          }
+        }
+        items.push(item)
+        bytes += itemBytes
+      }
+      const nextOffset = offset + items.length
+      const hasMore = nextOffset < total
+      return {
+        items,
+        total,
+        limit,
+        offset,
+        ...(hasMore ? { nextOffset, hasMore: true } : {}),
+      }
     },
   },
   {
     name: 'miniapp_get',
     source: 'custom',
     description:
-      '读取单个小程序的元数据；includeHtml=true 时附原始 HTML 源码（可能被 8KB 结果截断）。返回 {id,name,description?,title,actions,html?,bytes,createdAt,updatedAt} 或 {error:"MINIAPP_NOT_FOUND"}。',
+      '读取单个小程序的元数据；includeHtml=true 时附原始 HTML 源码（可能被 8KB 结果截断）。返回 {id,name,description?,title,actions,actionCount,actionsOmitted?,html?,bytes,createdAt,updatedAt,icon?}（整结果按 8KB 预算：icon 摘要按其余字段实测字节动态压缩，actions 按 3600B 预算裁剪并保留 actionCount）；或 {error:"MINIAPP_NOT_FOUND"}。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -308,30 +531,46 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
       if (!record) {
         return notFound()
       }
-      return {
+      // P2-1 残余：整个 miniapp_get 结果必须 <8KB 可解析，不能只给 icon 固定 6000B 而忽略 actions/description/html。
+      // 先按真实其余字段字节数算出 icon 剩余预算；actions 按总字节预算压缩；includeHtml 时 icon 预算让位给 html。
+      const withHtml = args.includeHtml === true
+      const actionView = compactActions(record.actions)
+      const basePayload: Record<string, unknown> = {
         id: record.id,
         name: record.name,
         ...(record.description ? { description: record.description } : {}),
         title: record.title ?? '',
-        actions: record.actions ?? [],
-        ...(args.includeHtml === true ? { html: record.html } : {}),
+        ...actionView,
+        ...(withHtml ? { html: record.html } : {}),
         bytes: record.originalBytes,
         createdAt: record.createdAt,
         updatedAt: record.updatedAt,
       }
+      const RESULT_SOFT_LIMIT = 8192 - 256 // wrapper/untrusted 字段与 JSON 转义余量
+      if (withHtml && utf8ByteLength(JSON.stringify(basePayload)) > RESULT_SOFT_LIMIT) {
+        // includeHtml 本就可能被 8KB 截断（文档已注明）；icon 摘要不再追加以免放大截断
+        return basePayload
+      }
+      if (record.icon) {
+        const baseBytes = utf8ByteLength(JSON.stringify(basePayload))
+        const iconBudget = RESULT_SOFT_LIMIT - baseBytes - 16 // `,"icon":` + braces余量
+        basePayload.icon = iconSummary(record.icon, Math.max(0, iconBudget))
+      }
+      return basePayload
     },
   },
   {
     name: 'miniapp_create',
     source: 'custom',
     description:
-      `创建单文件 HTML 小程序（校验 + 注入 runtime 后写入本地 IndexedDB）。${ENV_NOTE} 参数 html（≤4MB，仅允许 https/data: 等安全资源，禁 iframe/base/javascript:/Worker）、可选 name（≤64）、可选 description（≤500）。返回 {ok:true,id,name,lint}（lint 为写入后全量诊断摘要）或 {error:"E_VALIDATION"|"FILE_TOO_LARGE"|...,message}。`,
+      `创建单文件 HTML 小程序（校验 + 注入 runtime 后写入本地 IndexedDB）。${ENV_NOTE} 参数 html（≤4MB，仅允许 https/data: 等安全资源，禁 iframe/base/javascript:/Worker）、可选 name（≤64）、可选 description（≤500）、可选 icon（MiniAppIcon 规格，layers 1..16、path≤16KB、颜色/glass 合法、未知字段拒绝；写入时渲染 256 PNG + 128 thumb 缓存）。返回 {ok:true,id,name,icon?,lint}（lint 为写入后全量诊断摘要）或 {error:"E_VALIDATION"|"FILE_TOO_LARGE"|...,message}。`,
     inputSchema: {
       type: 'object',
       properties: {
         html: { type: 'string', minLength: 1 },
         name: { type: 'string', maxLength: 64 },
         description: { type: 'string', maxLength: 500 },
+        icon: { type: 'object', description: '可选图标（MiniAppIcon：generator/version/layers 1..16）' },
       },
       required: ['html'],
       additionalProperties: false,
@@ -344,7 +583,31 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
       }
       const name = str(args.name) || 'HTML 小程序'
       const description = typeof args.description === 'string' ? args.description : undefined
-      const result = await importMiniAppFromText(name, html, description !== undefined ? { description } : {})
+      let iconArg: MiniAppIcon | undefined
+      if (args.icon !== undefined) {
+        const checkedIcon = validateMiniAppIcon(args.icon)
+        if (!checkedIcon.ok) {
+          return { error: checkedIcon.code, message: checkedIcon.message }
+        }
+        iconArg = checkedIcon.value
+      }
+      const result = await importMiniAppFromText(name, html, {
+        ...(description !== undefined ? { description } : {}),
+        ...(iconArg ? { icon: iconArg } : {}),
+      })
+      if (result.ok && iconArg) {
+        // 图标带 png 缓存时写入（renderIconToPng 确定性缓存；失败不阻塞创建）
+        try {
+          const rendered = await renderIconToPng(iconArg, ICON_CACHE_PNG_SIZE)
+          const png = rendered || undefined
+          const thumb = rendered ? (await renderIconToPng(iconArg, ICON_THUMB_SIZE).catch(() => '')) || undefined : undefined
+          if (png) {
+            await updateMiniAppIcon(result.record.id, thumb ? { ...iconArg, thumb } : iconArg, png)
+          }
+        } catch {
+          // ignore icon render failure
+        }
+      }
       if (!result.ok) {
         return { error: result.code, message: result.message }
       }
@@ -353,14 +616,21 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
       await waitForAppInstancesReady(result.record.id)
       await loadMiniApps()
       const lint = await lintForHtml(result.record.html)
-      return { ok: true, id: result.record.id, name: result.record.name, lint }
+      const latest = await getMiniApp(result.record.id).catch(() => undefined)
+      return {
+        ok: true,
+        id: result.record.id,
+        name: result.record.name,
+        ...(latest?.icon ? { icon: iconSummary(latest.icon) } : {}),
+        lint,
+      }
     },
   },
   {
     name: 'miniapp_update',
     source: 'custom',
     description:
-      `编辑小程序元数据（name/description）和/或源码（html：重新校验+注入，保持 id 不变）。${ENV_NOTE} ${LINT_NOTE} 参数 id、可选 name/description/html。返回 {ok:true,id,name,updatedAt,lint} 或 {error:"MINIAPP_NOT_FOUND"|"E_VALIDATION"|...,message}。`,
+      `编辑小程序元数据（name/description）、源码（html：重新校验+注入，保持 id 不变）和/或图标（icon：MiniAppIcon 规格 → 校验并渲染 PNG+thumb）。${ENV_NOTE} ${LINT_NOTE} 参数 id、可选 name/description/html/icon。返回 {ok:true,id,name,updatedAt,icon?,lint} 或 {error:"MINIAPP_NOT_FOUND"|"E_VALIDATION"|...,message}。`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -368,6 +638,7 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
         name: { type: 'string', maxLength: 64 },
         description: { type: 'string', maxLength: 500 },
         html: { type: 'string' },
+        icon: { type: 'object', description: '可选图标（MiniAppIcon；与 name/description/html 同时校验后写入）' },
       },
       required: ['id'],
       additionalProperties: false,
@@ -378,8 +649,17 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
       const hasName = typeof args.name === 'string'
       const hasDescription = typeof args.description === 'string'
       const hasHtml = typeof args.html === 'string'
-      if (!hasName && !hasDescription && !hasHtml) {
-        return { error: 'E_VALIDATION', message: '至少需要 name / description / html 之一' }
+      const hasIcon = args.icon !== undefined
+      if (!hasName && !hasDescription && !hasHtml && !hasIcon) {
+        return { error: 'E_VALIDATION', message: '至少需要 name / description / html / icon 之一' }
+      }
+      let nextIcon: MiniAppIcon | undefined
+      if (hasIcon) {
+        const checkedIcon = validateMiniAppIcon(args.icon)
+        if (!checkedIcon.ok) {
+          return { error: checkedIcon.code, message: checkedIcon.message }
+        }
+        nextIcon = checkedIcon.value
       }
       let record = await getMiniApp(id).catch(() => undefined)
       if (!record) {
@@ -415,13 +695,38 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
         }
         record = meta.record
       }
+      if (nextIcon) {
+        let png: string | undefined
+        let thumb: string | undefined
+        try {
+          const rendered = await renderIconToPng(nextIcon, ICON_CACHE_PNG_SIZE)
+          if (rendered) {
+            png = rendered
+            thumb = (await renderIconToPng(nextIcon, ICON_THUMB_SIZE).catch(() => '')) || undefined
+          }
+        } catch {
+          png = undefined
+        }
+        const iconResult = await updateMiniAppIcon(id, thumb ? { ...nextIcon, thumb } : nextIcon, png)
+        if (!iconResult.ok) {
+          return { error: iconResult.code, message: iconResult.message }
+        }
+        record = iconResult.record
+      }
       // P2-2：元数据/源码编辑后同步所有运行该 appId 的实例（record/injectedHtml/title/actions）
       syncInstanceRecord(record.id, record)
       // 源码变更会重载实例：等待新文档就绪再返回（避免调用方立刻调用 html_*/app_*/截图落入重载窗口超时）
       await waitForAppInstancesReady(record.id)
       await loadMiniApps()
       const lint = await lintForHtml(record.html)
-      return { ok: true, id: record.id, name: record.name, updatedAt: record.updatedAt, lint }
+      return {
+        ok: true,
+        id: record.id,
+        name: record.name,
+        updatedAt: record.updatedAt,
+        ...(record.icon ? { icon: iconSummary(record.icon) } : {}),
+        lint,
+      }
     },
   },
   {
@@ -929,6 +1234,197 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
     },
   },
   {
+    name: 'miniapp_set_icon',
+    source: 'custom',
+    description:
+      `设置小程序图标并生成 256 PNG（缓存用；大图按需 renderIconToPng）缓存存库（本地 IndexedDB，不落服务端）。参数 {id, icon}：icon 为 MiniAppIcon 规格 {generator:"vitro-web",version:1,layers:[{id,kind:"background"|"path"|"svg"|"glass",d?,viewBox?,fill?,stroke?,strokeWidth?,opacity?,glass?}]}；校验：layers 1..16、path≤16KB、颜色合法、玻璃/不透明度 0..1。返回 {ok:true,id,icon,pngBytes}（icon 摘要不含 png/thumb、长 path 截断，结果 <8KB 可解析）或 {error:"E_VALIDATION"|"MINIAPP_NOT_FOUND",message}。`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', minLength: 1, maxLength: 64 },
+        icon: { type: 'object' },
+      },
+      required: ['id', 'icon'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false },
+    execute: async (args) => {
+      const id = requireId(args)
+      if (args.icon === undefined) {
+        return { error: 'E_VALIDATION', message: '需要 icon' }
+      }
+      const checked = validateMiniAppIcon(args.icon)
+      if (!checked.ok) {
+        return { error: checked.code, message: checked.message }
+      }
+      const existing = await getMiniApp(id).catch(() => undefined)
+      if (!existing) {
+        return notFound()
+      }
+      let png: string | undefined
+      let thumb: string | undefined
+      try {
+        png = (await renderIconToPng(checked.value, ICON_CACHE_PNG_SIZE)) || undefined
+        thumb = png ? (await renderIconToPng(checked.value, ICON_THUMB_SIZE).catch(() => '')) || undefined : undefined
+      } catch {
+        png = undefined
+      }
+      const updated = await updateMiniAppIcon(id, thumb ? { ...checked.value, thumb } : checked.value, png)
+      if (!updated.ok) {
+        return { error: updated.code, message: updated.message }
+      }
+      // P1-2：同步运行中实例的 record，标题栏/Dock 即时显示新图标（与 miniapp_update/IconDesigner 一致）
+      syncInstanceRecord(updated.record.id, updated.record)
+      await loadMiniApps()
+      const icon = updated.record.icon
+      return {
+        ok: true,
+        id,
+        icon: iconSummary(icon),
+        pngBytes: png ? Math.round((png.length * 3) / 4) : 0,
+      }
+    },
+  },
+  {
+    name: 'miniapp_generate_icon',
+    source: 'custom',
+    description:
+      `按规格生成小程序图标并保存（背景渐变 + 主体 + 玻璃材质 → 渲染 PNG → 写库）。参数 {id, base: {kind:"kubai",name} | {kind:"path",d,viewBox?} | {kind:"svg",text}, palette?: [from,to] (1..3 颜色), glass?: IconGlass}；kubai name 按需加载（kubai-icons line 图标）；校验：name 合法/已知、path≤16KB、颜色合法、层数≤16。返回 {ok:true,id,icon,pngBytes}（icon 摘要不含 png/thumb，结果 <8KB 可解析）或 {error:"E_VALIDATION"|"MINIAPP_NOT_FOUND",message}。`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', minLength: 1, maxLength: 64 },
+        base: {
+          type: 'object',
+          properties: {
+            kind: { type: 'string', enum: ['kubai', 'path', 'svg'] },
+            name: { type: 'string', maxLength: 64 },
+            d: { type: 'string' },
+            viewBox: { type: 'string' },
+            text: { type: 'string' },
+          },
+          required: ['kind'],
+          additionalProperties: false,
+        },
+        palette: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 3 },
+        glass: { type: 'object' },
+      },
+      required: ['id', 'base'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false },
+    execute: async (args) => {
+      const id = requireId(args)
+      const existing = await getMiniApp(id).catch(() => undefined)
+      if (!existing) {
+        return notFound()
+      }
+      const base = args.base
+      if (!base || typeof base !== 'object' || Array.isArray(base)) {
+        return { error: 'E_VALIDATION', message: '需要 base: {kind:"kubai"|"path"|"svg", ...}' }
+      }
+      const baseRec = base as Record<string, unknown>
+      const kind = baseRec.kind
+      if (kind !== 'kubai' && kind !== 'path' && kind !== 'svg') {
+        return { error: 'E_VALIDATION', message: 'base.kind 必须是 kubai | path | svg' }
+      }
+      let glyph: { d: string; viewBox: string; stroke?: string }
+      if (kind === 'kubai') {
+        const name = baseRec.name
+        if (!isValidKubaiName(name)) {
+          return { error: 'E_VALIDATION', message: 'base.name 必须是合法 kubai 图标名（小写字母/数字/连字符）' }
+        }
+        const loaded = await loadKubaiPath(name)
+        if (!loaded) {
+          return { error: 'E_VALIDATION', message: `未找到 kubai 图标「${name}」` }
+        }
+        glyph = { d: loaded.d, viewBox: loaded.viewBox }
+      } else if (kind === 'path') {
+        if (typeof baseRec.d !== 'string' || !baseRec.d.trim()) {
+          return { error: 'E_VALIDATION', message: 'base.d 必须是非空 path 字符串' }
+        }
+        glyph = {
+          d: baseRec.d.trim(),
+          viewBox: typeof baseRec.viewBox === 'string' ? baseRec.viewBox : '0 0 24 24',
+        }
+      } else {
+        if (typeof baseRec.text !== 'string' || !baseRec.text.trim()) {
+          return { error: 'E_VALIDATION', message: 'base.text 必须是非空 SVG 文本' }
+        }
+        const extracted = extractSvgPaths(baseRec.text)
+        if (!extracted.ok) {
+          return { error: extracted.code, message: extracted.message }
+        }
+        glyph = {
+          d: extracted.value.d,
+          viewBox: extracted.value.viewBox ?? '0 0 24 24',
+        }
+      }
+      const paletteResult: ValidationResult<string[]> = validatePalette(args.palette)
+      if (!paletteResult.ok) {
+        return { error: paletteResult.code, message: paletteResult.message }
+      }
+      const palette = paletteResult.value
+      const glassResult = validateGlass(args.glass)
+      if (!glassResult.ok) {
+        return { error: glassResult.code, message: glassResult.message }
+      }
+      const from = palette[0] ?? '#6366F1'
+      const to = palette[1] ?? palette[2] ?? '#A855F7'
+      const glyphColor = palette[2] ?? '#FFFFFF'
+      const glass: IconGlass = {
+        specular: 0.88,
+        shadow: 0.46,
+        translucency: 0.15,
+        blur: 0.3,
+        refraction: 0.18,
+        ...(glassResult.value ?? {}),
+      }
+      const icon: MiniAppIcon = {
+        generator: 'vitro-web',
+        version: 1,
+        appearance: 'default',
+        layers: [
+          { id: 'bg', kind: 'background', fill: { from, to, angle: 135 } },
+          {
+            id: 'glyph',
+            kind: 'path',
+            d: glyph.d,
+            viewBox: glyph.viewBox,
+            stroke: glyphColor,
+            strokeWidth: 2,
+            glass,
+          },
+        ],
+      }
+      const checked = validateMiniAppIcon(icon)
+      if (!checked.ok) {
+        return { error: checked.code, message: checked.message }
+      }
+      let png: string | undefined
+      let thumb: string | undefined
+      try {
+        png = (await renderIconToPng(checked.value, ICON_CACHE_PNG_SIZE)) || undefined
+        thumb = png ? (await renderIconToPng(checked.value, ICON_THUMB_SIZE).catch(() => '')) || undefined : undefined
+      } catch {
+        png = undefined
+      }
+      const updated = await updateMiniAppIcon(id, thumb ? { ...checked.value, thumb } : checked.value, png)
+      if (!updated.ok) {
+        return { error: updated.code, message: updated.message }
+      }
+      // P1-2：同步运行中实例 record，标题栏/Dock 即时显示新图标
+      syncInstanceRecord(updated.record.id, updated.record)
+      await loadMiniApps()
+      return {
+        ok: true,
+        id,
+        icon: iconSummary(updated.record.icon),
+        pngBytes: png ? Math.round((png.length * 3) / 4) : 0,
+      }
+    },
+  },
+  {
     name: 'miniapp_screenshot',
     source: 'custom',
     description:
@@ -1005,6 +1501,8 @@ export const MINIAPP_MANAGER_TOOL_NAMES = [
   'miniapp_insert',
   'miniapp_append',
   'miniapp_screenshot',
+  'miniapp_set_icon',
+  'miniapp_generate_icon',
 ] as const
 
 export type { MiniAppInstance }

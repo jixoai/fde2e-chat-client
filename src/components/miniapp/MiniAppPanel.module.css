@@ -860,6 +860,262 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+
+/* ── 标题栏当前实例图标 + 名称 ── */
+.headerIcon {
+  display: inline-flex;
+  flex-shrink: 0;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.headerMeta {
+  display: inline-flex;
+  align-items: center;
+}
+
+.headerCount {
+  flex-shrink: 0;
+}
+
+.headerName {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* ── 底部 Dock（任务栏）：仅图标无标题 ── */
+.dock {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  box-sizing: border-box;
+  height: 56px;
+  padding: 0 6px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+  background-color: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 88%, transparent);
+  backdrop-filter: blur(18px);
+  padding-bottom: env(safe-area-inset-bottom, 0);
+}
+
+.dockScroller {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+.dockItem {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  /* 64px 触摸目标：4 实例在最小面板 320px 下自然溢出（触发渐隐滚动），同时符合任务栏图标舒适点击区 */
+  width: 64px;
+  height: 46px;
+  border-radius: 14px;
+  transition: transform 0.15s ease;
+
+  &:hover {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.dockItemActive {
+  background-color: var(--dsw-alias-interactive-bg-hover-accent);
+  box-shadow: inset 0 0 0 1.5px var(--dsw-alias-brand-primary);
+}
+
+.dockItemDragging {
+  opacity: 0.72;
+  transform: scale(1.08);
+  z-index: 2;
+}
+
+.dockMain {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: none;
+  border-radius: 12px;
+  background: none;
+  cursor: pointer;
+  outline: none;
+  /* 长按拖动期间禁止浏览器滚动接管（普通横向滚动仍由 dockScroller 处理） */
+  touch-action: none;
+
+  &:focus-visible {
+    box-shadow: 0 0 0 2px var(--dsw-alias-button-primary-fill);
+  }
+}
+
+.dockSpinner {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background-color: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-secondary);
+
+  svg {
+    width: 10px;
+    height: 10px;
+  }
+}
+
+.dockError {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--dsw-alias-bg-layer-2);
+  border-radius: 50%;
+  background-color: var(--dsw-alias-state-error-primary);
+}
+
+.dockClose {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 50%;
+  background-color: var(--dsw-alias-bg-layer-3);
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+
+  svg {
+    width: 8px;
+    height: 8px;
+  }
+
+  .dockItem:hover &,
+  .dockItem:focus-within & {
+    opacity: 1;
+  }
+
+  @media (hover: none) {
+    opacity: 1;
+  }
+}
+
+.dockSuspend {
+  top: 0;
+  right: auto;
+  left: 0;
+}
+
+.dockClose:disabled {
+  cursor: default;
+  opacity: 0;
+}
+
+.dockSuspendedDot {
+  position: absolute;
+  bottom: 3px;
+  left: 3px;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--dsw-alias-bg-layer-2);
+  border-radius: 50%;
+  background-color: var(--dsw-alias-label-tertiary);
+  pointer-events: none;
+}
+
+.dockAdd {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  margin-left: 2px;
+  border: 1px dashed var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  background: none;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+
+  &:hover {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+/* 溢出方向渐隐箭头（MagicUI 风格：可滚动一侧出现） */
+.dockFade {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 10px;
+  background: linear-gradient(to right, var(--dsw-alias-bg-layer-2), transparent);
+  font-size: 16px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.dockFadeLeft {
+  left: 0;
+  border-radius: 10px 4px 4px 10px;
+}
+
+.dockFadeRight {
+  right: 0;
+  background: linear-gradient(to left, var(--dsw-alias-bg-layer-2), transparent);
+  border-radius: 4px 10px 10px 4px;
+}
+
+@media not all and (min-width: 768px) {
+  .dock {
+    height: 62px;
+    padding: 0 8px;
+  }
+
+  .dockItem {
+    width: 48px;
+    height: 48px;
+  }
+}
+
 /* 叠加在 iframe 之上的 loading/error 覆盖层（通过 portal 渲染进 frameHost 的 holder） */
 .loadingOverlayLive {
   pointer-events: auto;
@@ -902,6 +1158,39 @@
     height: 56px;
     padding: 0 8px 0 8px;
     gap: 6px;
+  }
+
+  /* P2-11：移动端标题栏名称不被挤成 1 字：缩短 toggle 按钮文案 + 隐藏计数 + 名称可省略 */
+  .mobile .backButton {
+    flex-shrink: 0;
+    overflow: hidden;
+    max-width: 72px;
+    padding: 0 6px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 12px;
+  }
+
+  .mobile .headerMeta {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .mobile .headerCount {
+    display: none;
+  }
+
+  .mobile .headerName {
+    display: inline-block;
+    max-width: 160px;
+    overflow: hidden;
+    vertical-align: bottom;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .mobile .headerActions {
+    flex-shrink: 0;
   }
 
   .mobile .headerTitle {

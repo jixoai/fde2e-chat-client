@@ -1,6 +1,15 @@
 import { openDB, type IDBPDatabase } from 'idb'
 import { injectHtmlApp, hashHtml, type HtmlInjection } from './inject.js'
 import type { RuntimeAction } from './bridge.js'
+import {
+  validateMiniAppIcon,
+  type ValidationResult,
+} from './iconGen/validate.js'
+import {
+  MAX_ICON_PNG_CHARS,
+  MAX_ICON_THUMB_CHARS,
+  type MiniAppIcon,
+} from './iconGen/types.js'
 
 /** 单条小程序记录（本机 IndexedDB，不上传） */
 export type MiniAppRecord = {
@@ -19,18 +28,26 @@ export type MiniAppRecord = {
   /** 最近一次上报的页面标题与语义动作（列表展示用） */
   title?: string
   actions?: RuntimeAction[]
+  /** 应用图标（液态玻璃图标生成器规格 + PNG 缓存，本地存储不落服务端） */
+  icon?: MiniAppIcon
   createdAt: number
   updatedAt: number
 }
 
 export type MiniAppMeta = Pick<
   MiniAppRecord,
-  'id' | 'name' | 'description' | 'title' | 'actions' | 'createdAt' | 'updatedAt' | 'originalBytes'
->
+  'id' | 'name' | 'description' | 'title' | 'actions' | 'icon' | 'createdAt' | 'updatedAt' | 'originalBytes'
+> & {
+  /** 记录是否真实存有 PNG/thumb 缓存（meta.icon 已剥离大串，用布尔告知真实存在性） */
+  hasPng?: boolean
+  hasThumb?: boolean
+}
 
 export type ImportMiniAppOptions = {
   /** 可选描述（缺省保持旧记录描述或空） */
   description?: string
+  /** 可选图标（仅新建记录时采用；已有记录保留既有 icon；非法图标忽略） */
+  icon?: MiniAppIcon
 }
 
 type MiniAppDB = {
@@ -38,15 +55,21 @@ type MiniAppDB = {
 }
 
 const DB_NAME = 'fde2e-miniapp'
-const DB_VERSION = 1
+export const DB_VERSION = 2
 const MAX_RECORDS = 50
 const MAX_NAME_LENGTH = 64
 const MAX_DESCRIPTION_LENGTH = 500
 
 let dbPromise: Promise<IDBPDatabase<MiniAppDB>> | null = null
 
+/** 探针/测试用：关闭当前数据库连接缓存（配合 idb mock reset 后重新触发 upgrade） */
+export const __resetMiniAppDbConnection = (): void => {
+  dbPromise = null
+}
+
 const getDB = () =>
   (dbPromise ??= openDB<MiniAppDB>(DB_NAME, DB_VERSION, {
+    // v1 → v2：幂等升级（仅确保 apps store 存在；旧记录原样保留，缺 icon 的旧记录由 UI 默认图标兜底）
     upgrade(db) {
       if (!db.objectStoreNames.contains('apps')) {
         db.createObjectStore('apps', { keyPath: 'id' })
@@ -57,12 +80,25 @@ const getDB = () =>
     throw error
   }))
 
+/**
+ * 列表 meta 用图标摘要：去掉 1024 PNG 大串与 128 thumb（UI 仍可通过 meta 的 layers 规格按需渲染）；
+ * 完整 png/thumb 只保留在 MiniAppRecord（getMiniApp），不进入 meta/工具结果。
+ */
+const metaIcon = (icon: MiniAppIcon): MiniAppIcon => {
+  const { png: _png, thumb: _thumb, ...rest } = icon
+  void _png
+  void _thumb
+  return rest
+}
+
 const toMeta = (record: MiniAppRecord): MiniAppMeta => ({
   id: record.id,
   name: record.name,
   ...(record.description ? { description: record.description } : {}),
   title: record.title,
   actions: record.actions ?? [],
+  ...(record.icon ? { icon: metaIcon(record.icon) } : {}),
+  ...(record.icon ? { hasPng: Boolean(record.icon.png), hasThumb: Boolean(record.icon.thumb) } : {}),
   createdAt: record.createdAt,
   updatedAt: record.updatedAt,
   originalBytes: record.originalBytes,
@@ -78,6 +114,31 @@ const cleanName = (name: string): string =>
 
 const cleanDescription = (description: string): string =>
   description.trim().slice(0, MAX_DESCRIPTION_LENGTH)
+
+/** 规范化图标（失败返回 undefined，不抛错）：保留已缓存的 png/thumb（若合法） */
+const cleanIcon = (input: unknown): MiniAppIcon | undefined => {
+  const checked = validateMiniAppIcon(input)
+  if (!checked.ok) {
+    return undefined
+  }
+  const icon = checked.value
+  const raw = input as { png?: unknown; thumb?: unknown }
+  if (
+    typeof raw?.png === 'string' &&
+    raw.png.startsWith('data:image/png;base64,') &&
+    raw.png.length <= MAX_ICON_PNG_CHARS
+  ) {
+    icon.png = raw.png
+  }
+  if (
+    typeof raw?.thumb === 'string' &&
+    raw.thumb.startsWith('data:image/png;base64,') &&
+    raw.thumb.length <= MAX_ICON_THUMB_CHARS
+  ) {
+    icon.thumb = raw.thumb
+  }
+  return icon
+}
 
 export const listMiniApps = async (): Promise<MiniAppMeta[]> => {
   const db = await getDB()
@@ -147,11 +208,14 @@ export const importMiniAppFromText = async (
     options.description !== undefined && cleanDescription(options.description)
       ? cleanDescription(options.description)
       : existing?.description
+  // P2-3：已有记录保留既有 icon（用户自定义 icon/png/thumb 不被预设重导入覆盖）；仅新记录采用 options.icon
+  const icon = existing?.icon ?? (options.icon !== undefined ? cleanIcon(options.icon) : undefined)
   const record: MiniAppRecord = {
     id,
     // 已有记录优先保留既有 name（重导入同一内容不改名）；新记录用传入 name
     name: existing?.name ?? nameValue,
     ...(description ? { description } : {}),
+    ...(icon ? { icon } : {}),
     html,
     injectedHtml: injection.injectedHtml,
     originalHash: injection.originalHash,
@@ -305,6 +369,52 @@ export const replaceMiniAppHtml = async (
   }
   await db.put('apps', record)
   return { ok: true, record, injection }
+}
+
+/**
+ * 写入小程序图标（含可选 1024 PNG / 128 缩略缓存）：校验 icon 规格，非法返回 E_VALIDATION 且不写库；
+ * 记录不存在返回 MINIAPP_NOT_FOUND。不改 updatedAt 以外的其他字段。
+ */
+export const updateMiniAppIcon = async (
+  id: string,
+  icon: MiniAppIcon,
+  png?: string
+): Promise<
+  | { ok: true; record: MiniAppRecord }
+  | { ok: false; code: string; message: string }
+> => {
+  const checked: ValidationResult<MiniAppIcon> = validateMiniAppIcon(icon)
+  if (!checked.ok) {
+    return { ok: false, code: checked.code, message: checked.message }
+  }
+  const next = checked.value
+  if (png !== undefined) {
+    if (
+      typeof png !== 'string' ||
+      !png.startsWith('data:image/png;base64,') ||
+      png.length > MAX_ICON_PNG_CHARS
+    ) {
+      return { ok: false, code: 'E_VALIDATION', message: 'png 必须是 ≤4MB 的 PNG dataURL' }
+    }
+    next.png = png
+  } else if (icon.png !== undefined) {
+    next.png = icon.png
+  }
+  if (icon.thumb !== undefined) {
+    next.thumb = icon.thumb
+  }
+  const db = await getDB()
+  const existing = await db.get('apps', id)
+  if (!existing) {
+    return { ok: false, code: 'MINIAPP_NOT_FOUND', message: '小程序不存在或已被删除' }
+  }
+  const record: MiniAppRecord = {
+    ...existing,
+    icon: next,
+    updatedAt: Date.now(),
+  }
+  await db.put('apps', record)
+  return { ok: true, record }
 }
 
 export const deleteMiniApp = async (id: string): Promise<void> => {

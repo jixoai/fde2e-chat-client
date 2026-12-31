@@ -155,11 +155,9 @@ const hasNativeModelContext = (): boolean => {
   return !!candidate && typeof candidate.registerTool === 'function'
 }
 
-/** 缺省 iframe 白名单：仅 html_* / app_*；trade_* / someevents_* / custom 一律禁止 */
-const defaultIframeCallable = (tool: Pick<WebMcpTool, 'name' | 'source'>): boolean => {
-  const source = tool.source ?? inferSource(tool.name)
-  return source === 'html' || source === 'app'
-}
+/** 缺省 iframe 白名单单一来源：仅 html_* / app_*；trade_* / someevents_* / custom 一律禁止 */
+const iframeCallableForSource = (source: WebMcpToolSource): boolean =>
+  source === 'html' || source === 'app'
 
 /**
  * iframe 可调用白名单（安全优先，不可信页面只能使用自身实例的 DOM/语义工具）：
@@ -179,7 +177,8 @@ export const isIframeCallable = (
   if (typeof tool.iframeCallable === 'boolean') {
     return tool.iframeCallable
   }
-  return defaultIframeCallable(tool)
+  const source = tool.source ?? inferSource(tool.name)
+  return iframeCallableForSource(source)
 }
 
 const toSummary = (tool: WebMcpTool): WebMcpToolSummary => ({
@@ -281,9 +280,6 @@ const inferSource = (name: string): WebMcpToolSource => {
   return 'custom'
 }
 
-const inferIframeCallable = (_name: string, source: WebMcpToolSource): boolean =>
-  source === 'html' || source === 'app'
-
 const normaliseTool = (input: WebMcpTool): WebMcpTool => {
   if (!input || typeof input !== 'object') {
     throw new TypeError('tool must be an object')
@@ -311,7 +307,7 @@ const normaliseTool = (input: WebMcpTool): WebMcpTool => {
     iframeCallable:
       typeof input.iframeCallable === 'boolean'
         ? input.iframeCallable
-        : inferIframeCallable(input.name, source),
+        : iframeCallableForSource(source),
     inputSchema: { ...input.inputSchema },
   }
 }

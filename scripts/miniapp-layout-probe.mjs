@@ -20,6 +20,10 @@
  * 8) 状态栏上下文信息（需求 11）：session-status-bar / context-usage-button / context-usage-ring /
  *    popover 打开关闭（Escape/点外）；四档视口 375×667 / 390×844 / 768×1024 / 1440×900 截图；
  * 9) 截图证据存 /private/tmp/miniapp-layout-shots/ 与 /private/tmp/chat-responsive-shots/。
+ * 10) 底部 Dock 仅图标（无标题）、溢出方向/data-can-scroll 与真实溢出（4 实例 + 面板 320px）、
+ *     长按拖动重排 + Dock 外松手兜底、桌面网格/搜索/菜单/IconDesigner 预览+非法 SVG 错误/保存更新/
+ *     长按菜单不触发运行/加载错误态重试、768×1024 平板截图。
+ *     端口可用 MINIAPP_LAYOUT_PROBE_PORT / MINIAPP_LAYOUT_CDP_PORT 覆盖。
  *
  * 依赖本机 Google Chrome；无 Chrome 时打印 SKIP 并以 0 退出（静态断言已在 miniapp-shell-probe OK 8）。
  */
@@ -390,6 +394,7 @@ try {
   }
   await send('Page.enable')
   await send('Runtime.enable')
+  await send('DOM.enable')
   await send('Emulation.setDeviceMetricsOverride', {
     width: 1440,
     height: 900,
@@ -503,6 +508,173 @@ try {
   )
   await sleep(600)
 
+  // -----------------------------------------------------------------------
+  // 1b) 底部 Dock（仅图标无标题/溢出方向/长按拖动重排/持久化）+ 桌面网格 + 标题栏图标
+  // -----------------------------------------------------------------------
+  {
+    // 底部 dock 存在，顶部无 tabs（role=tablist 在 dock 内）
+    const dockState = await evaluate(`(() => {
+      const dock = document.querySelector('[data-testid="miniapp-dock"]');
+      const dockRect = dock ? dock.getBoundingClientRect() : null;
+      const panel = document.querySelector('[data-testid="miniapp-panel"]');
+      const panelRect = panel.getBoundingClientRect();
+      const tabs = [...document.querySelectorAll('[data-testid="miniapp-instance-tab"]')];
+      const tablistInDock = dock ? Boolean(dock.querySelector('[role="tablist"]')) : false;
+      const icons = tabs.map((el) => {
+        const img = el.querySelector('img, [data-testid="miniapp-app-icon"]');
+        const r = img ? img.getBoundingClientRect() : null;
+        return {
+          testid: el.getAttribute('data-testid'),
+          appId: el.getAttribute('data-app-id'),
+          status: el.getAttribute('data-status'),
+          icon: Boolean(img) && r && r.width > 0 && r.height > 0,
+          iconW: r ? Math.round(r.width) : 0,
+          // 无标题文字：按钮内不应出现名称文本（仅 aria-label/title）
+          text: (el.querySelector('[role="tab"]')?.textContent || '').trim(),
+        };
+      });
+      return {
+        dock: Boolean(dock),
+        dockAtBottom: dockRect ? Math.round(dockRect.bottom) : 0,
+        panelBottom: Math.round(panelRect.bottom),
+        tablistInDock,
+        icons,
+        roleTab: tabs.every((el) => el.querySelector('[role="tab"]')),
+        scrollbars: dock ? getComputedStyle(dock.querySelector('[role="tablist"]') || dock).scrollbarWidth : '',
+        canScrollLeft: dock ? dock.getAttribute('data-can-scroll-left') : null,
+        canScrollRight: dock ? dock.getAttribute('data-can-scroll-right') : null,
+        mask: (() => { const sc = dock ? dock.querySelector('[role="tablist"]') : null; return sc ? (sc.style.maskImage || sc.style.webkitMaskImage || '') : ''; })(),
+      };
+    })()`)
+    assert.equal(dockState.dock, true, '底部 Dock 存在')
+    assert.ok(Math.abs(dockState.dockAtBottom - dockState.panelBottom) <= 2, `Dock 贴面板底部（dock=${dockState.dockAtBottom} panel=${dockState.panelBottom}）`)
+    assert.equal(dockState.tablistInDock, true, 'role=tablist 在 dock 内（顶部 tabs 已移除）')
+    assert.equal(dockState.icons.length, 2, '两个 Dock 图标')
+    for (const item of dockState.icons) {
+      assert.equal(item.testid, 'miniapp-instance-tab')
+      assert.ok(item.appId, 'dock 项带 data-app-id')
+      assert.ok(item.status, 'dock 项带 data-status')
+      assert.equal(item.icon, true, `Dock 图标可见（${item.appId}）`)
+      assert.equal(item.text, '', `Dock 项无标题文字（${item.appId} -> "${item.text}"）`)
+    }
+    // 标题栏显示当前实例图标 + 名称
+    const headerState = await evaluate(`(() => {
+      const header = document.querySelector('[data-testid="miniapp-panel-header"]');
+      const current = header ? header.querySelector('[data-testid="miniapp-header-current"]') : null;
+      const icon = header ? header.querySelector('[data-testid="miniapp-app-icon"]') : null;
+      const ir = icon ? icon.getBoundingClientRect() : null;
+      const name = header ? header.querySelector('[data-testid="miniapp-header-name"]') : null;
+      return { hasHeader: Boolean(header), hasCurrent: Boolean(current), iconVisible: Boolean(icon && ir && ir.width > 0), name: name ? name.textContent : '' };
+    })()`)
+    assert.equal(headerState.hasHeader, true, 'panel header 保留')
+    assert.equal(headerState.hasCurrent, true, 'header 当前实例区域存在')
+    assert.equal(headerState.iconVisible, true, 'header 显示实例图标')
+    assert.ok(headerState.name && headerState.name.length > 0, 'header 显示实例名称')
+    shotFiles.push(await screenshot('01b-dock-icons-header'))
+
+    // 溢出测试：临时把实例数用同一会话最多 4 个上限不够 → 直接检测 scrollWidth/clientWidth 与方向属性；
+    // 数据不足时用缩窄面板触发溢出（面板 min 320 已有 2 项 + ＋，可能不溢出；用 DOM 临时加宽 dock 项模拟）
+    const overflowState = await evaluate(`(() => {
+      const dock = document.querySelector('[data-testid="miniapp-dock"]');
+      const scroller = dock ? dock.querySelector('[role="tablist"]') : null;
+      if (!dock || !scroller) return { ok: false };
+      // 强制宽度变小以产生溢出（不改 DOM 结构，仅临时样式）
+      const prev = dock.style.width;
+      dock.style.width = '120px';
+      scroller.scrollLeft = 0;
+      dock.dispatchEvent(new Event('scroll'));
+      // 触发 ResizeObserver / 手动派发 resize
+      window.dispatchEvent(new Event('resize'));
+      return { ok: true, prev };
+    })()`)
+    assert.equal(overflowState.ok, true, 'overflow probe applied')
+    await sleep(400)
+    const overflowAfter = await evaluate(`(() => {
+      const dock = document.querySelector('[data-testid="miniapp-dock"]');
+      const scroller = dock.querySelector('[role="tablist"]');
+      const before = { left: dock.getAttribute('data-can-scroll-left'), right: dock.getAttribute('data-can-scroll-right'), scrollWidth: scroller.scrollWidth, clientWidth: scroller.clientWidth };
+      scroller.scrollLeft = scroller.scrollWidth;
+      scroller.dispatchEvent(new Event('scroll'));
+      return { before, scrollbarWidth: getComputedStyle(scroller).scrollbarWidth };
+    })()`)
+    assert.ok(overflowAfter.before.scrollWidth > overflowAfter.before.clientWidth, '缩窄后 dock 可横向溢出')
+    assert.equal(overflowAfter.before.right, '1', '最左侧可右滚 → data-can-scroll-right=1')
+    assert.equal(overflowAfter.before.left, '0', '最左侧不可左滚 → data-can-scroll-left=0')
+    assert.equal(overflowAfter.scrollbarWidth, 'none', '滚动条隐藏')
+    await sleep(300)
+    const overflowScrolled = await evaluate(`(() => {
+      const dock = document.querySelector('[data-testid="miniapp-dock"]');
+      return { left: dock.getAttribute('data-can-scroll-left'), right: dock.getAttribute('data-can-scroll-right') };
+    })()`)
+    assert.equal(overflowScrolled.left, '1', '滚到最右后 data-can-scroll-left=1')
+    assert.equal(overflowScrolled.right, '0', '滚到最右后 data-can-scroll-right=0')
+    // 恢复宽度
+    await evaluate(`(() => { const dock = document.querySelector('[data-testid="miniapp-dock"]'); dock.style.width = ''; window.dispatchEvent(new Event('resize')); })()`)
+    await sleep(200)
+
+    // 长按拖动重排：拿第一个 dock 项，按住 >500ms 后拖到第二项位置，松手 → 顺序交换并持久化
+    const dragInfo = await evaluate(`(() => {
+      const items = [...document.querySelectorAll('[data-testid="miniapp-instance-tab"]')];
+      const rects = items.map((el) => { const r = el.getBoundingClientRect(); return { appId: el.getAttribute('data-app-id'), cx: Math.round(r.left + r.width / 2), cy: Math.round(r.top + r.height / 2) }; });
+      return { order: rects.map((r) => r.appId), rects };
+    })()`)
+    assert.equal(dragInfo.rects.length, 2, '拖动前 2 个 dock 项')
+    const [a, b] = dragInfo.rects
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: a.cx, y: a.cy, button: 'left', clickCount: 1 })
+    await sleep(650) // 长按 500ms 进入拖动
+    const midDrag = await evaluate(`Boolean(document.querySelector('.dockItemDragging, [class*="dockItemDragging"]'))`)
+    // 拖到第二项位置
+    for (let step = 1; step <= 6; step += 1) {
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: a.cx + Math.round(((b.cx - a.cx) * step) / 6), y: a.cy, button: 'left', buttons: 1 })
+      await sleep(40)
+    }
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: b.cx, y: b.cy, button: 'left', clickCount: 1 })
+    await sleep(400)
+    const afterDragOrder = await evaluate(`(() => {
+      const dock = document.querySelector('[data-testid="miniapp-dock"]');
+      const order = [...document.querySelectorAll('[data-testid="miniapp-instance-tab"]')].map((el) => el.getAttribute('data-app-id'));
+      return { order, stored: localStorage.getItem('chat-demo:miniapp-dock-order'), dragging: Boolean(dock.querySelector('[class*="dockItemDragging"]')) };
+    })()`)
+    assert.notEqual(afterDragOrder.order[0], dragInfo.order[0], `长按拖动后顺序变化（${JSON.stringify(dragInfo.order)} → ${JSON.stringify(afterDragOrder.order)}，松手前 dragging=${midDrag}）`)
+    assert.deepEqual(afterDragOrder.order, [dragInfo.order[1], dragInfo.order[0]], '第一项移到第二项位置（交换）')
+    assert.ok(afterDragOrder.stored && afterDragOrder.stored.includes(dragInfo.order[1]), `顺序持久化到 localStorage（${afterDragOrder.stored}）`)
+    assert.equal(afterDragOrder.dragging, false, '松手后清除拖动样式')
+    shotFiles.push(await screenshot('01c-dock-after-drag-reorder'))
+
+    // P2-5：拖到 Dock 外松手仍完成/复位（pointer capture + window 监听兜底）
+    const dragInfo2 = await evaluate(`(() => {
+      const items = [...document.querySelectorAll('[data-testid="miniapp-instance-tab"]')];
+      const rects = items.map((el) => { const r = el.getBoundingClientRect(); return { appId: el.getAttribute('data-app-id'), cx: Math.round(r.left + r.width / 2), cy: Math.round(r.top + r.height / 2) }; });
+      const dockRect = document.querySelector('[data-testid="miniapp-dock"]').getBoundingClientRect();
+      return { order: rects.map((r) => r.appId), rects, dockTop: Math.round(dockRect.top), dockLeft: Math.round(dockRect.left) };
+    })()`)
+    const [a2, b2] = dragInfo2.rects
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: a2.cx, y: a2.cy, button: 'left', clickCount: 1 })
+    await sleep(650)
+    // 拖到第二项（重排），再横向移出 Dock 左侧（仍在主文档的聊天列，非 iframe），在那里松手
+    for (let step = 1; step <= 4; step += 1) {
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: a2.cx + Math.round(((b2.cx - a2.cx) * step) / 4), y: a2.cy, button: 'left', buttons: 1 })
+      await sleep(30)
+    }
+    const outsideX = Math.max(10, dragInfo2.dockLeft - 40)
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: outsideX, y: a2.cy, button: 'left', buttons: 1 })
+    await sleep(60)
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: outsideX, y: a2.cy, button: 'left', clickCount: 1 })
+    await sleep(400)
+    const afterOutsideRelease = await evaluate(`(() => ({
+      order: [...document.querySelectorAll('[data-testid="miniapp-instance-tab"]')].map((el) => el.getAttribute('data-app-id')),
+      stored: localStorage.getItem('chat-demo:miniapp-dock-order'),
+      dragging: Boolean(document.querySelector('[class*="dockItemDragging"]')),
+      selected: document.querySelector('[data-testid="miniapp-panel"]').getAttribute('data-selected-id'),
+    }))()`)
+    assert.deepEqual(afterOutsideRelease.order, [dragInfo2.order[1], dragInfo2.order[0]], `Dock 外松手仍完成重排（${JSON.stringify(dragInfo2.order)} → ${JSON.stringify(afterOutsideRelease.order)}）`)
+    assert.equal(afterOutsideRelease.dragging, false, 'Dock 外松手后拖动样式复位')
+    assert.ok(afterOutsideRelease.stored && afterOutsideRelease.stored.includes(dragInfo2.order[1]), 'Dock 外松手也持久化顺序')
+    // 复位拖后顺序供后续（保持原稳定）
+    await evaluate(`localStorage.removeItem('chat-demo:miniapp-dock-order')`)
+  }
+
+  // -----------------------------------------------------------------------
   // -----------------------------------------------------------------------
   // 2) 真实鼠标拖拽 resizer：向左拖 220px → 宽度 = initial+220；iframe holder 跟随槽位；iframe env 同步
   // -----------------------------------------------------------------------
@@ -868,6 +1040,244 @@ try {
   const restored = await panelMetrics()
   assert.equal(restored.width, 700, `窗口恢复后恢复用户偏好比例（≈700 宽，实际 ${restored.width}）`)
 
+  // -----------------------------------------------------------------------
+  // 5b) 桌面（iOS/Android 主屏）：预设区 + 我的小程序网格 + 搜索 + hover 菜单（编辑图标/编辑元数据/删除）
+  //     + IconDesigner 预览 canvas 非空 + 保存后桌面图标更新
+  // -----------------------------------------------------------------------
+  {
+    // 切到桌面视图（toggle-list 或 dock 的 ＋）
+    if (await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-desktop"]'))`) === false) {
+      const toggle = await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-toggle-list"]'))`)
+      if (toggle) {
+        await clickTestId('miniapp-toggle-list')
+      } else {
+        // 实例视图空：桌面已显示
+      }
+    }
+    await waitFor(`document.querySelector('[data-testid="miniapp-desktop"]')`, 8_000, 'desktop visible')
+    const desktopState = await evaluate(`(() => {
+      const desktop = document.querySelector('[data-testid="miniapp-desktop"]');
+      const presets = desktop.querySelector('[data-testid="miniapp-presets"]');
+      const presetItems = [...desktop.querySelectorAll('[data-testid^="miniapp-preset-"]')].map((el) => ({
+        testid: el.getAttribute('data-testid'),
+        icon: Boolean(el.querySelector('[data-testid="miniapp-app-icon"]')),
+      }));
+      const appItems = [...desktop.querySelectorAll('[data-testid="miniapp-app-item"]')].map((el) => ({
+        appId: el.getAttribute('data-app-id'),
+        icon: Boolean(el.querySelector('[data-testid="miniapp-app-icon"]')),
+        iconImg: (() => { const img = el.querySelector('[data-testid="miniapp-app-icon"]'); if (!img) return false; const r = img.getBoundingClientRect(); return r.width > 0 && r.height > 0; })(),
+      }));
+      const grid = desktop.querySelector('ul') ? getComputedStyle(desktop.querySelector('ul')).gridTemplateColumns : '';
+      return {
+        hasDesktop: Boolean(desktop),
+        hasPresets: Boolean(presets),
+        presetCount: presetItems.length,
+        presetsAllIcon: presetItems.every((p) => p.icon),
+        appItems,
+        grid,
+        search: Boolean(desktop.querySelector('[data-testid="miniapp-search-input"]')),
+        importBtn: Boolean(desktop.querySelector('[data-testid="miniapp-import"]')),
+        notice: desktop.querySelector('[data-testid="miniapp-notice"]')?.textContent ?? null,
+      };
+    })()`)
+    assert.equal(desktopState.hasDesktop, true, '桌面容器存在')
+    assert.equal(desktopState.hasPresets, true, '桌面含内置预设区')
+    assert.equal(desktopState.presetCount, 6, '预设 6 个')
+    assert.equal(desktopState.presetsAllIcon, true, '预设项均显示图标')
+    assert.equal(desktopState.search, true, '桌面含搜索框')
+    assert.equal(desktopState.importBtn, true, '桌面含导入按钮')
+    assert.deepEqual(desktopState.grid.split(' ').length >= 2, true, `网格多列（${desktopState.grid}）`)
+    assert.ok(desktopState.appItems.length >= 2, `我的小程序含已运行/导入的 2 个应用（实际 ${desktopState.appItems.length}）`)
+    assert.ok(desktopState.appItems.every((item) => item.iconImg), '我的小程序每项显示非空图标')
+    shotFiles.push(await screenshot('06-desktop-grid'))
+
+    // 搜索过滤：query 输入 '对象不存在的词' → 空态；清空恢复
+    await evaluate(`(() => {
+      const input = document.querySelector('[data-testid="miniapp-search-input"]');
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+      setter.call(input, 'zzz-no-match');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`)
+    await sleep(300)
+    const searchEmpty = await evaluate(`(() => ({
+      apps: document.querySelectorAll('[data-testid="miniapp-app-item"]').length,
+      presets: document.querySelectorAll('[data-testid^="miniapp-preset-"]').length,
+    }))()`)
+    assert.equal(searchEmpty.apps, 0, '搜索无匹配 → 我的小程序 0 项')
+    assert.equal(searchEmpty.presets, 0, '搜索无匹配 → 预设 0 项')
+    await evaluate(`(() => {
+      const input = document.querySelector('[data-testid="miniapp-search-input"]');
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+      setter.call(input, '');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`)
+    await sleep(300)
+    assert.ok(await evaluate(`document.querySelectorAll('[data-testid="miniapp-app-item"]').length >= 2`), '清空搜索后恢复应用列表')
+
+    // hover 菜单：点菜单触发按钮 → 菜单出现（编辑图标/编辑元数据/删除）
+    await clickTestId('miniapp-app-menu-trigger', 0)
+    await waitFor(`document.querySelector('[data-testid="miniapp-app-menu"]')`, 4_000, 'app menu open')
+    const menuIds = await evaluate(`(() => {
+      const menu = document.querySelector('[data-testid="miniapp-app-menu"]');
+      return [...menu.querySelectorAll('[role="menuitem"]')].map((el) => el.getAttribute('data-testid'));
+    })()`)
+    assert.ok(menuIds.includes('miniapp-edit-icon-button'), '菜单含编辑图标')
+    assert.ok(menuIds.includes('miniapp-edit-button'), '菜单含编辑元数据')
+    assert.ok(menuIds.includes('miniapp-delete-button'), '菜单含删除')
+    shotFiles.push(await screenshot('07-desktop-app-menu'))
+
+    // P2-4：长按（>500ms）我的小程序图标 → 弹出菜单且不触发运行
+    {
+      const beforeLongPress = await evaluate(`(() => {
+        const item = document.querySelectorAll('[data-testid="miniapp-app-item"]')[0];
+        const btn = item ? item.querySelector('[data-testid="miniapp-run-button"]') : null;
+        const r = btn ? btn.getBoundingClientRect() : null;
+        return { showList: document.querySelector('[data-testid="miniapp-panel"]').getAttribute('data-show-list'), cx: r ? Math.round(r.left + r.width / 2) : 0, cy: r ? Math.round(r.top + 40) : 0, menuBefore: Boolean(document.querySelector('[data-testid="miniapp-app-menu"]')) };
+      })()`)
+      assert.equal(beforeLongPress.showList, '1', '长按前在桌面')
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: beforeLongPress.cx, y: beforeLongPress.cy, button: 'left', clickCount: 1 })
+      await sleep(700)
+      const duringLongPress = await evaluate(`(() => ({
+        menu: Boolean(document.querySelector('[data-testid="miniapp-app-menu"]')),
+        showList: document.querySelector('[data-testid="miniapp-panel"]').getAttribute('data-show-list'),
+      }))()`)
+      assert.equal(duringLongPress.menu, true, '长按弹出菜单')
+      assert.equal(duringLongPress.showList, '1', '长按不触发运行（仍在桌面）')
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: beforeLongPress.cx, y: beforeLongPress.cy, button: 'left', clickCount: 1 })
+      await sleep(350)
+      const afterRelease = await evaluate(`(() => ({
+        menu: Boolean(document.querySelector('[data-testid="miniapp-app-menu"]')),
+        showList: document.querySelector('[data-testid="miniapp-panel"]').getAttribute('data-show-list'),
+      }))()`)
+      assert.equal(afterRelease.showList, '1', '长按松手后的 click 被抑制，不运行 app')
+      assert.equal(afterRelease.menu, true, '松手后菜单仍显示')
+      // 点击外部关闭菜单
+      await evaluate(`document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }))`)
+      await sleep(200)
+      shotFiles.push(await screenshot('07b-desktop-longpress-menu'))
+    }
+
+    // 重新打开菜单 → 点编辑图标
+    await clickTestId('miniapp-app-menu-trigger', 0)
+    await waitFor(`document.querySelector('[data-testid="miniapp-app-menu"]')`, 4_000, 'app menu reopen for designer')
+    // 编辑图标 → IconDesigner 弹层：预览 canvas 非空（像素 alpha > 0）
+    await clickTestId('miniapp-edit-icon-button')
+    await waitFor(`document.querySelector('[data-testid="icon-designer-preview"]')`, 8_000, 'icon designer open')
+    // 等待预览渲染完成（data-preview-hash 非空 + canvas 像素非空）
+    let previewPixels = null
+    for (let i = 0; i < 60; i += 1) {
+      await sleep(150)
+      previewPixels = await evaluate(`(() => {
+        const canvas = document.querySelector('[data-testid="icon-designer-preview"]');
+        if (!canvas) return null;
+        const hash = canvas.getAttribute('data-preview-hash') || '';
+        let nonEmpty = 0;
+        try {
+          const ctx = canvas.getContext('2d');
+          const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+          for (let p = 3; p < data.length; p += 4) { if (data[p] > 0) nonEmpty += 1; }
+        } catch (e) { return { error: String(e), hash, nonEmpty: -1 }; }
+        return { hash, nonEmpty, width: canvas.width, height: canvas.height };
+      })()`)
+      if (previewPixels && previewPixels.hash && previewPixels.nonEmpty > 1000) break
+    }
+    assert.ok(previewPixels && previewPixels.hash, `IconDesigner 预览已渲染（${JSON.stringify(previewPixels)}）`)
+    assert.ok(previewPixels.nonEmpty > 1000, `IconDesigner 预览 canvas 非空像素（${previewPixels.nonEmpty}）`)
+    shotFiles.push(await screenshot('07c-icon-designer-preview'))
+    // P2-10：切到 SVG 模式粘贴非法（含 script）→ 显示可读错误且保存禁用；改回后恢复
+    await clickTestId('icon-designer-mode-svg')
+    await evaluate(`(() => {
+      const ta = document.querySelector('[data-testid="icon-designer-svg-text"]');
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+      setter.call(ta, '<svg><script>alert(1)</script><path d="M0 0"/></svg>');
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`)
+    await sleep(350)
+    const svgErr = await evaluate(`(() => ({
+      error: document.querySelector('[data-testid="icon-designer-error"]')?.textContent ?? '',
+      disabled: document.querySelector('[data-testid="icon-designer-save"]')?.disabled ?? false,
+    }))()`)
+    assert.ok(svgErr.error.length > 0, `SVG 解析失败给出可读错误（${svgErr.error}）`)
+    assert.equal(svgErr.disabled, true, 'SVG 解析失败时保存按钮禁用')
+    await evaluate(`(() => { const ta = document.querySelector('[data-testid="icon-designer-svg-text"]'); const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set; setter.call(ta, ''); ta.dispatchEvent(new Event('input', { bubbles: true })); })()`)
+    await clickTestId('icon-designer-mode-kubai')
+    await sleep(400)
+
+    // 设计器 slip：切换配色 → 预览变化；保存 → 弹层关闭、桌面图标更新（img 出现且 src 变化）
+    const beforeHash = previewPixels.hash
+    await clickTestId('icon-designer-palette', 3)
+    await sleep(600)
+    const afterPalette = await evaluate(`document.querySelector('[data-testid="icon-designer-preview"]').getAttribute('data-preview-hash') || ''`)
+    assert.notEqual(afterPalette, beforeHash, '切换配色后预览更新')
+    // 记录当前桌面第一个 app 的图标 src
+    const beforeIconSrc = await evaluate(`(() => {
+      const item = document.querySelectorAll('[data-testid="miniapp-app-item"]')[0];
+      const img = item ? item.querySelector('[data-testid="miniapp-app-icon"]') : null;
+      return img ? (img.getAttribute('src') || '') : '';
+    })()`)
+    await clickTestId('icon-designer-save')
+    try {
+      await waitFor(`document.querySelector('[data-testid="icon-designer-preview"]') === null`, 10_000, 'icon designer closed after save')
+    } catch (saveErr) {
+      console.log('ICON PNG SIZE:', await evaluate(`globalThis.__iconPngSize || 0`), 'ERR:', await evaluate(`document.querySelector('[data-testid="icon-designer-error"]')?.textContent || ''`))
+      throw saveErr
+    }
+    await sleep(800)
+    const afterIconSrc = await evaluate(`(() => {
+      const item = document.querySelectorAll('[data-testid="miniapp-app-item"]')[0];
+      const img = item ? item.querySelector('[data-testid="miniapp-app-icon"]') : null;
+      return { src: img ? (img.getAttribute('src') || '') : '', notice: document.querySelector('[data-testid="miniapp-notice"]')?.textContent ?? null, isImg: img ? img.tagName === 'IMG' : false };
+    })()`)
+    assert.equal(afterIconSrc.isImg, true, '保存后桌面图标为 PNG img')
+    assert.ok(afterIconSrc.src.startsWith('data:image/png;base64,'), `保存后桌面图标 PNG（${afterIconSrc.src.slice(0, 40)}…）`)
+    assert.notEqual(afterIconSrc.src, beforeIconSrc, '保存后桌面图标 src 更新（新生成 PNG）')
+    shotFiles.push(await screenshot('08-desktop-after-icon-save'))
+
+    // 编辑元数据：菜单 → 编辑元数据 → 表单改名称 → 保存 → 桌面名称更新
+    await clickTestId('miniapp-app-menu-trigger', 0)
+    await waitFor(`document.querySelector('[data-testid="miniapp-app-menu"]')`, 4_000, 'app menu open 2')
+    await clickTestId('miniapp-edit-button')
+    await waitFor(`document.querySelector('[data-testid="miniapp-edit-name"]')`, 4_000, 'edit form open')
+    const editedName = '桌面改名小程序'
+    await evaluate(`(() => {
+      const input = document.querySelector('[data-testid="miniapp-edit-name"]');
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+      setter.call(input, ${JSON.stringify(editedName)});
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`)
+    await clickTestId('miniapp-edit-save')
+    await waitFor(`document.querySelector('[data-testid="miniapp-edit-name"]') === null`, 6_000, 'edit form closed')
+    await sleep(400)
+    const renamed = await evaluate(`(() => {
+      const item = document.querySelectorAll('[data-testid="miniapp-app-item"]')[0];
+      return item ? item.textContent : '';
+    })()`)
+    assert.ok(renamed.includes(editedName), `编辑元数据保存后桌面名称更新（${renamed.slice(0, 80)}）`)
+    shotFiles.push(await screenshot('09-desktop-after-rename'))
+
+    // 删除：菜单 → 删除 → 应用数量 -1 并提示
+    const beforeDeleteCount = await evaluate(`document.querySelectorAll('[data-testid="miniapp-app-item"]').length`)
+    const firstAppId = await evaluate(`document.querySelectorAll('[data-testid="miniapp-app-item"]')[0]?.getAttribute('data-app-id') || ''`)
+    await clickTestId('miniapp-app-menu-trigger', 0)
+    await waitFor(`document.querySelector('[data-testid="miniapp-app-menu"]')`, 4_000, 'app menu open 3')
+    await clickTestId('miniapp-delete-button')
+    await sleep(600)
+    const afterDelete = await evaluate(`(() => ({
+      count: document.querySelectorAll('[data-testid="miniapp-app-item"]').length,
+      notice: document.querySelector('[data-testid="miniapp-notice"]')?.textContent ?? null,
+      hasOld: Boolean(document.querySelector('[data-testid="miniapp-app-item"][data-app-id="' + ${JSON.stringify(firstAppId)} + '"]')),
+    }))()`)
+    assert.equal(afterDelete.hasOld, false, '删除后该 app 不在桌面')
+    assert.equal(afterDelete.count, beforeDeleteCount - 1, `删除后应用数量 -1（${beforeDeleteCount} → ${afterDelete.count}）`)
+    assert.ok(afterDelete.notice && afterDelete.notice.length > 0, '删除后有可读提示')
+    shotFiles.push(await screenshot('10-desktop-after-delete'))
+    // 回到实例视图，继续后续移动端步骤
+    if (await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-toggle-list"]'))`)) {
+      await clickTestId('miniapp-toggle-list')
+    }
+    await sleep(300)
+  }
+
   // 非法持久化比例：写入 garbage 后刷新 → 回退默认比例（≈416）
   await evaluate(`localStorage.setItem('chat-demo:miniapp-panel-ratio', 'garbage')`)
   await send('Page.reload')
@@ -929,6 +1339,124 @@ try {
   await sleep(300)
 
   // -----------------------------------------------------------------------
+  // 5c) 真实 Dock 溢出（4 实例 + 窄面板 320px）：自然溢出、滚动条隐藏、左右渐隐蒙层与按钮、可滚方向随滚动变化
+  // -----------------------------------------------------------------------
+  {
+    // 当前已有 2 个实例（dice + math）；再加 2 个预设 → 4（会话上限 4）
+    if (await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-desktop"]'))`) === false) {
+      if (await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-toggle-list"]'))`)) {
+        await clickTestId('miniapp-toggle-list')
+      }
+    }
+    await waitFor(`document.querySelector('[data-testid="miniapp-desktop"]')`, 8_000, 'desktop for overflow')
+    for (const id of ['gomoku-3d', 'doudizhu-3d']) {
+      const cur = await evaluate(`document.querySelectorAll('[data-testid="miniapp-instance"]').length`)
+      if (cur >= 4) break
+      await clickSelector(`[data-testid="miniapp-preset-${id}"] button`)
+      await waitFor(`document.querySelectorAll('[data-testid="miniapp-instance"]').length >= ${cur + 1}`, 15_000, `instance ${cur + 1}`)
+      await sleep(400)
+      if (await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-toggle-list"]'))`)) {
+        await clickTestId('miniapp-toggle-list')
+      }
+      await waitFor(`document.querySelector('[data-testid="miniapp-desktop"]')`, 8_000, 'desktop after preset')
+    }
+    // 切到实例视图（dock 显示）
+    if (await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-dock"]'))`) === false) {
+      await clickTestId('miniapp-toggle-list')
+    }
+    await waitFor(`document.querySelector('[data-testid="miniapp-dock"]')`, 8_000, 'dock visible with 4')
+    // 缩窄面板到 min 320（真实面板宽度；通过拖拽 resizer 实现，避免刷新丢实例）
+    const dragStart = await panelMetrics()
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: dragStart.resizerX, y: dragStart.resizerY, button: 'left', clickCount: 1 })
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragStart.resizerX + 600, y: dragStart.resizerY, button: 'left', buttons: 1 })
+    await sleep(80)
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dragStart.resizerX + 600, y: dragStart.resizerY, button: 'left', clickCount: 1 })
+    await sleep(500)
+    const overflowReal = await evaluate(`(() => {
+      const dock = document.querySelector('[data-testid="miniapp-dock"]');
+      const scroller = dock.querySelector('[role="tablist"]');
+      const pane = document.querySelector('[data-testid="miniapp-panel"]');
+      return {
+        count: document.querySelectorAll('[data-testid="miniapp-instance-tab"]').length,
+        scrollWidth: scroller.scrollWidth,
+        clientWidth: scroller.clientWidth,
+        left: dock.getAttribute('data-can-scroll-left'),
+        right: dock.getAttribute('data-can-scroll-right'),
+        scrollbarWidth: getComputedStyle(scroller).scrollbarWidth,
+        mask: scroller.style.maskImage || scroller.style.webkitMaskImage || '',
+        leftBtn: Boolean(document.querySelector('[data-testid="miniapp-dock-scroll-left"]')),
+        rightBtn: Boolean(document.querySelector('[data-testid="miniapp-dock-scroll-right"]')),
+        panelWidth: Math.round(pane.getBoundingClientRect().width),
+      };
+    })()`)
+    assert.ok(overflowReal.count >= 4, `真实 4 实例 dock（实际 ${overflowReal.count}）`)
+    assert.ok(overflowReal.panelWidth <= 320 + 2, `面板窄到 320（实际 ${overflowReal.panelWidth}）`)
+    assert.ok(overflowReal.scrollWidth > overflowReal.clientWidth, `真实溢出（scrollWidth=${overflowReal.scrollWidth} > clientWidth=${overflowReal.clientWidth}）`)
+    assert.equal(overflowReal.left, '0', '溢出初始最左：data-can-scroll-left=0')
+    assert.equal(overflowReal.right, '1', '溢出初始：data-can-scroll-right=1')
+    assert.equal(overflowReal.scrollbarWidth, 'none', '滚动条隐藏')
+    assert.ok(overflowReal.mask.includes('linear-gradient'), '左右 mask 渐隐生效')
+    assert.equal(overflowReal.leftBtn, false, '最左不显示左渐隐按钮')
+    assert.equal(overflowReal.rightBtn, true, '可右滚显示右渐隐按钮')
+    shotFiles.push(await screenshot('11-dock-real-overflow-left'))
+    // 滚到最右 → 方向翻转
+    await evaluate(`(() => { const scroller = document.querySelector('[data-testid="miniapp-dock"] [role="tablist"]'); scroller.scrollLeft = scroller.scrollWidth; scroller.dispatchEvent(new Event('scroll')); })()`)
+    await sleep(400)
+    const scrolled = await evaluate(`(() => {
+      const dock = document.querySelector('[data-testid="miniapp-dock"]');
+      return {
+        left: dock.getAttribute('data-can-scroll-left'),
+        right: dock.getAttribute('data-can-scroll-right'),
+        leftBtn: Boolean(document.querySelector('[data-testid="miniapp-dock-scroll-left"]')),
+        rightBtn: Boolean(document.querySelector('[data-testid="miniapp-dock-scroll-right"]')),
+      };
+    })()`)
+    assert.equal(scrolled.left, '1', '滚到最右后 data-can-scroll-left=1')
+    assert.equal(scrolled.right, '0', '滚到最右后 data-can-scroll-right=0')
+    assert.equal(scrolled.leftBtn, true, '最右显示左渐隐按钮')
+    assert.equal(scrolled.rightBtn, false, '最右不显示右渐隐按钮')
+    shotFiles.push(await screenshot('12-dock-real-overflow-right'))
+    // 点击左渐隐按钮回滚
+    await clickTestId('miniapp-dock-scroll-left')
+    await sleep(500)
+    // 恢复默认宽度 480（双击 resizer 重置）并回滚顺序
+    await evaluate(`localStorage.removeItem('chat-demo:miniapp-panel-width')`)
+    const resetM = await panelMetrics()
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: resetM.resizerX, y: resetM.resizerY, button: 'left', clickCount: 1 })
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: resetM.resizerX, y: resetM.resizerY, button: 'left', clickCount: 1 })
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: resetM.resizerX, y: resetM.resizerY, button: 'left', clickCount: 2 })
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: resetM.resizerX, y: resetM.resizerY, button: 'left', clickCount: 2 })
+    await sleep(400)
+    await evaluate(`localStorage.removeItem('chat-demo:miniapp-dock-order')`)
+  }
+
+  // -----------------------------------------------------------------------
+  // 5d) 768×1024 平板：网格/标题栏/Dock 截图（新证据）
+  // -----------------------------------------------------------------------
+  {
+    await send('Emulation.setDeviceMetricsOverride', { width: 768, height: 1024, deviceScaleFactor: 1, mobile: false })
+    await sleep(500)
+    shotFiles.push(await screenshot('13-tablet-768-dock'))
+    if (await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-toggle-list"]'))`)) {
+      await clickTestId('miniapp-toggle-list')
+      await waitFor(`document.querySelector('[data-testid="miniapp-desktop"]')`, 8_000, 'desktop at tablet')
+      await sleep(300)
+      shotFiles.push(await screenshot('14-tablet-768-desktop'))
+    }
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
+    await sleep(400)
+  }
+
+  // 当前在桌面视图（平板步骤切换过）；进入实例视图（Dock 可见，有 header 当前实例名称）
+  if (await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-dock"]'))`) === false) {
+    if (await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-toggle-list"]'))`)) {
+      await clickTestId('miniapp-toggle-list')
+    }
+  }
+  await waitFor(`document.querySelector('[data-testid="miniapp-dock"]')`, 8_000, 'dock visible before mobile')
+  await sleep(300)
+
+  // -----------------------------------------------------------------------
   // 6) 移动端 390×844：全屏面板无 resizer / 无 split toggle / data-mobile=1
   // -----------------------------------------------------------------------
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true })
@@ -950,6 +1478,19 @@ try {
   assert.equal(mobileState.resizer, false, '移动端不渲染 resizer')
   assert.equal(mobileState.splitToggle, false, '移动端不渲染 split toggle')
   assert.equal(mobileState.split, '0', '移动端强制非并排')
+  // P2-11：移动端标题栏当前实例名不被挤成 1 字（截断宽度合理）
+  const mobileHeader = await evaluate(`(() => {
+    const name = document.querySelector('[data-testid="miniapp-header-name"]');
+    const r = name ? name.getBoundingClientRect() : null;
+    const txt = name ? name.textContent : '';
+    const toggle = document.querySelector('[data-testid="miniapp-toggle-list"]');
+    const tr = toggle ? toggle.getBoundingClientRect() : null;
+    return { width: r ? Math.round(r.width) : 0, text: txt, toggleW: tr ? Math.round(tr.width) : 0, hasHeader: Boolean(document.querySelector('[data-testid="miniapp-panel-header"]')) };
+  })()`)
+  assert.equal(mobileHeader.hasHeader, true, '移动端 header 存在')
+  assert.ok(mobileHeader.text.length > 0, `移动端 header 名称存在（${mobileHeader.text}）`)
+  assert.ok(mobileHeader.width >= 50, `移动端 header 名称不被挤成 1 字（实际宽 ${mobileHeader.width}px，文案 ${mobileHeader.text}）`)
+  assert.ok(mobileHeader.toggleW <= 120, `移动端 toggle 按钮不过宽（${mobileHeader.toggleW}px）`)
   shotFiles.push(await screenshot('05-mobile-fullscreen'))
 
   // -----------------------------------------------------------------------
@@ -957,6 +1498,31 @@ try {
   // -----------------------------------------------------------------------
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
   await sleep(500)
+  // 合并隔离：5c 留下 4 实例（dice/math/gomoku/doudizhu），lifecycle 段按 2 实例 2 holder 断言；
+  // 先关闭后两个（doudizhu-3d、gomoku-3d）回落到 2 实例（dice/math，顺序无关）。
+  {
+    for (const appId of ['doudizhu-3d', 'gomoku-3d']) {
+      const cur = await evaluate(`document.querySelectorAll('[data-testid="miniapp-instance"]').length`)
+      if (cur <= 2) break
+      const closed = await evaluate(`(() => {
+        const tabs = [...document.querySelectorAll('[data-testid="miniapp-instance-tab"]')];
+        const names = { 'doudizhu-3d': '斗地主', 'gomoku-3d': '五子棋' };
+        const item = tabs.find((el) => ((el.querySelector('[role="tab"]')?.getAttribute('title') || el.getAttribute('title') || '')).includes(names[${JSON.stringify(appId)}]));
+        const btn = item ? item.querySelector('[data-testid="miniapp-instance-close"]') : null;
+        if (!btn) return { ok: false, tabs: tabs.map((el) => el.querySelector('[role="tab"]')?.getAttribute('title')), dock: Boolean(document.querySelector('[data-testid="miniapp-dock"]')) };
+        btn.click();
+        return { ok: true };
+      })()`)
+      assert.ok(closed.ok, `关闭 5c 遗留实例 ${appId}: ${JSON.stringify(closed)}`)
+      await waitFor(`document.querySelectorAll('[data-testid="miniapp-instance"]').length === ${cur - 1}`, 10_000, `closed ${appId}`)
+      await sleep(200)
+    }
+    const remainingNames = await evaluate(`[...document.querySelectorAll('[data-testid="miniapp-instance-tab"]')].map((el) => el.querySelector('[role="tab"]')?.getAttribute('title') || '')`)
+    assert.ok(
+      remainingNames.some((n) => n.includes('摇骰子')) && remainingNames.some((n) => n.includes('加法练习')),
+      `挂起段保留 dice/math 两实例（实际 ${JSON.stringify(remainingNames)}）`
+    )
+  }
   await waitFor(`document.querySelectorAll('[data-testid="miniapp-instance"]').length === 2`, 15_000, 'two instances back on desktop')
   await waitFor(`document.querySelectorAll('[data-testid="miniapp-frame-holder"]').length === 2`, 15_000, 'two holders on desktop')
   await waitFor(
@@ -1454,6 +2020,202 @@ try {
     }
   }
   console.log('OK 7c: 四档视口状态栏环/输入框可见 + 截图 /private/tmp/chat-responsive-shots/')
+
+  // -----------------------------------------------------------------------
+  // 7d) P1-A 回归门禁：导入「无自定义图标」的小程序 → Dock 28 / 标题栏 24 / 桌面 64
+  //     三处 data-fallback=default 像素非空（区 inner distinctColors>1 且中心 elementFromPoint 命中图标/IMG）
+  // -----------------------------------------------------------------------
+  {
+    // 回到 1440×900 desktop，面板打开在桌面视图，用真实导入 input 写入无图标记录
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
+    await sleep(450)
+    if (await evaluate(`document.querySelector('[data-testid="miniapp-panel"]')?.getAttribute('data-open') !== '1'`)) {
+      await clickSelector('button[aria-label="小程序"]')
+      await waitFor(`document.querySelector('[data-testid="miniapp-panel"][data-open="1"]')`, 8_000, 'panel open for fallback')
+    }
+    if (await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-desktop"]'))`) === false) {
+      if (await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-toggle-list"]'))`)) {
+        await clickTestId('miniapp-toggle-list')
+      }
+    }
+    await waitFor(`document.querySelector('[data-testid="miniapp-desktop"]')`, 8_000, 'desktop for fallback')
+    const noIconHtml = '<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>待办清单</title></head><body style="margin:0;font-family:sans-serif;background:#fff"><h1>待办清单</h1><ul><li>买牛奶</li><li>写周报</li></ul></body></html>'
+    const noIconFile = path.join(tmpRoot, 'noicon-app.html')
+    writeFileSync(noIconFile, noIconHtml)
+    const doc = await send('DOM.getDocument', { depth: 1 })
+    const inputNode = await send('DOM.querySelector', {
+      nodeId: doc.root.nodeId,
+      selector: '[data-testid="miniapp-import-input"]',
+    })
+    assert.ok(inputNode?.nodeId, '找到小程序导入 input')
+    await send('DOM.setFileInputFiles', { files: [noIconFile], nodeId: inputNode.nodeId })
+    // 导入成功后自动运行 → 实例视图（Dock + 标题栏）
+    await waitFor(`document.querySelector('[data-testid="miniapp-dock"]')`, 15_000, 'dock visible after import noicon')
+    await sleep(1200)
+    const shotDock = await screenshot('17-dock-default-icon')
+    shotFiles.push(shotDock)
+
+    // 像素测量：截图裁到图标外扩 8px（4x 缩放）→ 图标区内 distinctColors 与中心/角落像素；
+    // 同时记录中心 elementFromPoint 命中元素（须为图标本身或其内部/IMG，而非父级按钮/容器背景）
+    const fallbackMeasure = async (selExpr, label) => {
+      const rect = await evaluate(`(() => {
+        const el = ${selExpr};
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height, x2: r.right, y2: r.bottom, fb: el.getAttribute('data-fallback'), tag: el.tagName };
+      })()`)
+      // 标签表达式带 IIFE，evaluate 拿不到元素对象 → 另取一次引用的 rect 供 elementFromPoint
+      const center = await evaluate(`(() => {
+        const el = ${selExpr};
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { cx: r.x + r.width / 2, cy: r.y + r.height / 2 };
+      })()`)
+      if (!rect || rect.w === 0 || rect.h === 0 || !center) {
+        return { label, visible: false, rect, stats: null }
+      }
+      const pad = 8
+      const cap = await send('Page.captureScreenshot', {
+        format: 'png',
+        clip: {
+          x: Math.round(rect.x - pad),
+          y: Math.round(rect.y - pad),
+          width: Math.round(rect.w + pad * 2),
+          height: Math.round(rect.h + pad * 2),
+          scale: 4,
+        },
+      })
+      const png = Buffer.from(cap.data, 'base64')
+      writeFileSync(path.join(shotDir, `${label}.png`), png)
+      const stats = await evaluate(`(async () => {
+        const img = new Image();
+        await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = 'data:image/png;base64,${cap.data}'; });
+        const c = document.createElement('canvas');
+        c.width = img.width; c.height = img.height;
+        const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0);
+        const d = ctx.getImageData(0, 0, c.width, c.height).data;
+        const inset = ${pad} * 4;
+        const colors = new Set();
+        for (let y = inset; y < c.height - inset; y += 1) for (let x = inset; x < c.width - inset; x += 1) {
+          const i = (y * c.width + x) * 4;
+          colors.add(d[i] + ',' + d[i + 1] + ',' + d[i + 2]);
+        }
+        const px = (fx, fy) => { const x = Math.floor(c.width * fx), y = Math.floor(c.height * fy); const i = (y * c.width + x) * 4; return [d[i], d[i + 1], d[i + 2]]; };
+        const el = ${selExpr};
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+        const iconAncestor = hit ? (hit.closest('[data-testid="miniapp-app-icon"]') || (hit.tagName === 'IMG' ? hit : null)) : null;
+        return {
+          innerDistinctColors: colors.size,
+          center: px(0.5, 0.5),
+          cornerTL: px(0.01, 0.01),
+          hitTag: hit ? hit.tagName : null,
+          hitIsIcon: Boolean(iconAncestor),
+          hitDesc: hit ? hit.tagName + (hit.getAttribute('data-testid') ? '[' + hit.getAttribute('data-testid') + ']' : '') : null,
+        };
+      })()`)
+      return { label, visible: true, rect, stats }
+    }
+    // Dock 上的无图标 app（取最后一个——新导入追加在末尾）
+    const dockSel = `(() => {
+      const items = [...document.querySelectorAll('[data-testid="miniapp-dock"] [data-testid="miniapp-instance-tab"]')];
+      for (const item of items) {
+        const icon = item.querySelector('[data-testid="miniapp-app-icon"]');
+        if (icon && icon.getAttribute('data-fallback') === 'default') return icon;
+      }
+      return items[items.length - 1]?.querySelector('[data-testid="miniapp-app-icon"]') || null;
+    })()`
+    await evaluate(`(() => { const items = [...document.querySelectorAll('[data-testid="miniapp-dock"] [data-testid="miniapp-instance-tab"]')]; const el = items[items.length - 1]; if (el) el.click(); })()`)
+    await sleep(500)
+    const dockFallback = await fallbackMeasure(dockSel, 'dock-default-icon')
+    assert.ok(dockFallback.visible, 'Dock 默认图标元素存在且有尺寸')
+    assert.equal(Math.round(dockFallback.rect.w), 28, `Dock 默认图标 28px（实际 ${dockFallback.rect.w}）`)
+    assert.equal(dockFallback.rect.fb, 'default', 'Dock 图标为 data-fallback=default（无自定义图标）')
+    assert.ok(dockFallback.stats.innerDistinctColors > 1, `Dock 默认图标像素非空（distinctColors=${dockFallback.stats.innerDistinctColors}）`)
+    assert.equal(dockFallback.stats.hitIsIcon, true, `Dock 默认图标中心可命中（hit=${dockFallback.stats.hitDesc}）`)
+
+    // 标题栏（当前实例）
+    const headerSel = `(() => {
+      const header = document.querySelector('[data-testid="miniapp-panel-header"]');
+      return header ? header.querySelector('[data-testid="miniapp-app-icon"]') : null;
+    })()`
+    const headerFallback = await fallbackMeasure(headerSel, 'header-default-icon')
+    assert.ok(headerFallback.visible, '标题栏默认图标元素存在且有尺寸')
+    assert.equal(Math.round(headerFallback.rect.w), 24, `标题栏默认图标 24px（实际 ${headerFallback.rect.w}）`)
+    assert.equal(headerFallback.rect.fb, 'default', '标题栏图标为 data-fallback=default')
+    assert.ok(headerFallback.stats.innerDistinctColors > 1, `标题栏默认图标像素非空（distinctColors=${headerFallback.stats.innerDistinctColors}）`)
+    assert.equal(headerFallback.stats.hitIsIcon, true, `标题栏默认图标中心可命中（hit=${headerFallback.stats.hitDesc}）`)
+    shotFiles.push(await screenshot('18-header-and-dock-default-icon'))
+
+    // 桌面：回到桌面视图 → 找到无图标 app 的 64px 默认图标
+    if (await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-desktop"]'))`) === false) {
+      await clickTestId('miniapp-toggle-list')
+    }
+    await waitFor(`document.querySelector('[data-testid="miniapp-desktop"]')`, 8_000, 'desktop for fallback measure')
+    await sleep(700)
+    const desktopSel = `(() => {
+      const items = [...document.querySelectorAll('[data-testid="miniapp-app-item"]')];
+      for (const item of items) {
+        const icon = item.querySelector('[data-testid="miniapp-app-icon"]');
+        if (icon && icon.getAttribute('data-fallback') === 'default') return icon;
+      }
+      return null;
+    })()`
+    const desktopFallback = await fallbackMeasure(desktopSel, 'desktop-default-icon')
+    assert.ok(desktopFallback.visible, '桌面无图标 app 的默认图标元素存在')
+    assert.equal(Math.round(desktopFallback.rect.w), 64, `桌面默认图标 64px（实际 ${desktopFallback.rect.w}）`)
+    assert.equal(desktopFallback.rect.fb, 'default', '桌面图标为 data-fallback=default')
+    assert.ok(desktopFallback.stats.innerDistinctColors > 1, `桌面默认图标像素非空（distinctColors=${desktopFallback.stats.innerDistinctColors}）`)
+    assert.equal(desktopFallback.stats.hitIsIcon, true, `桌面默认图标中心可命中（hit=${desktopFallback.stats.hitDesc}）`)
+    shotFiles.push(await screenshot('19-desktop-default-icon'))
+    console.log(`OK 7d: 无图标 app 三处默认图标像素非空（Dock 28px=${dockFallback.stats.innerDistinctColors}色 / 标题栏 24px=${headerFallback.stats.innerDistinctColors}色 / 桌面 64px=${desktopFallback.stats.innerDistinctColors}色）`)
+  }
+  // -----------------------------------------------------------------------
+  // 7) P2-9：桌面加载错误态（IndexedDB 打开失败 → 可读错误 + 重试）
+  // -----------------------------------------------------------------------
+  {
+    // 注入包装：首次打开 fde2e-miniapp 时抛错（一次），重试后恢复正常
+    await send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(() => {
+        const origOpen = indexedDB.open.bind(indexedDB);
+        window.__failIdb = true;
+        indexedDB.open = function(name, version) {
+          if (window.__failIdb !== false && name === 'fde2e-miniapp') {
+            throw new DOMException('simulated IndexedDB failure', 'UnknownError');
+          }
+          return origOpen(name, version);
+        };
+      })()`,
+    })
+    await send('Page.reload')
+    await waitFor(`document.querySelector('button[aria-label="小程序"]')`, 20_000, 'reloaded fail idb')
+    if (await evaluate(`document.querySelector('[data-testid="miniapp-panel"]')?.getAttribute('data-open') === '0'`)) {
+      await clickSelector('button[aria-label="小程序"]')
+    }
+    await waitFor(`document.querySelector('[data-testid="miniapp-panel"][data-open="1"]')`, 6_000, 'panel open fail idb')
+    await waitFor(`document.querySelector('[data-testid="miniapp-desktop"]')`, 8_000, 'desktop visible fail idb')
+    // 进入我的小程序区域的错误态
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
+    await sleep(500)
+    const errState = await evaluate(`(() => {
+      const err = document.querySelector('[data-testid="miniapp-desktop-error"]');
+      const retry = document.querySelector('[data-testid="miniapp-desktop-retry"]');
+      return { error: err ? err.textContent : null, hasRetry: Boolean(retry), empty: Boolean(document.querySelector('[data-testid="miniapp-desktop-empty"]')) };
+    })()`)
+    assert.ok(errState.error && errState.error.length > 0, `桌面加载错误态可读错误（${errState.error}）`)
+    assert.equal(errState.hasRetry, true, '错误态含重试按钮')
+    assert.equal(errState.empty, false, '错误态不显示空态')
+    shotFiles.push(await screenshot('15-desktop-load-error'))
+    // 关闭故障注入后再重试
+    await evaluate(`window.__failIdb = false`)
+    await clickTestId('miniapp-desktop-retry')
+    await waitFor(`document.querySelector('[data-testid="miniapp-desktop-error"]') === null`, 8_000, 'desktop error cleared after retry')
+    await waitFor(`document.querySelector('[data-testid="miniapp-presets"]')`, 8_000, 'desktop presets after retry')
+    const recovered = await evaluate(`({ error: Boolean(document.querySelector('[data-testid="miniapp-desktop-error"]')), presets: document.querySelectorAll('[data-testid^="miniapp-preset-"]').length })`)
+    assert.equal(recovered.error, false, '重试后错误态消失')
+    assert.equal(recovered.presets, 6, '重试后预设区恢复（6）')
+    shotFiles.push(await screenshot('16-desktop-load-recovered'))
+  }
 
   // 页面不应有致命脚本错误（忽略 mock 未实现的端点和图标/字体资源 404）
   const fatal = pageErrors.filter(

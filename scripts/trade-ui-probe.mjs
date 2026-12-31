@@ -95,9 +95,12 @@ assert.deepEqual(
   '其余 6 个预设应精确保留'
 )
 for (const item of presets.MINI_APP_PRESETS) {
-  inject.validateSingleFileHtml(item.html)
-  const injected = await inject.injectHtmlApp(item.html)
+  assert.ok(!('html' in item), `${item.id} 元数据不应内联 html（按需加载）`)
+  const html = await presets.loadPresetHtml(item.id)
+  inject.validateSingleFileHtml(html)
+  const injected = await inject.injectHtmlApp(html)
   assert.ok(injected.injectedHtml.includes('fde2e-miniapp-bridge'), `注入后应含 runtime script: ${item.id}`)
+  assert.equal(await presets.loadPresetHtml(item.id), html, `${item.id} 二次加载命中缓存`)
 }
 // 旧交易市场 html 资源不应再存在
 assert.ok(!existsSync(path.join(root, 'src/assets/miniapps/trade-market.html')), 'trade-market.html 应已删除')

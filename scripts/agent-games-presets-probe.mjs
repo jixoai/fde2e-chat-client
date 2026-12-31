@@ -86,16 +86,20 @@ assert.deepEqual(
   '6 个预设应精确保留'
 )
 for (const item of presets.MINI_APP_PRESETS) {
-  inject.validateSingleFileHtml(item.html)
-  const injected = await inject.injectHtmlApp(item.html)
+  assert.ok(!('html' in item), `${item.id} 元数据不应内联 html（按需加载）`)
+  const html = await presets.loadPresetHtml(item.id)
+  inject.validateSingleFileHtml(html)
+  const injected = await inject.injectHtmlApp(html)
   assert.ok(injected.injectedHtml.includes('fde2e-miniapp-bridge'), `注入后应含 runtime script: ${item.id}`)
-  assert.ok(item.html.length < 4 * 1024 * 1024, `${item.id} 单文件 < 4MB`)
+  assert.ok(html.length < 4 * 1024 * 1024, `${item.id} 单文件 < 4MB`)
   assert.equal(item.actionCount, EXPECTED_COUNTS[item.id], `${item.id} actionCount 应与预设声明一致`)
+  assert.equal(presets.peekPresetHtml(item.id), html, `${item.id} 加载后进入缓存`)
 }
-console.log('OK presets: validateSingleFileHtml + injectHtmlApp + actionCount 全部通过')
+await assert.rejects(() => presets.loadPresetHtml('no-such-preset'), (error) => error?.code === 'PRESET_NOT_FOUND')
+console.log('OK presets: validateSingleFileHtml + injectHtmlApp + actionCount + 懒加载/未知 id 全部通过')
 
-// 2) 静态协议检查
-const readPreset = (id) => presets.MINI_APP_PRESETS.find((item) => item.id === id).html
+// 2) 静态协议检查（HTML 经 loadPresetHtml 按需加载）
+const readPreset = (id) => presets.peekPresetHtml(id) ?? ''
 const xq = readPreset('xiangqi-3d')
 const gm = readPreset('gomoku-3d')
 const dd = readPreset('doudizhu-3d')
@@ -984,6 +988,7 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
         try {
           p.on('pageerror', (error) => console.log('PORTRAIT PAGEERROR', error.message.slice(0, 160)))
           for (const preset of presets.MINI_APP_PRESETS) {
+            const presetHtml = await presets.loadPresetHtml(preset.id)
             await p.goto(baseUrl, { waitUntil: 'load' })
             await p.evaluate(({ html }) => {
               document.body.innerHTML = ''
@@ -993,7 +998,7 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
               iframe.setAttribute('sandbox', 'allow-scripts')
               iframe.srcdoc = html
               document.body.appendChild(iframe)
-            }, { html: preset.html })
+            }, { html: presetHtml })
             await p.waitForTimeout(600)
             const frame = p.frames().find((f) => f !== p.mainFrame())
             const metrics = await frame.evaluate((selectors) => {

@@ -7,11 +7,9 @@ import { useIsMobile } from '../../app/viewport.js'
 import { useChatStore } from '../../services/chat/store.js'
 import {
   attachMiniAppSlot,
-  deleteMiniAppById,
   focusMiniAppInstance,
   getInstanceOverlayContainer,
   getInstanceRecord,
-  importMiniAppFile,
   loadMiniApps,
   markMiniAppLoaded,
   MAX_MINIAPP_PER_SESSION,
@@ -22,31 +20,32 @@ import {
   setMiniAppPanelOpen,
   stopMiniAppInstance,
   stopMiniAppInSession,
-  syncInstanceRecord,
   useMiniApp,
   type MiniAppInstance,
 } from '../../services/miniapp/host.js'
 import { openMobileSider } from '../sider/mobileSiderState.js'
 import { selectSession } from '../../services/chat/store.js'
 import { scheduleFrameLayerSync } from '../../services/miniapp/frameHost.js'
-import {
-  importMiniAppFromText,
-  updateMiniAppMetadata,
-  type MiniAppMeta,
-} from '../../services/miniapp/storage.js'
-import { MINI_APP_PRESETS, type MiniAppPreset } from '../../services/miniapp/presets.js'
+import { preloadAllPresets } from '../../services/miniapp/presets.js'
 import {
   IconChevronRightOutline14,
   IconCloseOutline16,
   IconColumnsOutline16,
-  IconEditOutline16,
   IconLoadingOutline16,
   IconMenuOutline20,
   IconPauseOutline16,
   IconPlayMediaOutline16,
   IconRefreshOutline16,
-  IconUploadOutline14,
 } from '../base/icons.js'
+import { AppIcon } from './AppIcon.js'
+import { MiniAppDesktop } from './MiniAppDesktop.js'
+import {
+  moveDockItem,
+  readDockOrder,
+  scrollDirections,
+  sortDockInstances,
+  writeDockOrder,
+} from './dockOrder.js'
 import styles from './MiniAppPanel.module.css'
 import {
   adjustPanelWidthByKey,
@@ -160,6 +159,20 @@ export const MiniAppPanel = () => {
   const [suspendingId, setSuspendingId] = useState<string | null>(null)
   const [sessionPickerAnchor, setSessionPickerAnchor] = useState<{ top: number; left: number; width: number } | null>(null)
   const [splitView, setSplitView] = useState(() => readStoredSplit())
+  const [dockOrder, setDockOrder] = useState<string[]>(() => readDockOrder())
+  const [dockDraggingId, setDockDraggingId] = useState<string | null>(null)
+  const [dockCanScrollLeft, setDockCanScrollLeft] = useState(false)
+  const [dockCanScrollRight, setDockCanScrollRight] = useState(false)
+  const dockRef = useRef<HTMLDivElement>(null)
+  const dockDragRef = useRef<{
+    appId: string
+    startX: number
+    dragging: boolean
+    timer: ReturnType<typeof setTimeout> | null
+    pointerId: number
+    target: HTMLElement | null
+  } | null>(null)
+  const dockMovedRef = useRef(false)
   const [resizing, setResizing] = useState(false)
   const [layoutMetrics, setLayoutMetrics] = useState<PanelLayoutMetrics>(initialPanelMetrics)
   const dragRef = useRef<{
@@ -353,9 +366,13 @@ export const MiniAppPanel = () => {
   }
 
   useEffect(() => {
-    if (panelOpen) {
-      void loadMiniApps()
+    if (!panelOpen) {
+      return
     }
+    void loadMiniApps()
+    // 面板打开后空闲分段预取全部预设 HTML（独立 chunk，不阻塞首屏；unmount/关闭时取消）
+    const cancelPreload = preloadAllPresets()
+    return cancelPreload
   }, [panelOpen])
 
   // 会话切换、实例停止/变化时修正选中项
@@ -365,6 +382,12 @@ export const MiniAppPanel = () => {
     }
     return instances[instances.length - 1]?.instanceId ?? null
   }, [instances, selectedInstanceId])
+
+  // Dock 显示顺序：持久化 appId 顺序优先，新实例追加到末尾
+  const orderedInstances = useMemo(
+    () => sortDockInstances(instances, dockOrder),
+    [instances, dockOrder]
+  )
 
   // 选中/聚焦实例变化时同步给 host：AI 的 html_* 默认目标与系统提示镜像跟随当前 tab
   // （无选中时由 host 的 stopMiniAppInstance 自动回退聚焦，无需在此清除以免影响其它会话）
@@ -459,10 +482,220 @@ export const MiniAppPanel = () => {
   }
 
   const selected = instances.find((item) => item.instanceId === effectiveSelectedId) ?? null
+  const selectedRecord = selected ? getInstanceRecord(selected.instanceId) : undefined
   const selectedRecordName = selected
-    ? appName(selected.appId) ?? getInstanceRecord(selected.instanceId)?.name ?? null
+    ? appName(selected.appId) ?? selectedRecord?.name ?? null
     : null
   const showInstances = instances.length > 0 && !showList
+
+  // Dock 溢出方向指示：滚动/尺寸变化时更新 data-can-scroll-left/right 与边缘 mask
+  const updateDockScroll = () => {
+    const el = dockRef.current
+    if (!el) {
+      return
+    }
+    const dirs = scrollDirections({
+      scrollLeft: el.scrollLeft,
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    })
+    setDockCanScrollLeft(dirs.canScrollLeft)
+    setDockCanScrollRight(dirs.canScrollRight)
+  }
+
+  useEffect(() => {
+    updateDockScroll()
+    const el = dockRef.current
+    if (!el) {
+      return
+    }
+    const onScroll = () => updateDockScroll()
+    el.addEventListener('scroll', onScroll, { passive: true })
+    let ro: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => updateDockScroll())
+      ro.observe(el)
+    }
+    window.addEventListener('resize', updateDockScroll)
+    return () => {
+      el.removeEventListener('scroll', onScroll)
+      window.removeEventListener('resize', updateDockScroll)
+      ro?.disconnect()
+    }
+  }, [instances.length, panelWidth, panelOpen, isMobile, showList])
+
+  // Dock 排序：appId 顺序持久化 + 键盘 Alt+ArrowLeft/Right
+  const persistDockOrder = (nextOrder: string[]) => {
+    const unique: string[] = []
+    for (const id of nextOrder) {
+      if (id && !unique.includes(id)) {
+        unique.push(id)
+      }
+    }
+    setDockOrder(unique)
+    writeDockOrder(unique)
+  }
+
+  const moveDockByAppId = (appId: string, direction: -1 | 1) => {
+    const current = orderedInstances.map((item) => item.appId)
+    const from = current.indexOf(appId)
+    const to = from + direction
+    if (from < 0 || to < 0 || to >= current.length) {
+      return
+    }
+    persistDockOrder(moveDockItem(current, from, to))
+  }
+
+  const onDockItemKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, appId: string) => {
+    if (!event.altKey || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) {
+      return
+    }
+    event.preventDefault()
+    moveDockByAppId(appId, event.key === 'ArrowLeft' ? -1 : 1)
+  }
+
+  const onDockPointerDown = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    instance: MiniAppInstance
+  ) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) {
+      return
+    }
+    // 多指/多指针：已有活跃拖动时忽略后续按下的 pointer，避免覆盖 dockDragRef 导致拖动卡死
+    if (dockDragRef.current) {
+      return
+    }
+    dockMovedRef.current = false
+    // React 18 合成事件 dispatch 结束后 currentTarget 置 null：先把目标元素存进局部/ref
+    const targetEl = event.currentTarget
+    const pointerId = event.pointerId
+    const drag = {
+      appId: instance.appId,
+      startX: event.clientX,
+      dragging: false,
+      timer: null as ReturnType<typeof setTimeout> | null,
+      pointerId,
+      target: targetEl,
+    }
+    drag.timer = setTimeout(() => {
+      drag.dragging = true
+      dockMovedRef.current = true
+      setDockDraggingId(drag.appId)
+      try {
+        targetEl.setPointerCapture?.(pointerId)
+      } catch {
+        // ignore（pointer capture 失败时 window 监听兜底）
+      }
+    }, 500)
+    dockDragRef.current = drag
+  }
+
+  // window 级 pointerup/pointercancel 兜底：指针在 Dock 外松手也能完成拖动/复位（不依赖 capture）
+  useEffect(() => {
+    const onWindowPointerUp = (event: PointerEvent) => {
+      if (!dockDragRef.current) {
+        return
+      }
+      // 多指：只响应发起拖动的那根指针的抬起/取消（其余 pointer 不影响当前拖动）
+      if (typeof event.pointerId === 'number' && event.pointerId !== dockDragRef.current.pointerId) {
+        return
+      }
+      finishDockDrag()
+    }
+    window.addEventListener('pointerup', onWindowPointerUp, true)
+    window.addEventListener('pointercancel', onWindowPointerUp, true)
+    return () => {
+      window.removeEventListener('pointerup', onWindowPointerUp, true)
+      window.removeEventListener('pointercancel', onWindowPointerUp, true)
+    }
+  }, [])
+
+  const reorderDockAt = (clientX: number) => {
+    const drag = dockDragRef.current
+    if (!drag || !drag.dragging) {
+      return
+    }
+    const el = dockRef.current
+    if (!el) {
+      return
+    }
+    const items = [...el.querySelectorAll<HTMLElement>('[data-testid="miniapp-instance-tab"]')]
+    const target = items.find((item) => {
+      const rect = item.getBoundingClientRect()
+      return clientX >= rect.left && clientX <= rect.right
+    })
+    if (!target) {
+      return
+    }
+    const targetAppId = target.getAttribute('data-app-id') ?? ''
+    if (!targetAppId || targetAppId === drag.appId) {
+      return
+    }
+    const current = items.map((item) => item.getAttribute('data-app-id') ?? '')
+    const from = current.indexOf(drag.appId)
+    const to = current.indexOf(targetAppId)
+    if (from < 0 || to < 0) {
+      return
+    }
+    const next = moveDockItem(current, from, to)
+    setDockOrder(next)
+  }
+
+  const onDockPointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    // 多指：只跟踪发起拖动的指针
+    if (dockDragRef.current && event.pointerId !== dockDragRef.current.pointerId) {
+      return
+    }
+    reorderDockAt(event.clientX)
+  }
+
+  // capture 生效时 pointermove 会持续发到按钮；未 capture 时 window 监听兜底
+  useEffect(() => {
+    const onWindowPointerMove = (event: PointerEvent) => {
+      if (dockDragRef.current?.dragging && event.pointerId === dockDragRef.current.pointerId) {
+        reorderDockAt(event.clientX)
+      }
+    }
+    window.addEventListener('pointermove', onWindowPointerMove, true)
+    return () => {
+      window.removeEventListener('pointermove', onWindowPointerMove, true)
+    }
+  }, [])
+
+  const finishDockDrag = (event?: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = dockDragRef.current
+    if (!drag) {
+      return
+    }
+    // 多指：按钮上的 pointerup/cancel 只处理发起拖动的指针
+    if (event && typeof event.pointerId === 'number' && event.pointerId !== drag.pointerId) {
+      return
+    }
+    // 先清 ref（防重入：pointerup 可能同时来自 window 与按钮），再处理释放/持久化
+    dockDragRef.current = null
+    if (drag.timer) {
+      clearTimeout(drag.timer)
+    }
+    if (drag.target) {
+      try {
+        drag.target.releasePointerCapture?.(drag.pointerId)
+      } catch {
+        // ignore
+      }
+    }
+    if (drag.dragging) {
+      setDockDraggingId(null)
+      // 持久化当前顺序（含拖动过的新顺序）
+      const current = [...(dockRef.current?.querySelectorAll<HTMLElement>('[data-testid="miniapp-instance-tab"]') ?? [])].map(
+        (item) => item.getAttribute('data-app-id') ?? ''
+      )
+      persistDockOrder(current)
+    }
+    // 延迟重置 click 抑制，保证 pointerup 后的 click 不触发选择
+    setTimeout(() => {
+      dockMovedRef.current = false
+    }, 0)
+  }
 
   const switchSession = (sessionId: string) => {
     setSessionPickerAnchor(null)
@@ -565,12 +798,28 @@ export const MiniAppPanel = () => {
           <span
             className={styles.headerMeta}
             title={selectedRecordName ?? selected?.title ?? undefined}
+            data-testid="miniapp-header-current"
+            data-app-id={selected?.appId ?? ''}
           >
-            {instances.length}/{MAX_MINIAPP_PER_SESSION}
+            {selected ? (
+              <span className={styles.headerIcon}>
+                <AppIcon
+                  icon={selectedRecord?.icon ?? apps.find((app) => app.id === selected.appId)?.icon}
+                  appId={selected.appId}
+                  name={selectedRecordName ?? selected.title ?? selected.appId}
+                  size={24}
+                />
+              </span>
+            ) : null}
+            <span className={styles.headerCount}>
+              {instances.length}/{MAX_MINIAPP_PER_SESSION}
+            </span>
             {selected ? (
               <>
                 {' · '}
-                {selectedRecordName ?? selected.title ?? selected.appId}
+                <span className={styles.headerName} data-testid="miniapp-header-name">
+                  {selectedRecordName ?? selected.title ?? selected.appId}
+                </span>
                 {selected.actions.length > 0 ? ` · ${selected.actions.length}` : ''}
               </>
             ) : null}
@@ -649,10 +898,12 @@ export const MiniAppPanel = () => {
             <button
               type="button"
               className={styles.backButton}
+              aria-label={showList ? t('miniAppRunning') : t('miniAppOpenFromList')}
+              title={showList ? t('miniAppRunning') : t('miniAppOpenFromList')}
               data-testid="miniapp-toggle-list"
               onClick={() => setShowList((value) => !value)}
             >
-              {showList ? t('miniAppRunning') : t('miniAppOpenFromList')}
+              {isMobile ? (showList ? t('miniAppRunning') : '＋') : showList ? t('miniAppRunning') : t('miniAppOpenFromList')}
             </button>
           ) : null}
           {!isMobile ? (
@@ -735,78 +986,6 @@ export const MiniAppPanel = () => {
 
       {showInstances ? (
         <>
-          <div className={styles.tabs} role="tablist" aria-label={t('miniAppTabsLabel')}>
-            {instances.map((instance) => {
-              const label = appName(instance.appId) ?? instance.title ?? instance.appId
-              const active = instance.instanceId === effectiveSelectedId
-              return (
-                <div
-                  key={instance.instanceId}
-                  className={clsx(styles.tab, active && styles.tabActive)}
-                  data-testid="miniapp-instance-tab"
-                  data-instance-id={instance.instanceId}
-                  data-status={instance.status}
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    className={styles.tabMain}
-                    title={label}
-                    onClick={() => {
-                      setSelectedInstanceId(instance.instanceId)
-                      focusMiniAppInstance(instance.instanceId)
-                    }}
-                  >
-                    {instance.status === 'loading' ? (
-                      <span className={styles.tabSpinner} aria-hidden="true">
-                        <IconLoadingOutline16 />
-                      </span>
-                    ) : null}
-                    {instance.status === 'suspended' ? (
-                      <span className={styles.tabSuspendedDot} aria-hidden="true" data-testid="miniapp-tab-suspended-dot" />
-                    ) : null}
-                    <span className={styles.tabName}>{label}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.tabClose}
-                    aria-label={`${t('miniAppSuspend')} ${label}`}
-                    title={t('miniAppSuspendHint')}
-                    data-testid="miniapp-tab-suspend"
-                    data-instance-id={instance.instanceId}
-                    disabled={instance.status === 'suspended' || suspendingId === instance.instanceId}
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      void suspendInstance(instance)
-                    }}
-                  >
-                    <IconPauseOutline16 />
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.tabClose}
-                    aria-label={`${t('miniAppStop')} ${label}`}
-                    title={t('miniAppStop')}
-                    data-testid="miniapp-instance-close"
-                    onClick={() => stopMiniAppInstance(instance.instanceId)}
-                  >
-                    <IconCloseOutline16 />
-                  </button>
-                </div>
-              )
-            })}
-            <button
-              type="button"
-              className={styles.tabAdd}
-              aria-label={t('miniAppOpenFromList')}
-              title={t('miniAppOpenFromList')}
-              data-testid="miniapp-open-list"
-              onClick={() => setShowList(true)}
-            >
-              +
-            </button>
-          </div>
           {isSplitActive ? (
             <div
               className={styles.framesSplit}
@@ -894,9 +1073,169 @@ export const MiniAppPanel = () => {
               ))}
             </div>
           )}
+
+          {/* 底部 Dock（任务栏）：仅图标无标题；横向溢出隐藏滚动条 + 左右渐隐蒙层（MagicUI 风格）；
+              长按 500ms 拖动重排（项间交换）+ 键盘 Alt+ArrowLeft/Right；持久化 chat-demo:miniapp-dock-order */}
+          <div
+            className={styles.dock}
+            data-testid="miniapp-dock"
+            data-can-scroll-left={dockCanScrollLeft ? '1' : '0'}
+            data-can-scroll-right={dockCanScrollRight ? '1' : '0'}
+            data-dragging-id={dockDraggingId ?? ''}
+            data-dock-order={orderedInstances.map((item) => item.appId).join(',')}
+          >
+            <div
+              ref={dockRef}
+              className={styles.dockScroller}
+              role="tablist"
+              aria-label={t('miniAppTabsLabel')}
+              style={{
+                maskImage:
+                  dockCanScrollLeft && dockCanScrollRight
+                    ? 'linear-gradient(to right, transparent, black 18px, black calc(100% - 18px), transparent)'
+                    : dockCanScrollLeft
+                      ? 'linear-gradient(to right, transparent, black 18px)'
+                      : dockCanScrollRight
+                        ? 'linear-gradient(to right, black calc(100% - 18px), transparent)'
+                        : undefined,
+                WebkitMaskImage:
+                  dockCanScrollLeft && dockCanScrollRight
+                    ? 'linear-gradient(to right, transparent, black 18px, black calc(100% - 18px), transparent)'
+                    : dockCanScrollLeft
+                      ? 'linear-gradient(to right, transparent, black 18px)'
+                      : dockCanScrollRight
+                        ? 'linear-gradient(to right, black calc(100% - 18px), transparent)'
+                        : undefined,
+              }}
+            >
+              {orderedInstances.map((instance) => {
+                const label = appName(instance.appId) ?? instance.title ?? instance.appId
+                const record = getInstanceRecord(instance.instanceId)
+                const icon = record?.icon ?? apps.find((app) => app.id === instance.appId)?.icon
+                const active = instance.instanceId === effectiveSelectedId
+                const dragging = dockDraggingId === instance.appId
+                return (
+                  <div
+                    key={instance.instanceId}
+                    className={clsx(styles.dockItem, active && styles.dockItemActive, dragging && styles.dockItemDragging)}
+                    data-testid="miniapp-instance-tab"
+                    data-instance-id={instance.instanceId}
+                    data-app-id={instance.appId}
+                    data-status={instance.status}
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      className={styles.dockMain}
+                      title={label}
+                      aria-label={label}
+                      onClick={() => {
+                        if (dockMovedRef.current) {
+                          return
+                        }
+                        setSelectedInstanceId(instance.instanceId)
+                        focusMiniAppInstance(instance.instanceId)
+                      }}
+                      onKeyDown={(event) => onDockItemKeyDown(event, instance.appId)}
+                      onPointerDown={(event) => onDockPointerDown(event, instance)}
+                      onPointerMove={onDockPointerMove}
+                      onPointerUp={(event) => finishDockDrag(event)}
+                      onPointerCancel={(event) => finishDockDrag(event)}
+                    >
+                      <AppIcon
+                        icon={icon}
+                        appId={instance.appId}
+                        name={label}
+                        size={28}
+                      />
+                      {instance.status === 'loading' ? (
+                        <span className={styles.dockSpinner} aria-hidden="true">
+                          <IconLoadingOutline16 />
+                        </span>
+                      ) : null}
+                      {instance.status === 'error' ? (
+                        <span className={styles.dockError} aria-hidden="true" />
+                      ) : null}
+                      {instance.status === 'suspended' ? (
+                        <span
+                          className={styles.dockSuspendedDot}
+                          aria-hidden="true"
+                          data-testid="miniapp-tab-suspended-dot"
+                        />
+                      ) : null}
+                    </button>
+                    <button
+                      type="button"
+                      className={clsx(styles.dockClose, styles.dockSuspend)}
+                      aria-label={`${t('miniAppSuspend')} ${label}`}
+                      title={t('miniAppSuspendHint')}
+                      data-testid="miniapp-tab-suspend"
+                      data-instance-id={instance.instanceId}
+                      disabled={instance.status === 'suspended' || suspendingId === instance.instanceId}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        void suspendInstance(instance)
+                      }}
+                    >
+                      <IconPauseOutline16 />
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.dockClose}
+                      aria-label={`${t('miniAppStop')} ${label}`}
+                      title={t('miniAppStop')}
+                      data-testid="miniapp-instance-close"
+                      onClick={() => stopMiniAppInstance(instance.instanceId)}
+                    >
+                      <IconCloseOutline16 />
+                    </button>
+                  </div>
+                )
+              })}
+              <button
+                type="button"
+                className={styles.dockAdd}
+                aria-label={t('miniAppOpenFromList')}
+                title={t('miniAppOpenFromList')}
+                data-testid="miniapp-open-list"
+                onClick={() => setShowList(true)}
+              >
+                +
+              </button>
+            </div>
+            {dockCanScrollLeft ? (
+              <button
+                type="button"
+                className={clsx(styles.dockFade, styles.dockFadeLeft)}
+                aria-label={t('miniAppDockScrollLeft')}
+                data-testid="miniapp-dock-scroll-left"
+                onClick={() => dockRef.current?.scrollBy({ left: -160, behavior: 'smooth' })}
+              >
+                ‹
+              </button>
+            ) : null}
+            {dockCanScrollRight ? (
+              <button
+                type="button"
+                className={clsx(styles.dockFade, styles.dockFadeRight)}
+                aria-label={t('miniAppDockScrollRight')}
+                data-testid="miniapp-dock-scroll-right"
+                onClick={() => dockRef.current?.scrollBy({ left: 160, behavior: 'smooth' })}
+              >
+                ›
+              </button>
+            ) : null}
+          </div>
         </>
       ) : (
-        <MiniAppList activeSessionId={activeSessionId} />
+        <MiniAppDesktop
+          activeSessionId={activeSessionId}
+          onRunInstance={(instanceId) => {
+            setSelectedInstanceId(instanceId)
+            setShowList(false)
+          }}
+        />
       )}
     </aside>
   )
@@ -1004,296 +1343,6 @@ const MiniAppInstanceSlot = ({
             overlayHost
           )
         : null}
-    </div>
-  )
-}
-
-/** 小程序列表 + 预设 + 导入入口 */
-const MiniAppList = ({ activeSessionId }: { activeSessionId: string | null }) => {
-  const t = useTranslate()
-  const apps = useMiniApp((state) => state.apps)
-  const loaded = useMiniApp((state) => state.loaded)
-  const notice = useMiniApp((state) => state.notice)
-  const instances = useMiniApp((state) =>
-    activeSessionId ? state.instances[activeSessionId] : undefined
-  ) ?? EMPTY_INSTANCES
-  const inputRef = useRef<HTMLInputElement>(null)
-  const [importing, setImporting] = useState(false)
-  const [openingPreset, setOpeningPreset] = useState<string | null>(null)
-  const [runningId, setRunningId] = useState<string | null>(null)
-  const [editingId, setEditingId] = useState<string | null>(null)
-  const [editName, setEditName] = useState('')
-  const [editDescription, setEditDescription] = useState('')
-
-  useEffect(() => {
-    if (!loaded) {
-      void loadMiniApps()
-    }
-    return () => setMiniAppNotice(null)
-  }, [loaded])
-
-  const runInActiveSession = async (appId: string): Promise<boolean> => {
-    // 无活跃会话也直接运行：core 会在无活跃会话时自动新建会话并设为 active
-    const result = await runMiniAppInSession(appId, activeSessionId ?? '')
-    if (!result.ok) {
-      setMiniAppNotice({ text: runErrorMessage(result.code, result.message, t), error: true })
-      return false
-    }
-    setMiniAppNotice(null)
-    return true
-  }
-
-  const onFiles = async (files: File[]) => {
-    if (files.length === 0 || importing || openingPreset) {return}
-    setImporting(true)
-    for (const file of files) {
-      const result = await importMiniAppFile(file)
-      if (!result.ok) {
-        setMiniAppNotice({ text: result.message, error: true })
-        continue
-      }
-      if (result.id) {
-        const runResult = await runMiniAppInSession(result.id, activeSessionId ?? '')
-        if (!runResult.ok) {
-          setMiniAppNotice({
-            text: runErrorMessage(runResult.code, runResult.message, t),
-            error: true,
-          })
-        }
-      }
-    }
-    setImporting(false)
-  }
-
-  const onOpenPreset = async (preset: MiniAppPreset) => {
-    if (importing || openingPreset) {return}
-    setOpeningPreset(preset.id)
-    try {
-      const result = await importMiniAppFromText(preset.name, preset.html)
-      if (!result.ok) {
-        setMiniAppNotice({
-          text: t('miniAppPresetFailed', { message: result.message }),
-          error: true,
-        })
-        return
-      }
-      await loadMiniApps()
-      await runInActiveSession(result.record.id)
-    } catch {
-      setMiniAppNotice({
-        text: t('miniAppPresetFailed', { message: t('unknownError') }),
-        error: true,
-      })
-    } finally {
-      setOpeningPreset(null)
-    }
-  }
-
-  const onRunApp = async (appId: string) => {
-    if (runningId) {return}
-    setRunningId(appId)
-    try {
-      await runInActiveSession(appId)
-    } finally {
-      setRunningId(null)
-    }
-  }
-
-  const startEdit = (app: MiniAppMeta) => {
-    setEditingId(app.id)
-    setEditName(app.name)
-    setEditDescription(app.description ?? '')
-    setMiniAppNotice(null)
-  }
-
-  const saveEdit = async () => {
-    if (!editingId) {return}
-    const result = await updateMiniAppMetadata(editingId, {
-      name: editName,
-      description: editDescription,
-    })
-    if (!result.ok) {
-      setMiniAppNotice({ text: result.message, error: true })
-      return
-    }
-    setEditingId(null)
-    // 同步运行中实例 record（名称/描述/注入内容），再刷新列表
-    syncInstanceRecord(result.record.id, result.record)
-    await loadMiniApps()
-    setMiniAppNotice({ text: t('miniAppSavedMeta') })
-  }
-
-  return (
-    <div className={styles.list}>
-      <section className={styles.presets} aria-label={t('miniAppPresetsTitle')} data-testid="miniapp-presets">
-        <p className={styles.sectionTitle}>{t('miniAppPresetsTitle')}</p>
-        <ul className={styles.apps}>
-          {MINI_APP_PRESETS.map((preset) => {
-            const busy = openingPreset === preset.id
-            return (
-              <li key={preset.id} className={styles.presetItem} data-testid={`miniapp-preset-${preset.id}`}>
-                <div className={styles.appInfo}>
-                  <div className={styles.appName}>{preset.name}</div>
-                  <div className={styles.presetDescription}>{preset.description}</div>
-                  <div className={styles.appMeta}>
-                    {t('miniAppActionCount', { count: preset.actionCount })}
-                  </div>
-                </div>
-                <div className={styles.appActions}>
-                  <button
-                    type="button"
-                    className={styles.openButton}
-                    disabled={importing || openingPreset !== null}
-                    onClick={() => void onOpenPreset(preset)}
-                  >
-                    {busy ? <IconLoadingOutline16 /> : null}
-                    {busy ? t('miniAppPresetOpening') : t('miniAppOpen')}
-                  </button>
-                </div>
-              </li>
-            )
-          })}
-        </ul>
-      </section>
-      <div className={styles.intro}>
-        <p className={styles.introTitle}>{t('miniAppIntroTitle')}</p>
-        <p className={styles.introText}>{t('miniAppIntroText')}</p>
-        <button
-          type="button"
-          className={styles.importButton}
-          disabled={importing || openingPreset !== null}
-          onClick={() => inputRef.current?.click()}
-        >
-          {importing ? <IconLoadingOutline16 /> : <IconUploadOutline14 />}
-          {t('miniAppImport')}
-        </button>
-        <input
-          ref={inputRef}
-          type="file"
-          accept=".html,.htm,text/html"
-          hidden
-          onChange={(event) => {
-            void onFiles(Array.from(event.target.files ?? []))
-            event.target.value = ''
-          }}
-        />
-        {notice ? (
-          <div
-            className={clsx(styles.notice, notice.error && styles.noticeError)}
-            role={notice.error ? 'alert' : 'status'}
-            data-testid="miniapp-notice"
-          >
-            {notice.text}
-          </div>
-        ) : null}
-      </div>
-      <p className={styles.sectionTitle}>{t('miniAppMyAppsTitle')}</p>
-      {apps.length === 0 ? (
-        <div className={styles.empty}>{loaded ? t('miniAppEmpty') : t('miniAppLoading')}</div>
-      ) : (
-        <ul className={styles.apps}>
-          {apps.map((app) => {
-            const running = instances.some((instance) => instance.appId === app.id)
-            const editing = editingId === app.id
-            return (
-              <li key={app.id} className={styles.appItem} data-testid="miniapp-app-item">
-                {editing ? (
-                  <div className={styles.editForm}>
-                    <label className={styles.field}>
-                      <span className={styles.fieldLabel}>{t('miniAppNameLabel')}</span>
-                      <input
-                        className={styles.input}
-                        value={editName}
-                        maxLength={64}
-                        data-testid="miniapp-edit-name"
-                        onChange={(event) => setEditName(event.target.value)}
-                      />
-                    </label>
-                    <label className={styles.field}>
-                      <span className={styles.fieldLabel}>{t('miniAppDescriptionLabel')}</span>
-                      <input
-                        className={styles.input}
-                        value={editDescription}
-                        maxLength={500}
-                        data-testid="miniapp-edit-description"
-                        onChange={(event) => setEditDescription(event.target.value)}
-                      />
-                    </label>
-                    <div className={styles.editActions}>
-                      <button
-                        type="button"
-                        className={styles.smallButton}
-                        onClick={() => setEditingId(null)}
-                      >
-                        {t('cancel')}
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.openButton}
-                        data-testid="miniapp-edit-save"
-                        onClick={() => void saveEdit()}
-                      >
-                        {t('miniAppSave')}
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    <div className={styles.appInfo}>
-                      <div className={styles.appName}>{app.name}</div>
-                      {app.description ? (
-                        <div className={styles.presetDescription}>{app.description}</div>
-                      ) : null}
-                      <div className={styles.appMeta}>
-                        {app.actions && app.actions.length > 0
-                          ? t('miniAppActionCount', { count: app.actions.length })
-                          : t('miniAppNoActions')}
-                        {running ? ` · ${t('miniAppRunning')}` : ''}
-                      </div>
-                    </div>
-                    <div className={styles.appActions}>
-                      <button
-                        type="button"
-                        className={styles.smallButton}
-                        aria-label={t('miniAppEditMeta')}
-                        title={t('miniAppEditMeta')}
-                        data-testid="miniapp-edit-button"
-                        onClick={() => startEdit(app)}
-                      >
-                        <IconEditOutline16 />
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.openButton}
-                        disabled={runningId === app.id}
-                        data-testid="miniapp-run-button"
-                        onClick={() => void onRunApp(app.id)}
-                      >
-                        {runningId === app.id ? <IconLoadingOutline16 /> : null}
-                        {runningId === app.id ? t('miniAppPresetOpening') : t('miniAppRun')}
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.smallButton}
-                        aria-label={t('delete')}
-                        title={t('delete')}
-                        data-testid="miniapp-delete-button"
-                        onClick={() => {
-                          void deleteMiniAppById(app.id).then(() => {
-                            setMiniAppNotice({ text: t('miniAppDeleted') })
-                          })
-                        }}
-                      >
-                        <IconCloseOutline16 />
-                      </button>
-                    </div>
-                  </>
-                )}
-              </li>
-            )
-          })}
-        </ul>
-      )}
     </div>
   )
 }

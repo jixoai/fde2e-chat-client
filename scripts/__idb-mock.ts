@@ -59,6 +59,11 @@ const getDatabase = (name: string, version: number): Database => {
 const storeFor = (db: Database, storeName: string): Store => {
   let store = db.stores.get(storeName)
   if (!store) {
+    // 严格模式（探针可置 globalThis.__IDB_MOCK_STRICT__ = true）：模拟真实 IndexedDB ——
+    // 未通过 upgrade/createObjectStore 创建的 store 访问即抛错（防止「缺 createObjectStore 也绿」的假绿）
+    if ((globalThis as { __IDB_MOCK_STRICT__?: unknown }).__IDB_MOCK_STRICT__ === true) {
+      throw new Error(`NotFoundError: object store '${storeName}' does not exist`)
+    }
     store = new Map()
     db.stores.set(storeName, store)
   }
@@ -296,6 +301,21 @@ const openDB = async (
       }
     },
   }
+}
+
+/** 探针诊断：读取某数据库的 opened 版本与 store 列表/记录数 */
+export const __databaseInfo = (name: string): { version: number; stores: string[]; counts: Record<string, number> } | null => {
+  const key = dbKey(name, 0)
+  const db = databases.get(key)
+  if (!db) {
+    return null
+  }
+  const stores = [...db.stores.keys()]
+  const counts: Record<string, number> = {}
+  for (const store of stores) {
+    counts[store] = db.stores.get(store)?.size ?? 0
+  }
+  return { version: db.versions.get('opened') ?? 0, stores, counts }
 }
 
 export { openDB }

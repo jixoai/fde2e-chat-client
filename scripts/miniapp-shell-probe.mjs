@@ -55,6 +55,8 @@ export * as frameHost from '${root}/src/services/miniapp/frameHost.ts'
 export * as panelLayout from '${root}/src/components/miniapp/panelLayout.ts'
 export * as viewport from '${root}/src/app/viewport.ts'
 export * as contextUsage from '${root}/src/services/chat/contextUsage.ts'
+export * as dockOrder from '${root}/src/components/miniapp/dockOrder.ts'
+export * as iconValidate from '${root}/src/services/miniapp/iconGen/validate.ts'
 `
 )
 
@@ -124,7 +126,8 @@ globalThis.__API_ORIGIN__ = 'https://fde2e.test'
 globalThis.__CHAT_CONFIG_URL__ = ''
 
 const mod = requireProbe(path.join(outDir, 'probe.cjs'))
-const { chatStore, host, registry, runtime, bridge, miniappTools, manager, lintBridge, storage, config, hive, idbMock, frameHost, panelLayout, viewport, contextUsage } = mod
+const { chatStore, host, registry, runtime, bridge, miniappTools, manager, lintBridge, storage, config, hive, idbMock, frameHost, panelLayout, viewport, contextUsage, dockOrder, iconValidate } = mod
+void iconValidate
 void bridge
 void miniappTools
 void storage
@@ -734,7 +737,7 @@ const HTML_EDIT = `<!doctype html>
   }
   const summaries = registry.getToolSummaries({ forIframe: true, appId: 'html-any' })
   assert.ok(summaries.every((t) => t.source === 'html' || t.source === 'app'), 'iframe only sees html/app tools')
-  for (const tool of ['miniapp_read_metadata', 'miniapp_read_lines', 'miniapp_replace', 'miniapp_insert', 'miniapp_append', 'miniapp_screenshot', 'miniapp_suspend', 'miniapp_resume']) {
+  for (const tool of ['miniapp_read_metadata', 'miniapp_read_lines', 'miniapp_replace', 'miniapp_insert', 'miniapp_append', 'miniapp_screenshot', 'miniapp_set_icon', 'miniapp_generate_icon', 'miniapp_suspend', 'miniapp_resume']) {
     assert.ok(!summaries.some((t) => t.name === tool), `${tool} hidden from iframe listTools`)
     const outcome = await registry.executeTool(tool, { id: 'x', instanceId: 'x' }, { iframe: true, instanceId: 'i' })
     assert.equal(outcome.ok, false)
@@ -769,6 +772,8 @@ const HTML_EDIT = `<!doctype html>
   assert.ok(panel.includes('createPortal'), 'session picker/overlay use portal (outside overflow-hidden panel)')
   assert.ok(panel.includes('state.focusedInstanceId'), 'panel subscribes to reactive focusedInstanceId (miniapp_run activation selects tab)')
   assert.ok(panel.includes('setSelectedInstanceId(focusedInstanceId)'), 'panel selects the externally focused tab')
+  const registrySrcStatic = readFileSync(path.join(root, 'src/services/webmcp/registry.ts'), 'utf8')
+  assert.ok(!registrySrcStatic.includes('defaultIframeCallable') && !registrySrcStatic.includes('inferIframeCallable'), 'registry iframe callable single source')
   const hostSrcStatic = readFileSync(path.join(root, 'src/services/miniapp/host.ts'), 'utf8')
   assert.ok(hostSrcStatic.includes('activateMiniAppSessionPanel') && hostSrcStatic.includes('setMiniAppPanelOpen(true)') && hostSrcStatic.includes('selectSession('), 'activation API opens panel + selects target session')
   assert.ok(managerTools.includes('activateMiniAppSessionPanel(result.instanceId, result.sessionId)'), 'miniapp_run calls activation after successful run')
@@ -813,10 +818,10 @@ const HTML_EDIT = `<!doctype html>
     assert.ok(zh.includes(key) && en.includes(key), `i18n key ${key} present in zh+en`)
   }
   // 工具名清单含新增工具
-  for (const name of ['miniapp_read_metadata', 'miniapp_read_lines', 'miniapp_replace', 'miniapp_insert', 'miniapp_append', 'miniapp_screenshot', 'miniapp_suspend', 'miniapp_resume']) {
+  for (const name of ['miniapp_read_metadata', 'miniapp_read_lines', 'miniapp_replace', 'miniapp_insert', 'miniapp_append', 'miniapp_screenshot', 'miniapp_set_icon', 'miniapp_generate_icon', 'miniapp_suspend', 'miniapp_resume']) {
     assert.ok(manager.MINIAPP_MANAGER_TOOL_NAMES.includes(name), `MINIAPP_MANAGER_TOOL_NAMES missing ${name}`)
   }
-  assert.equal(manager.MINIAPP_MANAGER_TOOL_NAMES.length, 16, 'MINIAPP_MANAGER_TOOL_NAMES = 16 (14 + suspend/resume)')
+  assert.equal(manager.MINIAPP_MANAGER_TOOL_NAMES.length, 18, 'MINIAPP_MANAGER_TOOL_NAMES = 18 (14 + suspend/resume + set_icon/generate_icon)')
   // 挂起槽位 testid / CSS 静态断言
   for (const id of ['miniapp-suspended', 'miniapp-resume-button', 'miniapp-tab-suspended-dot', 'miniapp-suspend-button', 'miniapp-tab-suspend', 'miniapp-split-suspend']) {
     assert.ok(panel.includes(`"${id}"`), `MiniAppPanel missing suspended testid ${id}`)
@@ -1708,7 +1713,116 @@ const HTML_EDIT = `<!doctype html>
 }
 
 // ===========================================================================
-// 10. Owner 2026-12-31：miniapp_suspend / miniapp_resume WebMCP 工具（无 DOM/无截图 fallback）
+// 11. Dock 排序纯函数 + 图标模型存取 + 预设懒加载元数据
+// ===========================================================================
+{
+  // 10a. moveDockItem：插入语义；越界/非法返回原顺序副本
+  assert.deepEqual(dockOrder.moveDockItem(['A', 'B', 'C'], 0, 2), ['B', 'C', 'A'], 'A 移到末尾 → B,C,A')
+  assert.deepEqual(dockOrder.moveDockItem(['A', 'B', 'C'], 2, 0), ['C', 'A', 'B'], 'C 移到开头')
+  assert.deepEqual(dockOrder.moveDockItem(['A', 'B', 'C'], 1, 1), ['A', 'B', 'C'], '原位不动')
+  assert.deepEqual(dockOrder.moveDockItem(['A', 'B'], 0, 5), ['A', 'B'], '越界返回原顺序')
+  assert.deepEqual(dockOrder.moveDockItem(['A', 'B'], -1, 0), ['A', 'B'], '负数越界')
+  assert.deepEqual(dockOrder.moveDockItem([], 0, 0), [], '空数组')
+  // 10b. sortDockInstances：持久化顺序优先，新实例追加尾，稳定
+  const inst = (appId) => ({ appId, instanceId: `i-${appId}` })
+  const list = [inst('A'), inst('B'), inst('C')]
+  assert.deepEqual(dockOrder.sortDockInstances(list, []).map((x) => x.appId), ['A', 'B', 'C'], '无持久化 → 加入顺序')
+  assert.deepEqual(dockOrder.sortDockInstances(list, ['C', 'A', 'B']).map((x) => x.appId), ['C', 'A', 'B'], '按持久化排序')
+  assert.deepEqual(dockOrder.sortDockInstances([...list, inst('D')], ['C', 'A', 'B']).map((x) => x.appId), ['C', 'A', 'B', 'D'], '新实例追加末尾')
+  assert.deepEqual(dockOrder.sortDockInstances(list, ['X', 'C']).map((x) => x.appId), ['C', 'A', 'B'], '未知持久化项忽略')
+  // 10c. parseDockOrder / read / write localStorage
+  assert.deepEqual(dockOrder.parseDockOrder('["B","A","B","","x",3]'), ['B', 'A', 'x'], '非法/重复项过滤')
+  assert.deepEqual(dockOrder.parseDockOrder('not json'), [])
+  assert.deepEqual(dockOrder.parseDockOrder(null), [])
+  localStorage.removeItem(dockOrder.MINIAPP_DOCK_ORDER_KEY)
+  assert.deepEqual(dockOrder.readDockOrder(), [], 'unset → []')
+  dockOrder.writeDockOrder(['C', 'A', 'B'])
+  assert.equal(localStorage.getItem(dockOrder.MINIAPP_DOCK_ORDER_KEY), '["C","A","B"]')
+  assert.deepEqual(dockOrder.readDockOrder(), ['C', 'A', 'B'])
+  dockOrder.writeDockOrder([])
+  assert.deepEqual(dockOrder.readDockOrder(), [])
+  // 10d. scrollDirections（可滚动方向）
+  assert.deepEqual(dockOrder.scrollDirections({ scrollLeft: 0, scrollWidth: 300, clientWidth: 300 }), { canScrollLeft: false, canScrollRight: false }, '无溢出')
+  assert.deepEqual(dockOrder.scrollDirections({ scrollLeft: 0, scrollWidth: 600, clientWidth: 300 }), { canScrollLeft: false, canScrollRight: true }, '最左 → 可右滚')
+  assert.deepEqual(dockOrder.scrollDirections({ scrollLeft: 150, scrollWidth: 600, clientWidth: 300 }), { canScrollLeft: true, canScrollRight: true }, '中间 → 两侧')
+  assert.deepEqual(dockOrder.scrollDirections({ scrollLeft: 300, scrollWidth: 600, clientWidth: 300 }), { canScrollLeft: true, canScrollRight: false }, '最右 → 可左滚')
+  // 10e. 图标模型存取（storage v2）：updateMiniAppIcon + 旧记录无 icon
+  const created = await storage.importMiniAppFromText('dock-icon-app', '<!doctype html><html><body><p>dock icon probe</p></body></html>', {
+    icon: {
+      generator: 'vitro-web',
+      version: 1,
+      layers: [
+        { id: 'bg', kind: 'background', fill: { from: '#111111', to: '#333333', angle: 90 } },
+        { id: 'g', kind: 'path', d: 'M0 0 L10 10', viewBox: '0 0 24 24', stroke: '#fff', glass: { specular: 0.5 } },
+      ],
+    },
+  })
+  assert.equal(created.ok, true, 'import with options.icon')
+  const iconId = created.record.id
+  assert.equal(created.record.icon?.layers.length, 2)
+  const png = 'data:image/png;base64,' + 'B'.repeat(100)
+  const updated = await storage.updateMiniAppIcon(iconId, created.record.icon, png)
+  assert.equal(updated.ok, true)
+  assert.equal((await storage.getMiniApp(iconId))?.icon?.png, png)
+  assert.equal((await storage.updateMiniAppIcon(iconId, { generator: 'vitro-web', version: 1, layers: [] })).code, 'E_VALIDATION')
+  assert.equal((await storage.updateMiniAppIcon('html-missing', created.record.icon, png)).code, 'MINIAPP_NOT_FOUND')
+  // 旧记录无 icon：导入无 icon 记录，读取 meta 无 icon 不崩溃
+  const old = await storage.importMiniAppFromText('legacy-no-icon', '<!doctype html><html><body><p>legacy</p></body></html>')
+  assert.equal(old.ok, true)
+  assert.equal(old.record.icon, undefined)
+  const metas = await storage.listMiniApps()
+  assert.ok(metas.some((item) => item.id === old.record.id && item.icon === undefined))
+  // 10f. 静态断言：MiniAppPanel 底部 dock（无顶部 tabs / 仅图标 / dock testid / 排序/溢出/data-can-scroll）
+  const panelSrc = readFileSync(path.join(root, 'src/components/miniapp/MiniAppPanel.tsx'), 'utf8')
+  const panelCss = readFileSync(path.join(root, 'src/components/miniapp/MiniAppPanel.module.css'), 'utf8')
+  assert.ok(panelSrc.includes('data-testid="miniapp-dock"'), 'bottom dock testid')
+  assert.ok(!/className=\{styles\.tabs\}/.test(panelSrc), 'no top tabs')
+  assert.ok(panelSrc.includes('role="tablist"') && panelSrc.includes('styles.dockScroller'), 'role=tablist moved to dock scroller')
+  assert.ok(panelSrc.includes('dockCanScrollLeft') && panelSrc.includes('dockCanScrollRight') && panelSrc.includes('data-can-scroll-left'), 'scroll direction attributes')
+  assert.ok(panelSrc.includes('maskImage') && panelSrc.includes('linear-gradient(to right'), 'MagicUI style edge mask')
+  assert.ok(panelSrc.includes('readDockOrder') && panelSrc.includes('writeDockOrder') && panelSrc.includes('sortDockInstances'), 'dock order persistence wired')
+  assert.ok(panelSrc.includes('setTimeout(') && panelSrc.includes('500'), 'long-press 500ms drag')
+  assert.ok(panelSrc.includes('onPointerMove') && panelSrc.includes('onPointerUp'), 'pointer drag reorder')
+  assert.ok(panelSrc.includes("event.altKey") && panelSrc.includes('ArrowLeft'), 'keyboard Alt+Arrow reorder')
+  assert.ok(panelCss.includes('scrollbar-width: none') && panelCss.includes('::-webkit-scrollbar'), 'hidden scrollbar')
+  assert.ok(panelCss.includes('@media (hover: none)'), 'mobile hover close affordance')
+  const desktopSrc = readFileSync(path.join(root, 'src/components/miniapp/MiniAppDesktop.tsx'), 'utf8')
+  assert.ok(desktopSrc.includes('data-testid="miniapp-desktop"'), 'desktop testid')
+  assert.ok(desktopSrc.includes('grid-template-columns') === false && readFileSync(path.join(root, 'src/components/miniapp/MiniAppDesktop.module.css'), 'utf8').includes('repeat(auto-fill, minmax(76px, 1fr))'), 'desktop grid CSS')
+  assert.ok(desktopSrc.includes('preloadAllPresets'), 'desktop schedules preloadAllPresets')
+  assert.ok(desktopSrc.includes('cancelPreload') && desktopSrc.includes('loadPresetHtml'), 'desktop cancels preload on unmount + loadPresetHtml')
+  assert.ok(panelSrc.includes('cancelPreload') || panelSrc.includes('preloadAllPresets'), 'panel cancels preload on effect cleanup')
+  assert.ok(desktopSrc.includes('loadError') && desktopSrc.includes('miniapp-desktop-error') && desktopSrc.includes('miniapp-desktop-retry'), 'desktop load error state + retry')
+  assert.ok(desktopSrc.includes('longPressedRef') && desktopSrc.includes('onRunClick'), 'desktop long-press suppresses click run')
+  assert.ok(panelSrc.includes("window.addEventListener('pointerup'"), 'dock drag window pointerup fallback')
+  assert.ok(panelSrc.includes('const targetEl = event.currentTarget'), 'dock capture target saved before timeout')
+  // P1-A：兜底图标必须靠 border-radius 可见；CSS clip-path: path() 是 1024 本地坐标、不随元素尺寸缩放，会整个裁掉小图标
+  const appIconCss = readFileSync(path.join(root, 'src/components/miniapp/AppIcon.module.css'), 'utf8')
+  const fallbackRule = appIconCss.match(/\.fallback\s*\{[^}]*\}/)?.[0] ?? ''
+  assert.ok(/border-radius:\s*22%/.test(appIconCss), 'AppIcon border-radius 22% fallback（.icon/.fallback 圆角兜底）')
+  assert.ok(/border-radius:\s*0/.test(appIconCss) === false, 'AppIcon 不得把兜底圆角置 0')
+  assert.ok(fallbackRule.includes('border-radius: 22%'), '.fallback 规则含 border-radius: 22%')
+  assert.ok(appIconCss.includes('clip-path: path(') === false, 'AppIcon 不得用 1024 本地坐标 clip-path: path( 裁剪小图标')
+  assert.ok(appIconCss.includes('--squircle-clip') === false, 'AppIcon 不得保留无效的 --squircle-clip 变量')
+  const appIconTsx = readFileSync(path.join(root, 'src/components/miniapp/AppIcon.tsx'), 'utf8')
+  assert.ok(appIconTsx.includes('squirclePathD(1024)') && appIconTsx.includes('viewBox="0 0 1024 1024"'), '兜底 squircle 轮廓由内联 SVG（viewBox 缩放）负责')
+  assert.ok(appIconTsx.includes("data-fallback={icon ? 'rendering' : 'default'}"), 'AppIcon data-fallback 标记')
+  assert.ok(readFileSync(path.join(root, 'src/components/miniapp/IconDesigner.tsx'), 'utf8').includes('validatePathData'), 'IconDesigner path validation')
+  assert.ok(desktopSrc.includes('<AppIcon'), 'desktop uses AppIcon')
+  // AppIcon + IconDesigner 静态断言
+  const appIconSrc = readFileSync(path.join(root, 'src/components/miniapp/AppIcon.tsx'), 'utf8')
+  assert.ok(appIconSrc.includes('renderIconToPng') && appIconSrc.includes('defaultIconForName'), 'AppIcon renders on demand + default')
+  const designerSrc = readFileSync(path.join(root, 'src/components/miniapp/IconDesigner.tsx'), 'utf8')
+  assert.ok(designerSrc.includes('updateMiniAppIcon') && designerSrc.includes('loadKubaiPath') && designerSrc.includes('searchKubaiIcons'), 'IconDesigner kubai search + save')
+  assert.ok(designerSrc.includes('data-testid="icon-designer-preview"'), 'IconDesigner preview canvas testid')
+  // MINIAPP.md 工具计数/图标说明
+  const miniappMd = readFileSync(path.join(root, 'MINIAPP.md'), 'utf8')
+  assert.ok(miniappMd.includes('miniapp_set_icon') && miniappMd.includes('miniapp_generate_icon'), 'MINIAPP.md documents new icon tools')
+  console.log('OK 11: Dock 排序纯函数（move/sort/persist/scroll）+ 图标存取 + 面板/桌面/设计器静态断言')
+}
+
+
+// 12. Owner 2026-12-31：miniapp_suspend / miniapp_resume WebMCP 工具（无 DOM/无截图 fallback）
 // ===========================================================================
 {
   // 建一个纯 Node 环境（无 DOM）会话用于工具面挂起/恢复测试
@@ -1870,8 +1984,8 @@ const HTML_EDIT = `<!doctype html>
   assert.equal(host.getOpenMiniApp(), null, 'P2-3: no mirror for suspended-only session')
   host.stopAllMiniApps()
   host.setActiveMiniAppSession(null)
-  console.log('OK 10: miniapp_suspend/miniapp_resume 工具面（suspended 状态、list_running、幂等恢复、stop 移除、未知实例错误、挂起占槽位）')
+  console.log('OK 12: miniapp_suspend/miniapp_resume 工具面（suspended 状态、list_running、幂等恢复、stop 移除、未知实例错误、挂起占槽位）')
 }
 
-console.log('PROBE PASS: miniapp-shell（env/screenshot 协议 + 编辑工具 + lint 自动返回 + iframe 白名单 + 移动端 shell 静态 + 截屏临时显示 + 面板 resize/并排 + 挂起/恢复）全部通过')
+console.log('PROBE PASS: miniapp-shell（env/screenshot 协议 + 编辑工具 + lint 自动返回 + iframe 白名单 + 移动端 shell 静态 + 截屏临时显示 + 面板 resize/并排 + Dock/桌面/设计器/图标 + 挂起/恢复）全部通过')
 process.exit(0)

@@ -136,6 +136,8 @@ type MiniAppState = {
   state: unknown
   /** 最近一次操作提示（导入/打开/删除反馈） */
   notice: { text: string; error?: boolean } | null
+  /** 列表加载失败信息（IndexedDB 读取异常；null=无错误） */
+  loadError: string | null
   /** 最近聚焦的运行实例（响应式镜像；面板据此选中 tab；与模块内 lastFocusedInstanceId 同步） */
   focusedInstanceId: string | null
   /**
@@ -163,6 +165,7 @@ export const useMiniApp = create<MiniAppState>(() => ({
   instances: {},
   ...LEGACY_CLOSED,
   notice: null,
+  loadError: null,
   focusedInstanceId: null,
   focusNonce: 0,
 }))
@@ -172,9 +175,16 @@ export const setMiniAppPanelOpen = (open: boolean) => useMiniApp.setState({ pane
 export const loadMiniApps = async (): Promise<void> => {
   try {
     const apps = await listMiniApps()
-    useMiniApp.setState({ apps, loaded: true })
-  } catch {
-    useMiniApp.setState({ apps: [], loaded: true })
+    useMiniApp.setState({ apps, loaded: true, loadError: null })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    // 不丢弃已有 apps（若之前加载成功）：已有列表时后续刷新失败不遮挡列表（loadError 留空，
+    // 仅在列表为空时才进入桌面错误态）；列表从未加载成功且为空时保留错误供 UI 显示与重试。
+    useMiniApp.setState((state) => ({
+      apps: state.apps,
+      loaded: true,
+      loadError: state.apps.length > 0 ? null : message || 'load_failed',
+    }))
   }
 }
 

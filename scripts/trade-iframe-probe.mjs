@@ -376,7 +376,7 @@ assert.equal(host.getRunningInstances('session-limit').length, 0)
   const iframeTools = await iframeWindow.FDE2E_WEBMCP.listTools()
   assert.equal(iframeTools.filter((t) => t.source === 'html').length, 7, '7 html_* tools')
   assert.ok(iframeTools.every((t) => t.source === 'html' || t.source === 'app'), 'only html/app tools visible')
-  for (const hidden of ['probe_echo', 'trade_browse_products', 'trade_order_decrypt', 'trade_create_product', 'trade_list_orders', 'trade_list_ledger', 'someevents_sub', 'someevents_query_sub', 'someevents_list', 'someevents_unsub', 'miniapp_list', 'miniapp_delete', 'miniapp_get', 'miniapp_create', 'miniapp_update', 'miniapp_run', 'miniapp_stop', 'miniapp_list_running', 'session_list', 'session_send_message', 'session_stop', 'session_set_background', 'session_request_user_input', 'contacts_list', 'contacts_get', 'contacts_add', 'contacts_remove', 'contacts_my_card', 'contacts_pending', 'contacts_accept', 'contacts_reject', 'dm_list_threads', 'dm_get_messages', 'dm_send_message', 'dm_send_miniapp', 'dm_mark_read', 'dm_edit_message', 'dm_delete_message', 'dm_recall_message', 'dm_retry_message', 'dm_get_status']) {
+  for (const hidden of ['probe_echo', 'trade_browse_products', 'trade_order_decrypt', 'trade_create_product', 'trade_list_orders', 'trade_list_ledger', 'someevents_sub', 'someevents_query_sub', 'someevents_list', 'someevents_unsub', 'miniapp_list', 'miniapp_delete', 'miniapp_get', 'miniapp_create', 'miniapp_update', 'miniapp_run', 'miniapp_stop', 'miniapp_list_running', 'miniapp_set_icon', 'miniapp_generate_icon', 'session_list', 'session_send_message', 'session_stop', 'session_set_background', 'session_request_user_input', 'contacts_list', 'contacts_get', 'contacts_add', 'contacts_remove', 'contacts_my_card', 'contacts_pending', 'contacts_accept', 'contacts_reject', 'dm_list_threads', 'dm_get_messages', 'dm_send_message', 'dm_send_miniapp', 'dm_mark_read', 'dm_edit_message', 'dm_delete_message', 'dm_recall_message', 'dm_retry_message', 'dm_get_status']) {
     assert.ok(!iframeTools.some((t) => t.name === hidden), `${hidden} must not be visible to iframe`)
   }
   const callRaw = (name, args = {}) => new Promise((resolve) => {
@@ -398,7 +398,7 @@ assert.equal(host.getRunningInstances('session-limit').length, 0)
     'trade_lookup_user', 'trade_get_user', 'trade_unlock', 'trade_cancel_intent', 'trade_get_intent',
     'trade_list_products', 'trade_get_product', 'trade_order_deliver', 'trade_initiate_payment',
     'someevents_query_sub', 'someevents_list', 'someevents_unsub', 'someevents_sub', 'someevents_publish',
-    'miniapp_list', 'miniapp_get', 'miniapp_create', 'miniapp_update', 'miniapp_delete', 'miniapp_run', 'miniapp_stop', 'miniapp_list_running',
+    'miniapp_list', 'miniapp_get', 'miniapp_create', 'miniapp_update', 'miniapp_delete', 'miniapp_run', 'miniapp_stop', 'miniapp_list_running', 'miniapp_set_icon', 'miniapp_generate_icon',
     'session_list', 'session_send_message', 'session_stop', 'session_set_background', 'session_request_user_input',
     'contacts_list', 'contacts_get', 'contacts_add', 'contacts_remove', 'contacts_my_card',
     'contacts_pending', 'contacts_accept', 'contacts_reject',
