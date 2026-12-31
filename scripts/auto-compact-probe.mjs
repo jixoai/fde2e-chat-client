@@ -1723,7 +1723,7 @@ const footnote = (session) => session.messages.map((m) => m.content ?? m.blocks?
   for (const name of ['channels', 'hostRoutes']) {
     assert.equal(created.has(name), true, `v14 upgrade creates ${name}`)
   }
-  assert.equal(keyPaths.get('channels'), 'channelId', 'channels uses keyPath channelId')
+  assert.equal(keyPaths.get('channels'), 'key', 'channels uses keyPath key (account-scoped `${accountId}|${channelId}`)')
   assert.equal(keyPaths.get('hostRoutes'), 'key', 'hostRoutes uses keyPath key')
   for (const name of ['sessions', 'files', 'sessionsStaging', 'filesStaging', 'sessionSummaries', 'products', 'orders', 'deliveries', 'goodsKeys']) {
     assert.equal(created.has(name), true, `v14 upgrade keeps ${name}`)
@@ -1736,24 +1736,54 @@ const footnote = (session) => session.messages.map((m) => m.content ?? m.blocks?
   const spy = { ...fakeDb, createObjectStore: (n, o) => { createdCalls += 1; return fakeDb.createObjectStore(n, o) } }
   schemaMod.ensureChatDemoSchema(spy, fakeTx)
   assert.equal(createdCalls, 0, 'ensureChatDemoSchema idempotent on fully migrated store set')
-  // simulate v12 DB opened through real db.openDB: v14 schema creates chunk/trade/channel/host stores
-  const probeDb = await idbMock.openDB('chat-demo', 13, {
-    upgrade(udb, _oldVersion, _newVersion, tx) {
-      schemaMod.ensureChatDemoSchema(udb, tx)
-    },
-  })
-  for (const name of ['sessionChunks', 'messageIndex', 'sessionCompactions', 'products', 'orders', 'deliveries', 'goodsKeys', 'sessionSummaries', 'sessions', 'files', 'sessionsStaging', 'filesStaging', 'channels', 'hostRoutes']) {
-    assert.equal(probeDb.objectStoreNames.contains(name), true, `openDB v14 upgrade creates ${name}`)
+  // P2-7：真正构造「只含旧 store 的纯 v13 DB」→ open v14 必须触发 upgrade（用独立 __IDB_CLIENT__ 隔离库，避免共享库已是 14 导致跳过）
+  {
+    const prevClient = globalThis.__IDB_CLIENT__
+    globalThis.__IDB_CLIENT__ = 'v13-pure-upgrade-probe'
+    try {
+      const V13_STORES = ['sessions', 'files', 'sessionsStaging', 'filesStaging', 'sessionSummaries', 'products', 'orders', 'deliveries', 'goodsKeys', 'sessionChunks', 'messageIndex', 'sessionCompactions']
+      const pureV13 = await idbMock.openDB('chat-demo', 13, {
+        upgrade(udb) {
+          const kp = { sessions: 'id', files: 'id', sessionsStaging: 'id', filesStaging: 'id', sessionSummaries: 'id', products: 'id', orders: 'id', deliveries: 'orderId', goodsKeys: 'accountId', sessionChunks: 'key', messageIndex: 'key', sessionCompactions: 'key' }
+          for (const n of V13_STORES) {
+            if (!udb.objectStoreNames.contains(n)) udb.createObjectStore(n, { keyPath: kp[n] })
+          }
+        },
+      })
+      assert.equal(pureV13.objectStoreNames.contains('channels'), false, 'P2-7: pure v13 DB has no channels store')
+      assert.equal(pureV13.objectStoreNames.contains('hostRoutes'), false, 'P2-7: pure v13 DB has no hostRoutes store')
+      await pureV13.put('products', { id: 'p-v13', name: 'kept' })
+      await pureV13.put('orders', { id: 'ord-v13', status: 'paid' })
+      let upgradeCalls = 0
+      let seenOldVersion = null
+      const upgraded = await idbMock.openDB('chat-demo', 14, {
+        upgrade(udb, oldVersion, _newVersion, tx) {
+          upgradeCalls += 1
+          seenOldVersion = oldVersion
+          schemaMod.ensureChatDemoSchema(udb, tx)
+        },
+      })
+      assert.equal(upgradeCalls, 1, 'P2-7: v14 open triggers upgrade exactly once on pure v13 DB')
+      assert.equal(seenOldVersion, 13, 'P2-7: upgrade oldVersion is 13 (not skipped)')
+      for (const name of [...V13_STORES, 'channels', 'hostRoutes']) {
+        assert.equal(upgraded.objectStoreNames.contains(name), true, `openDB v14 upgrade keeps/creates ${name}`)
+      }
+      assert.equal((await upgraded.get('products', 'p-v13'))?.name, 'kept', 'P2-7: v13 products survive real v14 upgrade')
+      assert.equal((await upgraded.get('orders', 'ord-v13'))?.status, 'paid', 'P2-7: v13 orders survive real v14 upgrade')
+      // 新 store 可写（按账号 key）
+      await upgraded.put('channels', { key: 'acc|chan-v14', accountId: 'acc', channelId: 'chan-v14', signPubKey: 'pub', wrappedSignSecretKey: 'w', createdAt: '2026', updatedAt: '2026' })
+      await upgraded.put('hostRoutes', { key: 'acc|GET /status', accountId: 'acc', method: 'GET', path: '/status', status: 200, headers: {}, body: { ok: true }, createdAt: '2026', updatedAt: '2026' })
+      assert.equal((await upgraded.get('channels', 'acc|chan-v14'))?.channelId, 'chan-v14', 'channels store writable after v14 upgrade')
+      assert.equal((await upgraded.get('hostRoutes', 'acc|GET /status'))?.path, '/status', 'hostRoutes store writable after v14 upgrade')
+      // 二次 open v14 不再 upgrade（同版本不重复触发）
+      let secondUpgrade = 0
+      await idbMock.openDB('chat-demo', 14, { upgrade() { secondUpgrade += 1 } })
+      assert.equal(secondUpgrade, 0, 'P2-7: same-version re-open does not re-run upgrade')
+    } finally {
+      globalThis.__IDB_CLIENT__ = prevClient
+    }
   }
-  // v13 已有数据经 v14 升级不丢：旧 store 数据保留、新 store 可写
-  await probeDb.put('products', { id: 'p-v13', name: 'kept' })
-  await probeDb.put('channels', { channelId: 'chan-v14', signPubKey: 'pub', wrappedSignSecretKey: 'w', createdAt: '2026', updatedAt: '2026' })
-  await probeDb.put('hostRoutes', { key: 'GET /status', method: 'GET', path: '/status', status: 200, headers: {}, body: { ok: true }, createdAt: '2026', updatedAt: '2026' })
-  const afterV14 = await idbMock.openDB('chat-demo', 14, {})
-  assert.equal((await afterV14.get('products', 'p-v13'))?.name, 'kept', 'v13 products survive v14 upgrade')
-  assert.equal((await afterV14.get('channels', 'chan-v14'))?.channelId, 'chan-v14', 'channels store writable after v14 upgrade')
-  assert.equal((await afterV14.get('hostRoutes', 'GET /status'))?.path, '/status', 'hostRoutes store writable after v14 upgrade')
-  console.log('OK 8: v13->v14 schema union upgrade (chunk/compaction/trade + channels/hostRoutes stores, old data preserved, idempotent)')
+  console.log('OK 8: pure v13->v14 schema upgrade (real upgrade triggered, old data preserved, channels/hostRoutes created, idempotent)')
 }
 
 function chatHelpersReset() {}

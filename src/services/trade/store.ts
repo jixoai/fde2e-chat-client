@@ -980,6 +980,33 @@ const rewrapLocalSecrets = async (
     }
   }
 
+  // 2c) 本地频道签名私钥（channels store；按账号过滤；缺失/无包裹的监听记录跳过）
+  try {
+    const commChannels = await import('../comm/channels.js')
+    const channelRecords = await commChannels.listLocalChannels()
+    for (const record of channelRecords) {
+      if (!record.wrappedSignSecretKey || !record.signPubKey) {
+        continue
+      }
+      const signRaw = await unwrapSecret(oldKek, record.wrappedSignSecretKey)
+      pendingWrites.push(async () => {
+        const matched = (await commChannels.listLocalChannels()).find((item) => item.channelId === record.channelId)
+        if (!matched || !matched.wrappedSignSecretKey) {
+          return
+        }
+        const wrappedSignSecretKey = await wrapSecret(newKek, signRaw)
+        const { localPutChannel } = await import('../comm/commDb.js')
+        await localPutChannel({
+          ...matched,
+          wrappedSignSecretKey,
+          updatedAt: new Date().toISOString(),
+        })
+      })
+    }
+  } catch {
+    // 无 comm/未登录/无 channels store 时忽略
+  }
+
   // 3) 订单临时私钥（仅当前账号的买家订单）
   const orders = (await localListOrders()).filter((order) => order.buyerAccountId === accountId)
   for (const order of orders) {

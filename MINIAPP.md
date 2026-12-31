@@ -502,14 +502,36 @@ never restricted by the iframe whitelist):
     Zero-storage v1 removed the old trade
     key/event tools (`trade_register_key`/`trade_rotate_key`/`trade_subscribe`/
     `trade_query_subscriptions`/`trade_unsubscribe`/`trade_publish`).
-  - `channel_*`/`host_*` are local channel identity + subdomain routes: `channel_create`
-    (random ML-DSA-65 identity, KEK-wrapped at rest in IndexedDB `channels`; requires
-    unlocked trade password → `TRADE_LOCKED`), `channel_set_allowlist` (owner-signed
-    `channel.settings` frame + local allow persistence), inbound `channel.frame` pipeline
-    (verify → local allow → `(signPubKey, seq)` dedupe → bounded recent), and
-    `hostRoutes` static routes served by the fallback `/*` host dispatcher (below
-    `/goods/`, CORS no-cookie). `host_invoke` self-tests a registered host handler
-    locally without network.
+  - `channel_*`/`host_*` are **account-scoped** local channel identity/listening state + subdomain routes:
+    - `channel_create` (random ML-DSA-65 identity, KEK-wrapped at rest in IndexedDB `channels`,
+      key `${accountId}|${channelId}`; requires unlocked trade password → `TRADE_LOCKED`; `label` ≤128).
+      Records survive trade-password rotation (`rotateTradePassword` rewraps `wrappedSignSecretKey`).
+    - `channel.settings` `allow` is a **listener public-key whitelist** (ML-DSA-65 base64url, ≤256 entries):
+      when a receiver's local allow is non-empty, an ordinary inbound frame is accepted only if at least one
+      of the receiver's own listener public keys (all contact pairing `ownSignPub` for the current account
+      + the account's local channel `signPubKey`s) is in `allow`; empty/absent allow = unrestricted.
+      Only the channel owner (frame `signPubKey` derives back to `channel`) may publish settings; settings
+      frames bypass the allow filter. Inbound settings frames are checked after `(signPubKey, seq)` dedupe,
+      require payload `ts` within ±5 minutes, and require strictly increasing `seq` per channel
+      (`lastSettingsSeq`, persisted — replays are rejected even after reload). Allow/lastSettingsSeq are
+      persisted for non-local subscribed channels too (per account) and restored before the first frame is
+      evaluated after `hello.ok`/reload (fail-closed while loading).
+    - Inbound `channel.frame` pipeline: verify (`rawPayload` bytes preferred; duplicate top-level keys use
+      last occurrence, matching JSON.parse) → owner settings (dedupe/ts/seq) or listener allow → bounded
+      `(signPubKey, seq)` dedupe (512/channel) → bounded recent (100/account) → listeners.
+    - `hostRoutes` static routes are per-account (`${accountId}|<METHOD> <path>`); the fallback `/*` host
+      dispatcher serves only `ctx.accountId`'s own routes (below `/goods/`, CORS `*`/`Vary: Origin`/
+      `Cache-Control: no-store`, no cookies, 404 otherwise). Validation: path must start with `/`, ASCII safe
+      charset `[A-Za-z0-9-._~/$]`, ≤256, no `..`/`?`/`#`/`//`/`%`/`\`/whitespace/control chars; reserved
+      `/goods` and `/goods/...` prefixes rejected (`host_invoke` may still call builtin `/goods*`); method
+      GET/POST/OPTIONS; status 100..599; custom headers must be valid names without CR/LF/control chars and
+      cannot override reserved headers (`access-control-*`, `vary`, `cache-control`, `content-type`,
+      `set-cookie`, CSP, X-Frame-Options, etc.); body JSON ≤64KB (strictly validated, not written on error).
+      `host_invoke` self-tests a registered host handler locally without network, reusing the same path/
+      method/header checks and ≤1MiB request body cap. `comm`-source tools are force-non-iframe-callable
+      regardless of explicit `iframeCallable: true`.
+    - Account switch/logout (`stopComm`/`startCommBridge` token change) clears runtime allow/dedupe/recent/
+      subscriptions; same `chat-demo` DB records are isolated by `accountId` (old accountless records ignored).
 
 ### Cross-session inbox (`session:inbox`)
 

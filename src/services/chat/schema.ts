@@ -81,26 +81,38 @@ export type LocalDeliveryRecord = {
   receivedAt: number
 }
 
-/** 本地频道身份（随机 ML-DSA-65 签名密钥对；私钥交易密码 KEK 包裹存本机） */
+/**
+ * 本地频道身份 / 频道监听状态（按账号隔离，key = `${accountId}|${channelId}`）：
+ * - 本地频道身份：随机 ML-DSA-65 签名密钥对（signPubKey + wrappedSignSecretKey 存在）；
+ * - 非本地频道订阅记录：仅保存本地 allow 白名单与 lastSettingsSeq（无 signPubKey/私钥包裹）；
+ * - allow 是**监听者公钥白名单**（本机监听者公钥 = 联系人配对本端公钥 ownSignPub + 本机频道公钥）。
+ */
 export type LocalChannelRecord = {
+  /** 账号内唯一存储键 `${accountId}|${channelId}` */
+  key: string
+  accountId: string
   /** channelId = base64url(sha3_256(signPubRaw))（无 padding） */
   channelId: string
-  /** ML-DSA-65 公钥（base64url） */
-  signPubKey: string
-  /** 签名私钥（交易密码 KEK AES-256-GCM 包裹） */
-  wrappedSignSecretKey: string
+  /** ML-DSA-65 公钥（base64url；仅本地频道身份记录） */
+  signPubKey?: string
+  /** 签名私钥（交易密码 KEK AES-256-GCM 包裹；仅本地频道身份记录） */
+  wrappedSignSecretKey?: string
   label?: string
-  /** 本地持久化的 settings 白名单（null/缺省/空数组=不限制；仅本地存在频道记录时持久化） */
+  /** 本地持久化的 settings 监听者白名单（null/缺省/空数组=不限制） */
   allow?: string[] | null
+  /** 已应用到本地的 settings 帧最大 seq（防重放回滚；单调递增） */
+  lastSettingsSeq?: number | null
   createdAt: string
   updatedAt: string
 }
 
 export type HostRouteMethod = 'GET' | 'POST' | 'OPTIONS'
 
-/** 本地子域自定义路由（key = "<METHOD> <path>"） */
+/** 本地子域自定义路由（按账号隔离，存储键 key = `${accountId}|<METHOD> <path>`；逻辑键 = "<METHOD> <path>"） */
 export type LocalHostRouteRecord = {
+  /** 账号内唯一存储键 `${accountId}|<METHOD> <path>`（keyPath key） */
   key: string
+  accountId: string
   method: HostRouteMethod
   path: string
   status: number
@@ -177,9 +189,10 @@ export const ensureChatDemoSchema = (
       db.createObjectStore(name, { keyPath: 'key' })
     }
   }
-  // v14：本地频道身份（keyPath channelId）与本地子域路由（keyPath key="<METHOD> <path>"）
+  // v14：本地频道身份/监听状态（keyPath key = `${accountId}|${channelId}`）与本地子域路由
+  // （keyPath key = `${accountId}|<METHOD> <path>`）；均按账号隔离。
   if (!db.objectStoreNames.contains('channels')) {
-    db.createObjectStore('channels', { keyPath: 'channelId' })
+    db.createObjectStore('channels', { keyPath: 'key' })
   }
   if (!db.objectStoreNames.contains('hostRoutes')) {
     db.createObjectStore('hostRoutes', { keyPath: 'key' })

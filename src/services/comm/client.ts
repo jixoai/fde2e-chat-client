@@ -13,6 +13,7 @@ import {
   appendChannelRecent,
   getChannelAllow,
   markChannelFrameSeen,
+  resetChannelRuntimeState,
 } from './channelRuntime.js'
 import {
   COMM_SAFE_FRAME_BYTES,
@@ -421,6 +422,8 @@ export const extractRawChannelPayload = (text: string): string | undefined => {
   const findTopLevelValue = (source: string, key: string): { start: number; end: number } | null => {
     let depth = 0
     let i = 0
+    // P2-1：与 JSON.parse / Hive 一致——重复顶层键取最后一次出现（避免哈希与分发语义错位）
+    let found: { start: number; end: number } | null = null
     while (i < source.length) {
       const ch = source[i]
       if (ch === '"') {
@@ -452,7 +455,7 @@ export const extractRawChannelPayload = (text: string): string | undefined => {
               const valueStart = j
               const valueEnd = scanValueEnd(source, valueStart)
               if (valueEnd > valueStart) {
-                return { start: valueStart, end: valueEnd }
+                found = { start: valueStart, end: valueEnd }
               }
             }
           }
@@ -466,7 +469,7 @@ export const extractRawChannelPayload = (text: string): string | undefined => {
       }
       i += 1
     }
-    return null
+    return found
   }
   const frameRange = findTopLevelValue(text, 'frame')
   if (!frameRange) {
@@ -497,15 +500,36 @@ const enqueueRelayDispatch = (envelope: RelayEnvelope): void => {
     .catch(() => {})
 }
 
+/** 频道状态（allow / lastSettingsSeq）按账号加载的 promise：hello.ok 后启动；首帧处理前等待其完成（fail-closed） */
+let channelStateLoad: Promise<void> | null = null
+/** 入站频道帧串行链：保证 verify / 去重 / 白名单 / settings 状态切换按到达顺序执行 */
+let channelDispatchChain: Promise<void> = Promise.resolve()
+
+const ensureChannelStateLoaded = async (): Promise<void> => {
+  // 未加载（首次/重连/账号切换后）先按当前账号从本地 DB 恢复 allow + lastSettingsSeq，再评估帧（fail-closed）
+  if (!channelStateLoad) {
+    channelStateLoad = import('./channels.js')
+      .then((mod) => mod.loadLocalChannelAllowState())
+      .catch(() => {})
+  }
+  try {
+    await channelStateLoad
+  } catch {
+    // 加载失败按未加载处理（非空 allow 时由 listener 白名单 fail-closed）
+  }
+}
+
 /**
  * 入站频道帧管线（P0 安全边界）：
- * 1) 先验签（优先用原始 payload 字节文本）；失败丢弃、不通知 listener；
- * 2) 本地 allow 白名单过滤（未设置/空=不限制）；
- * 3) `channel.settings` 帧（频道主签名）验签通过后更新本地 allow 并持久化（若本地有该频道身份记录）；
- * 4) `(signPubKey, seq)` 去重（每频道有界）；通过后分发 `channelListeners` + 记录 `channelRecent` 有界列表。
+ * 1) 先验签（优先用原始 payload 字节文本；空串/缺失回退 JSON.stringify）；失败丢弃、不通知 listener；
+ * 2) `channel.settings` 帧（频道主签名）：先 `(signPubKey, seq)` 去重 → ts ±5 分钟窗 → seq 单调递增
+ *    （lastSettingsSeq 持久化）→ 更新本地 allow/持久化；重复/超窗/旧 seq 一律不改变状态；
+ * 3) 普通帧：本地 allow（**监听者公钥白名单**）非空时，仅当本机监听者公钥（联系人 ownSignPub + 本机频道公钥）
+ *    有交集才接受，否则丢弃；
+ * 4) `(signPubKey, seq)` 去重（每频道有界）；通过后记录 `channelRecent`（有界）+ 分发 `channelListeners`。
  */
-const acceptInboundChannelFrame = async (frame: ChannelFrame, rawPayload = ''): Promise<void> => {
-  const options = typeof rawPayload === 'string' ? { rawPayloadText: rawPayload } : {}
+const acceptInboundChannelFrame = async (frame: ChannelFrame, rawPayload?: string): Promise<void> => {
+  const options = typeof rawPayload === 'string' && rawPayload.length > 0 ? { rawPayloadText: rawPayload } : {}
   if (!verifyChannelFrame(frame, options)) {
     return
   }
@@ -513,26 +537,35 @@ const acceptInboundChannelFrame = async (frame: ChannelFrame, rawPayload = ''): 
   const isSettings =
     payload !== null && typeof payload === 'object' && !Array.isArray(payload) &&
     (payload as { type?: unknown }).type === CHANNEL_SETTINGS_TYPE
-  const isOwnerSettings = isSettings && channelIdFromSignPub(frame.signPubKey) === frame.channel
   if (isSettings) {
-    // settings 帧仅频道主签名才生效（帧该频道派生的公钥即频道主身份）；篡改/非频道主一律丢弃，不更新本地 allow
-    if (!isOwnerSettings) {
+    // settings 帧仅频道主签名才生效（帧该频道派生的公钥即频道主身份）；篡改/非频道主一律丢弃、不更新本地 allow
+    if (channelIdFromSignPub(frame.signPubKey) !== frame.channel) {
       return
     }
-    // 频道主 settings 帧：更新本地 allow（内存）；持久化在 channels.ts 的 acceptChannelSettingsFrame 中（动态导入避免循环依赖）
+    // P1-4：先去重再应用（重复帧不改变任何状态，不回滚 allow）
+    if (!markChannelFrameSeen(frame)) {
+      return
+    }
+    await ensureChannelStateLoaded()
+    // ts 窗 + lastSettingsSeq 单调递增 + 按账号持久化
     const { acceptChannelSettingsFrame } = await import('./channels.js')
-    const accepted = await acceptChannelSettingsFrame(frame.channel, frame.signPubKey, frame)
-    if (!accepted) {
+    const result = await acceptChannelSettingsFrame(frame.channel, frame.signPubKey, frame)
+    if (!result.accepted) {
       return
     }
   } else {
+    await ensureChannelStateLoaded()
     const allow = getChannelAllow(frame.channel)
-    if (allow && allow.length > 0 && !allow.includes(frame.signPubKey)) {
+    if (allow && allow.length > 0) {
+      const { isListenerAllowedByOwnKeys, myListenerPublicKeys } = await import('./channels.js')
+      const myKeys = await myListenerPublicKeys()
+      if (!isListenerAllowedByOwnKeys(allow, myKeys)) {
+        return
+      }
+    }
+    if (!markChannelFrameSeen(frame)) {
       return
     }
-  }
-  if (!markChannelFrameSeen(frame)) {
-    return
   }
   appendChannelRecent(frame)
   for (const entry of [...channelListeners]) {
@@ -544,6 +577,12 @@ const acceptInboundChannelFrame = async (frame: ChannelFrame, rawPayload = ''): 
       }
     }
   }
+}
+
+const enqueueInboundChannelFrame = (frame: ChannelFrame, rawPayload?: string): void => {
+  channelDispatchChain = channelDispatchChain
+    .then(() => acceptInboundChannelFrame(frame, rawPayload))
+    .catch(() => {})
 }
 
 const handleMessage = (raw: unknown): void => {
@@ -600,8 +639,8 @@ const handleMessage = (raw: unknown): void => {
       retryAttempt: 0,
     })
     void registerHost().catch(() => {})
-    // 恢复本地持久化的频道 allow 白名单（页面重载/重连后继续生效）
-    void import('./channels.js')
+    // 恢复本地持久化的频道 allow / lastSettingsSeq（按当前账号；首帧处理前 await 完成，fail-closed）
+    channelStateLoad = import('./channels.js')
       .then((mod) => mod.loadLocalChannelAllowState())
       .catch(() => {})
     for (const channel of [...subscribedChannels]) {
@@ -722,7 +761,7 @@ const handleMessage = (raw: unknown): void => {
     if (typeof rawPayload === 'string') {
       channelFrameRawPayloads.set(frame, rawPayload)
     }
-    void acceptInboundChannelFrame(frame, rawPayload)
+    enqueueInboundChannelFrame(frame, rawPayload)
     return
   }
   if (type === 'host.request') {
@@ -906,14 +945,29 @@ export const startComm = (): Promise<void> => {
   })
 }
 
-/** 断开并停止自动重连（登出/切账号/探针收尾） */
+/**
+ * 断开并停止自动重连（登出/切账号/探针收尾）。
+ * 账号作用域的运行时状态（频道 allow / 去重 / recent / 订阅 / 状态加载）一并清空，
+ * 避免登出后再登录自动重订阅上一账号频道或复用上一账号白名单。
+ */
 export const stopComm = (): void => {
   stopped = true
   generation += 1
   clearTimer(retryTimer)
   retryTimer = null
   teardownSocket()
-  setState({ phase: 'disconnected', connected: false, online: false, hostRegistered: false, retryAttempt: 0 })
+  subscribedChannels.clear()
+  resetChannelRuntimeState()
+  channelStateLoad = null
+  useCommStore.setState({
+    phase: 'disconnected',
+    connected: false,
+    online: false,
+    accountId: null,
+    lastError: null,
+    retryAttempt: 0,
+    hostRegistered: false,
+  })
 }
 
 /** 手动重连：断开当前连接并按当前 token 重新连接 */
@@ -1201,6 +1255,7 @@ export const __resetCommForTest = (): void => {
   hostHandlers.length = 0
   pending.clear()
   helloWaiter = null
+  channelStateLoad = null
   reqSeq = 0
   useCommStore.setState({
     phase: 'disconnected',
@@ -1238,12 +1293,15 @@ export const startCommBridge = (): (() => void) => {
     }
     if (token !== lastToken) {
       lastToken = token
-      // token 变化（登录/重新登录/账号切换）：重建连接并重置退避
+      // token 变化（登录/重新登录/账号切换）：重建连接、清空上一账号的订阅与频道运行时状态并重置退避
       stopped = false
       generation += 1
       clearTimer(retryTimer)
       retryTimer = null
       teardownSocket()
+      subscribedChannels.clear()
+      resetChannelRuntimeState()
+      channelStateLoad = null
       useCommStore.setState({ retryAttempt: 0 })
       void connect()
       return

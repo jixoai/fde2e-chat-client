@@ -57,7 +57,7 @@ const requireString = (args: Record<string, unknown>, field: string, maxLength =
   return trimmed
 }
 
-const optionalString = (args: Record<string, unknown>, field: string): string | undefined => {
+const optionalString = (args: Record<string, unknown>, field: string, maxLength = 256): string | undefined => {
   const value = args[field]
   if (value === undefined || value === null) {
     return undefined
@@ -65,7 +65,11 @@ const optionalString = (args: Record<string, unknown>, field: string): string | 
   if (typeof value !== 'string') {
     throw new WebMcpToolError('E_VALIDATION', `${field} 必须是字符串`)
   }
-  return value.trim() || undefined
+  const trimmed = value.trim()
+  if (trimmed.length > maxLength) {
+    throw new WebMcpToolError('E_VALIDATION', `${field} 过长（上限 ${maxLength}）`)
+  }
+  return trimmed || undefined
 }
 
 const clampLimit = (args: Record<string, unknown>, fallback = 20): number => {
@@ -109,7 +113,7 @@ export const createCommTools = (): ChannelMcpTool[] => {
       name: 'channel_create',
       source: 'comm',
       description:
-        '创建本地频道身份（随机 ML-DSA-65 签名密钥对，私钥用交易密码 KEK 包裹存本地 IndexedDB channels；channelId = base64url(sha3_256(signPubRaw))）。需先解锁交易密码，未解锁返回 TRADE_LOCKED。参数 label?（可选频道标签）。返回 {channelId, signPubKey, label?, createdAt}。',
+        '创建本地频道身份（随机 ML-DSA-65 签名密钥对，私钥用交易密码 KEK 包裹存本地 IndexedDB channels；channelId = base64url(sha3_256(signPubRaw))；按当前账号隔离）。需先解锁交易密码，未解锁返回 TRADE_LOCKED。参数 label?（可选频道标签，≤128 字符）。返回 {channelId, signPubKey, label?, createdAt, updatedAt}。',
       inputSchema: {
         type: 'object',
         properties: { label: { type: 'string', maxLength: 128 } },
@@ -117,7 +121,7 @@ export const createCommTools = (): ChannelMcpTool[] => {
       },
       annotations: { readOnlyHint: false, destructiveHint: false },
       execute: async (args) => {
-        const label = optionalString(args, 'label')
+        const label = optionalString(args, 'label', 128)
         const record = await createLocalChannel(label)
         return {
           channelId: record.channelId,
@@ -132,7 +136,7 @@ export const createCommTools = (): ChannelMcpTool[] => {
       name: 'channel_list',
       source: 'comm',
       description:
-        '列出本地频道身份（channels store；不含私钥包裹）。返回 {items:[{channelId, signPubKey, label?, allow, createdAt, updatedAt}], total}。',
+        '列出当前账号的本地频道身份（channels store；不含私钥包裹，按账号隔离）。返回 {items:[{channelId, signPubKey, label?, allow, createdAt, updatedAt}], total}。allow 为该频道本地监听者公钥白名单（null=不限制）。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true },
       execute: async () => {
@@ -212,7 +216,7 @@ export const createCommTools = (): ChannelMcpTool[] => {
       name: 'channel_set_allowlist',
       source: 'comm',
       description:
-        '频道主发布并签名 channel.settings 帧（payload {type:"channel.settings", allow:[signPubKey...], ts}）→ WS publishChannel，同时本地立即生效并持久化（channels.allow）。参数 channel（本地频道）、allow（ML-DSA-65 公钥 base64url 数组；空数组=不限制）。返回 {channel, allow, seq, delivered, online}。未解锁返回 TRADE_LOCKED。',
+        '频道主发布并签名 channel.settings 帧（payload {type:"channel.settings", allow:[...], ts}）→ WS publishChannel，同时本地立即生效并持久化（channels.allow）。allow 是**监听者公钥白名单**（ML-DSA-65 公钥 base64url 数组，元素 ≤256 个、每个 ≤4096 字符；空数组=不限制）：订阅方本地 allow 非空时，只有其本机监听者公钥（联系人配对本端公钥 ownSignPub + 本机频道公钥）在 allow 中才接受该频道普通帧。参数 channel（本地频道）、allow。返回 {channel, allow, seq, delivered, online}。未解锁返回 TRADE_LOCKED。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -229,9 +233,12 @@ export const createCommTools = (): ChannelMcpTool[] => {
           throw new WebMcpToolError('E_VALIDATION', 'allow 必须是字符串数组')
         }
         const allow = args.allow as string[]
+        if (allow.length > 256) {
+          throw new WebMcpToolError('E_VALIDATION', 'allow 不能超过 256 个元素')
+        }
         for (const pub of allow) {
-          if (!pub || !/^[A-Za-z0-9_-]+$/.test(pub)) {
-            throw new WebMcpToolError('E_VALIDATION', 'allow 元素必须是 base64url signPubKey')
+          if (!pub || pub.length > 4096 || !/^[A-Za-z0-9_-]+$/.test(pub)) {
+            throw new WebMcpToolError('E_VALIDATION', 'allow 元素必须是合法 base64url 公钥（每个 ≤4096 字符，覆盖 ML-DSA-65 2603 字符公钥）')
           }
         }
         return await setLocalChannelAllowlist(channel, allow)
@@ -241,7 +248,7 @@ export const createCommTools = (): ChannelMcpTool[] => {
       name: 'channel_recent',
       source: 'comm',
       description:
-        '读取已验签且被白名单接受的最近频道帧（去重后，内存有界，最多 100 条）。参数 channel?（过滤频道）、limit?（默认 20，最大 100）。返回 {items:[{channel, seq, ts, signPubKey, payload}], total}（不返回大体积 sig，需完整帧可经监听器/原始帧获取）。',
+        '读取当前账号已验签且通过监听者白名单的最近频道帧（去重后，内存有界，最多 100 条）。参数 channel?（过滤频道）、limit?（默认 20，最大 100）。返回 {items:[{channel, seq, ts, signPubKey, payload}], total}（不返回大体积 sig，需完整帧可经监听器/原始帧获取）。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -268,7 +275,7 @@ export const createCommTools = (): ChannelMcpTool[] => {
       name: 'host_status',
       source: 'comm',
       description:
-        '读取用户子域网关状态：{online, hostConnected, registered, hostUrl, username}。hostUrl 为当前账号子域 URL 基（如 https://alice.user.chat.fde2e.com/）。',
+        '读取用户子域网关状态：{online, commOnline, registered, hostUrl, username, subscribedChannels}。online/commOnline 为通讯在线状态，registered 为 host.register 是否完成，hostUrl 为当前账号子域 URL 基（如 https://alice.user.chat.fde2e.com/），subscribedChannels 为当前账号已订阅频道列表。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true },
       execute: async () => {
@@ -296,7 +303,7 @@ export const createCommTools = (): ChannelMcpTool[] => {
       name: 'host_routes_list',
       source: 'comm',
       description:
-        '列出已注册的子域路由：内置 /goods/ 处理器 + 本地自定义 hostRoutes。返回 {items:[{method, path, builtin, status?, headers?, body?}], total, localTotal}。',
+        '列出已注册的子域路由：内置 /goods 处理器（5 条）+ 当前账号本地自定义 hostRoutes（按账号隔离）。返回 {items:[{method, path, builtin, status?, headers?, body?}], total, localTotal}。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true },
       execute: async () => {
@@ -305,7 +312,7 @@ export const createCommTools = (): ChannelMcpTool[] => {
         const custom = local.map((item) => ({
           method: item.method,
           path: item.path,
-          key: item.key,
+          key: `${item.method} ${item.path}`,
           builtin: false,
           status: item.status,
           headers: item.headers,
@@ -320,7 +327,7 @@ export const createCommTools = (): ChannelMcpTool[] => {
       name: 'host_route_set',
       source: 'comm',
       description:
-        'upsert 本地子域自定义路由（hostRoutes store；key="<METHOD> <path>"）。参数 method（GET/POST/OPTIONS）、path（必须以 / 开头，不含 ..、?、#，≤256）、status?（100..599，默认 200）、headers?（字符串键值）、body（JSON 可序列化 ≤64KB）。校验失败返回可读错误且不写库。返回 {ok, route}。',
+        'upsert 当前账号的本地子域自定义路由（hostRoutes store；逻辑 key="<METHOD> <path>"，存储按账号隔离，只服务本人子域）。参数 method（GET/POST/OPTIONS）、path（必须以 / 开头；仅 ASCII 安全字符 [A-Za-z0-9-._~/$]，不得含 ..、?、#、//、%、反斜杠、空白、控制字符，≤256；保留前缀 /goods、/goods/... 拒绝）、status?（100..599，默认 200）、headers?（字符串键值；合法 header 名、无 CR/LF/控制字符；access-control-*、vary、cache-control、content-type、set-cookie、CSP/XFO 等保留头不可覆盖）、body（JSON 可序列化 ≤64KB）。校验失败返回可读错误且不写库。返回 {ok, route}。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -343,14 +350,17 @@ export const createCommTools = (): ChannelMcpTool[] => {
           ...('body' in args ? { body: args.body } : {}),
         }
         const record = await setHostRoute(input)
-        return { ok: true, route: record }
+        return {
+          ok: true,
+          route: { ...record, key: `${record.method} ${record.path}` },
+        }
       },
     },
     {
       name: 'host_route_delete',
       source: 'comm',
       description:
-        '删除本地子域自定义路由（幂等）。参数 method（GET/POST/OPTIONS）、path（合法路径）。返回 {ok:true, deleted:boolean, key}；不存在时 deleted=false。',
+        '删除当前账号的本地子域自定义路由（幂等，按账号隔离）。参数 method（GET/POST/OPTIONS）、path（合法路径）。返回 {ok:true, deleted:boolean, key}；不存在时 deleted=false。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -367,7 +377,7 @@ export const createCommTools = (): ChannelMcpTool[] => {
       name: 'host_invoke',
       source: 'comm',
       description:
-        '本机自测调用已注册 host 处理器（走与网关相同的分发；不发起网络请求、不经过服务端）。参数 method?（默认 GET）、path（必须以 / 开头）、query?、headers?、body?。返回 {status, headers, body}（未命中 404）。',
+        '本机自测调用当前账号已注册的 host 处理器（走与网关相同的分发：只服务本人路由、/goods 优先；不发起网络请求、不经过服务端）。参数 method?（GET/POST/OPTIONS，默认 GET）、path（与 host_route_set 同等严格校验，保留前缀 /goods 允许调用内置处理器）、query?、headers?（同 host_route_set 校验）、body?（可序列化，≤1MiB 网关请求体上限）。返回 {status, headers, body}（未命中 404）。',
       inputSchema: {
         type: 'object',
         properties: {

@@ -172,6 +172,10 @@ const defaultIframeCallable = (tool: Pick<WebMcpTool, 'name' | 'source'>): boole
 export const isIframeCallable = (
   tool: Pick<WebMcpTool, 'name' | 'source' | 'iframeCallable'>
 ): boolean => {
+  // comm 工具（channel_*/host_*）为安全边界强制不可被 iframe 调用（不受显式 iframeCallable:true 影响）
+  if ((tool.source ?? inferSource(tool.name)) === 'comm') {
+    return false
+  }
   if (typeof tool.iframeCallable === 'boolean') {
     return tool.iframeCallable
   }

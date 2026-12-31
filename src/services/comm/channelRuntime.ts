@@ -1,9 +1,12 @@
 /**
- * 频道接收管线运行时状态（内存，有界；按浏览器上下文 `__IDB_CLIENT__` 隔离，与本地 DB 一致）：
- * - 本地 allow 白名单（按频道 channelId；默认 null=不限制）；持久化见 channels record.allow；
+ * 频道接收管线运行时状态（内存，有界；**按当前登录账号 + 浏览器上下文隔离**）：
+ * - 本地 allow 白名单（按频道 channelId；默认 null=不限制）；**监听者公钥白名单**：allow 非空时，
+ *   只有本机监听者公钥（联系人配对本端公钥 ownSignPub + 本机频道公钥）在 allow 中才接受普通帧；
+ *   持久化见 `channels` 记录（本地频道身份与非本地频道订阅记录都保存 allow / lastSettingsSeq）；
  * - `(signPubKey, seq)` 去重（每频道有界 LRU，最多 512 条，超出淘汰最旧）；
- * - 最近已接受帧（去重后，每上下文最多 100 条，供 channel_recent / UI）。
+ * - 最近已接受帧（去重后，每账号最多 100 条，供 channel_recent / UI）。
  */
+import { useHiveSession } from '../hive.js'
 import type { ChannelFrame } from './types.js'
 
 export const CHANNEL_DEDUPE_LIMIT = 512
@@ -14,15 +17,24 @@ const clientId = (): string => {
   return typeof value === 'string' && value ? value : 'default'
 }
 
+/** 当前账号作用域 id（未登录时退回匿名作用域；账号切换后自然隔离） */
+export const currentChannelScope = (): string => {
+  const accountId = useHiveSession.getState().account?.id ?? null
+  return `${clientId()}|${accountId ? String(accountId) : '__anonymous__'}`
+}
+
 const channelAllows = new Map<string, string[] | null>()
 /** scopeKey -> Map(`${signPubKey}\u0000${seq}` -> true)（Map 插入序即淘汰顺序） */
 const channelSeen = new Map<string, Map<string, true>>()
+/** accountScope -> ChannelFrame[] */
 const recentFrames = new Map<string, ChannelFrame[]>()
+/** scopeKey -> 已应用的 settings 帧最大 seq（内存镜像；持久化见 channels 记录 lastSettingsSeq） */
+const channelSettingsSeq = new Map<string, number>()
 
-const scopeKey = (channelId: string): string => `${clientId()}|${channelId}`
+const scopeKey = (channelId: string): string => `${currentChannelScope()}|${channelId}`
 
 const recentFor = (): ChannelFrame[] => {
-  const scope = clientId()
+  const scope = currentChannelScope()
   let list = recentFrames.get(scope)
   if (!list) {
     list = []
@@ -44,6 +56,19 @@ export const setChannelAllow = (channelId: string, allow: readonly string[] | nu
     return
   }
   channelAllows.set(scopeKey(channelId), [...new Set(allow)])
+}
+
+/** 已应用的 settings 最大 seq（无则 0） */
+export const getChannelLastSettingsSeq = (channelId: string): number =>
+  channelSettingsSeq.get(scopeKey(channelId)) ?? 0
+
+/** 记录已应用的 settings seq（单调递增） */
+export const setChannelLastSettingsSeq = (channelId: string, seq: number): void => {
+  const key = scopeKey(channelId)
+  const prev = channelSettingsSeq.get(key) ?? 0
+  if (seq > prev) {
+    channelSettingsSeq.set(key, seq)
+  }
 }
 
 /** 标记 `(signPubKey, seq)` 是否首次见到；重复（已见过）返回 false */
@@ -69,7 +94,7 @@ export const markChannelFrameSeen = (frame: ChannelFrame): boolean => {
   return true
 }
 
-/** 记录一条已验签且被白名单接受的帧到有界 recent 列表 */
+/** 记录一条已验签且通过监听者白名单的帧到有界 recent 列表 */
 export const appendChannelRecent = (frame: ChannelFrame): void => {
   const list = recentFor()
   list.push(frame)
@@ -86,9 +111,22 @@ export const getChannelRecent = (channel?: string | null, limit = 20): ChannelFr
   return filtered.slice(-max)
 }
 
-/** 测试/探针用：清空运行时状态（allow / 去重 / recent；全部上下文） */
-export const resetChannelRuntimeState = (): void => {
-  channelAllows.clear()
-  channelSeen.clear()
-  recentFrames.clear()
+/** 测试/探针用：清空运行时状态（allow / 去重 / recent / settings seq；全部或指定账号） */
+export const resetChannelRuntimeState = (accountId?: string | null): void => {
+  if (accountId === undefined) {
+    channelAllows.clear()
+    channelSeen.clear()
+    recentFrames.clear()
+    channelSettingsSeq.clear()
+    return
+  }
+  const prefix = `${clientId()}|${accountId ? String(accountId) : '__anonymous__'}|`
+  for (const map of [channelAllows, channelSeen, channelSettingsSeq]) {
+    for (const key of [...map.keys()]) {
+      if (key.startsWith(prefix)) {
+        map.delete(key)
+      }
+    }
+  }
+  recentFrames.delete(prefix.slice(0, -1))
 }

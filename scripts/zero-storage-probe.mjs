@@ -41,6 +41,7 @@ export * as commTools from '${root}/src/services/comm/tools.ts'
 export * as commChannels from '${root}/src/services/comm/channels.ts'
 export * as commHostRoutes from '${root}/src/services/comm/hostRoutes.ts'
 export * as commChannelRuntime from '${root}/src/services/comm/channelRuntime.ts'
+export * as commUserHost from '${root}/src/services/comm/userHost.ts'
 export * as e2ee from '${root}/src/services/e2ee/index.ts'
 export * as vault from '${root}/src/services/e2ee/vaultSession.ts'
 export * as dmService from '${root}/src/services/dm/service.ts'
@@ -1971,27 +1972,27 @@ let product = null
   globalThis.fetch = baseMockFetch
 }
 console.log('OK 10: account-attributes P2 hardening probes (500 preserve, generation guard, rotate abort, two-phase rewrap, DELETE, 401 clear session)')
-// 11. 频道身份/白名单/去重/recent + channel_* 与 host_* 12 工具（DB v14）
+// 11. 频道身份/监听者白名单/去重/recent + channel_* 与 host_* 12 工具（DB v14，按账号隔离）
 // ---------------------------------------------------------------------------
 {
   const tools = mod.commTools
   const channelMod = mod.commChannels
   const hostRoutes = mod.commHostRoutes
   const runtime = mod.commChannelRuntime
-  // 先把 A 重启为在线、解锁交易密码（前面 9 段结束时可能为 C 或取消/锁定）
+  const commDb = mod.comm
+  // 注：下面所有「账号切换」场景不设 __IDB_CLIENT__/__LS_CLIENT__ 之外的假隔离：
+  // 真实浏览器中账号共享同一 chat-demo 库，隔离靠记录 accountId + 运行时 scope；这里通过 asClient 切换同一 client 验证。
   asClient('A', A_ACCOUNT, TOKEN_A)
   await tradeStore.unlockTrade(A_PASSWORD)
   await comm.startComm()
   assert.equal(comm.isCommOnline(), true, 'A online for comm tools block')
-
-  // 前段 9 的 __resetCommForTest 清空了 hostHandlers（测试语义）；重新确保内置 /goods/ 与通用 /* 注册（/goods/ 先注册）
   mod.hostGateway.ensureGoodsHostHandlers()
   comm.ensureCommHostHandlers()
-  // ---- 10.0 DB v14 升级保留旧数据 + 新 store ----
-  const schemaMod = mod.chatStore // not exported; skip schema check via commDb localized? Use real sha instead:
-  // 新 store 可用：创建频道与路由（下面覆盖），v14 升级保旧由 auto-compact-probe 验证
 
-  // ---- 10.1 未解锁 → TRADE_LOCKED（channel_create / channel_set_allowlist）----
+  // ---- 11.0 运行时按账号隔离：清空前账号状态（真实账号切换由 asClient 触发 stopComm 重置）----
+  assert.equal(comm.getSubscribedChannels().length, 0, '11.0: subscribed channels empty at start')
+
+  // ---- 11.1 未解锁 → TRADE_LOCKED（channel_create / channel_publish / channel_set_allowlist）----
   asClient('A', A_ACCOUNT, TOKEN_A)
   const lockedOut = await registry.executeTool('channel_create', { label: 'locked-test' })
   assert.equal(lockedOut.ok, false, 'channel_create locked fails')
@@ -1999,7 +2000,10 @@ console.log('OK 10: account-attributes P2 hardening probes (500 preserve, genera
   await tradeStore.unlockTrade(A_PASSWORD)
   await comm.startComm()
 
-  // ---- 10.2 channel_create：随机 ML-DSA-65，channelId == base64url(sha3(signPub)) ----
+  // ---- 11.2 channel_create：随机 ML-DSA-65，channelId == base64url(sha3(signPub))；label 校验 ≤128 ----
+  const badLabel = await registry.executeTool('channel_create', { label: 'x'.repeat(129) })
+  assert.equal(badLabel.ok, false, 'channel_create rejects label >128')
+  assert.equal(badLabel.error, 'E_VALIDATION', 'channel_create label >128 → E_VALIDATION')
   const createdRes = await registry.executeTool('channel_create', { label: 'alice-chan' })
   assert.equal(createdRes.ok, true, 'channel_create ok: ' + createdRes.text)
   const created = JSON.parse(createdRes.text)
@@ -2007,22 +2011,21 @@ console.log('OK 10: account-attributes P2 hardening probes (500 preserve, genera
   assert.ok(created.signPubKey && created.signPubKey.length > 100, 'signPubKey present')
   assert.equal(created.channelId, commChannel.channelIdFromSignPub(created.signPubKey), 'channelId == base64url(sha3(signPub))')
   const chanId = created.channelId
-  // 第二个频道身份随机不同（非派生）
   const created2 = JSON.parse((await registry.executeTool('channel_create', {})).text)
   assert.notEqual(created2.channelId, chanId, 'random channel identity (not derived)')
-  // 本地频道记录存在且私钥为 KEK 包裹（不含明文私钥）
   const rec = await channelMod.listLocalChannels()
   assert.ok(rec.some((c) => c.channelId === chanId), 'channel persisted in channels store')
   const storedRec = rec.find((c) => c.channelId === chanId)
   assert.ok(storedRec.wrappedSignSecretKey && storedRec.wrappedSignSecretKey.length > 0, 'wrappedSignSecretKey stored')
   assert.equal('signSecretKey' in storedRec, false, 'no plaintext secret in channels record')
+  assert.equal(storedRec.accountId, A_ID, 'channel record scoped to account A')
 
-  // ---- 10.3 channel_list ----
+  // ---- 11.3 channel_list ----
   const listRes = JSON.parse((await registry.executeTool('channel_list', {})).text)
   assert.ok(listRes.total >= 2, 'channel_list total >= 2')
   assert.ok(listRes.items.some((i) => i.channelId === chanId && i.signPubKey === created.signPubKey), 'channel_list contains created')
 
-  // ---- 10.4 channel_publish：delivered/online + 签名帧经 hub 分发 ----
+  // ---- 11.4 channel_publish：delivered/online + 签名帧经 hub 分发 ----
   await comm.subscribeChannel(chanId)
   const seen = []
   const offSeen = comm.addChannelListener(chanId, (f) => seen.push(f))
@@ -2030,12 +2033,12 @@ console.log('OK 10: account-attributes P2 hardening probes (500 preserve, genera
   assert.equal(typeof pubRes.delivered, 'boolean', 'channel_publish delivered boolean')
   assert.equal(pubRes.delivered, true, 'channel_publish delivered self-subscribed: ' + JSON.stringify(pubRes))
   assert.equal(typeof pubRes.online, 'boolean', 'channel_publish online boolean')
-  await flush(120)
+  await flush(160)
   assert.equal(seen.length, 1, 'published frame received once: ' + seen.length)
   assert.equal(seen[0].channel, chanId)
   assert.equal(commChannel.verifyChannelFrame(seen[0]), true, 'published frame verifies')
 
-  // ---- 10.5 channel_subscribe / channel_unsubscribe ----
+  // ---- 11.5 channel_subscribe / channel_unsubscribe ----
   const otherChannel = created2.channelId
   const subOut = JSON.parse((await registry.executeTool('channel_subscribe', { channel: otherChannel })).text)
   assert.equal(subOut.ok, true, 'channel_subscribe ok')
@@ -2044,110 +2047,319 @@ console.log('OK 10: account-attributes P2 hardening probes (500 preserve, genera
   assert.equal(unsubOut.ok, true, 'channel_unsubscribe ok')
   assert.equal(comm.getSubscribedChannels().includes(otherChannel), false, 'unsubscribed removed')
 
-  // ---- 10.6 白名单拒绝 / 篡改 settings / 去重 / recent ----
-  // 频道帧的 signPubKey 必须派生回 frame.channel（频道主身份），allow 列表按 signPubKey 过滤：
-  // - settings allow 不含频道主 signPubKey → 频道主帧被拒；含 → 接受；篡改 allow 不重签 → 验签失败、allow 不变。
-  const frameFrom = (pair, channel, seq, payload) =>
-    commChannel.buildChannelFrame({ payload, signPubKey: pair.publicKeySign, signSecretKey: pair.signSecretKey, seq, ts: Date.now(), channel })
+  // ---- 11.6 P1-1 监听者公钥白名单（按 spec）----
+  // allow = 监听者公钥白名单；接收方仅当本机监听者公钥（联系人 ownSignPub + 本机频道公钥）至少一个在 allow 中才接受普通帧。
+  // 构造：owner 频道；A 为频道主（本机频道身份公钥在 ownKeys），B 联系人配对公钥（B.ownSignPub）等。
+  const frameFrom = (pair, channel, seq, payload, tsNow = Date.now()) =>
+    commChannel.buildChannelFrame({ payload, signPubKey: pair.publicKeySign, signSecretKey: pair.signSecretKey, seq, ts: tsNow, channel })
   const pairOwner = e2ee.generateKeyPair()
-  const pairOther = e2ee.generateKeyPair()
   const ownerChannel = commChannel.channelIdFromSignPub(pairOwner.publicKeySign)
   await comm.subscribeChannel(ownerChannel)
   const allowFrames = []
   const offAllow = comm.addChannelListener(ownerChannel, (f) => allowFrames.push(f))
-  // 频道主发布 settings allow 含另一个 signPubKey（不含频道主自身）→ 频道主帧被白名单拒绝
-  const settingsPayload = { type: 'channel.settings', allow: [pairOther.publicKeySign], ts: Date.now() }
-  const settingsFrame = frameFrom(pairOwner, ownerChannel, 1001, settingsPayload)
-  comm.__injectChannelFrameForTest(settingsFrame)
-  await flush(40)
-  assert.deepEqual(runtime.getChannelAllow(ownerChannel), [pairOther.publicKeySign], 'settings frame updates local allow')
-  const blockedFrame = frameFrom(pairOwner, ownerChannel, 2001, { type: 'msg', n: 1 })
-  comm.__injectChannelFrameForTest(blockedFrame)
-  await flush(40)
-  assert.equal(allowFrames.some((f) => f.seq === 2001), false, 'non-allow signPubKey frame rejected')
-  assert.equal(runtime.getChannelRecent(ownerChannel).some((f) => f.seq === 2001), false, 'blocked frame not in recent')
-  // 频道主发布 settings allow 含自身 signPubKey → 接受
-  const settingsAllowOwner = frameFrom(pairOwner, ownerChannel, 1002, {
-    type: 'channel.settings', allow: [pairOwner.publicKeySign], ts: Date.now(),
-  })
-  comm.__injectChannelFrameForTest(settingsAllowOwner)
-  await flush(40)
-  assert.deepEqual(runtime.getChannelAllow(ownerChannel), [pairOwner.publicKeySign], 'settings frame allows owner')
-  const allowedFrame = frameFrom(pairOwner, ownerChannel, 2002, { type: 'msg', n: 2 })
-  comm.__injectChannelFrameForTest(allowedFrame)
-  await flush(40)
-  assert.equal(allowFrames.some((f) => f.seq === 2002), true, 'allow-listed signPubKey frame accepted')
-  // 篡改 settings allow（不重签）→ 验签失败 → 本地 allow 不变
-  const tamperedSettings = { ...settingsAllowOwner, payload: { type: 'channel.settings', allow: [pairOther.publicKeySign], ts: Date.now() } }
-  const allowBefore = runtime.getChannelAllow(ownerChannel)
+  // 当前账号 A 的本机监听者公钥（联系人 + 频道身份）
+  const aOwnKeys = await channelMod.myListenerPublicKeys()
+  assert.ok(aOwnKeys.includes(created.signPubKey), 'A listener keys include own channel signPubKey')
+  // 捕获一对「A 的非本机公钥」（新随机公钥，不在 A 的 contacts/channels 中）
+  const foreignPair = e2ee.generateKeyPair()
+  assert.equal(aOwnKeys.includes(foreignPair.publicKeySign), false, 'foreign key not in A listener keys')
+  // owner 发布 settings allow=[foreignPub] → A 不在白名单 → A 收到普通帧全部被拒
+  const settingsForeign = frameFrom(pairOwner, ownerChannel, 1001, { type: 'channel.settings', allow: [foreignPair.publicKeySign], ts: Date.now() })
+  comm.__injectChannelFrameForTest(settingsForeign)
+  await flush(60)
+  assert.deepEqual(runtime.getChannelAllow(ownerChannel), [foreignPair.publicKeySign], 'settings frame updates local allow')
+  const blocked2001 = frameFrom(pairOwner, ownerChannel, 2001, { type: 'msg', n: 1 })
+  comm.__injectChannelFrameForTest(blocked2001)
+  await flush(60)
+  assert.equal(allowFrames.some((f) => f.seq === 2001), false, 'non-whitelisted listener (A) frame rejected')
+  assert.equal(runtime.getChannelRecent(ownerChannel).some((f) => f.seq === 2001), false, 'rejected frame not in recent')
+  // owner 发布 settings allow=[A's local listener key（自己频道 signPubKey）] → A 接受
+  const settingsAllowA = frameFrom(pairOwner, ownerChannel, 1002, { type: 'channel.settings', allow: [created.signPubKey], ts: Date.now() })
+  comm.__injectChannelFrameForTest(settingsAllowA)
+  await flush(60)
+  assert.deepEqual(runtime.getChannelAllow(ownerChannel), [created.signPubKey], 'settings frame allow=[A listener key] accepted')
+  const allowed2002 = frameFrom(pairOwner, ownerChannel, 2002, { type: 'msg', n: 2 })
+  comm.__injectChannelFrameForTest(allowed2002)
+  await flush(60)
+  assert.equal(allowFrames.some((f) => f.seq === 2002), true, 'whitelisted listener (A) frame accepted')
+  // 空 allow = 不限制
+  const settingsEmpty = frameFrom(pairOwner, ownerChannel, 1003, { type: 'channel.settings', allow: [], ts: Date.now() })
+  comm.__injectChannelFrameForTest(settingsEmpty)
+  await flush(60)
+  assert.equal(runtime.getChannelAllow(ownerChannel), null, 'empty allow = unrestricted (null)')
+  const open2003 = frameFrom(pairOwner, ownerChannel, 2003, { type: 'msg', n: 3 })
+  comm.__injectChannelFrameForTest(open2003)
+  await flush(60)
+  assert.equal(allowFrames.some((f) => f.seq === 2003), true, 'unrestricted channel accepts frame')
+  // 篡改 settings allow（不重签）→ 验签失败 → allow 不变
+  const settingsSeqNow = runtime.getChannelLastSettingsSeq(ownerChannel)
+  assert.equal(settingsSeqNow, 1003, 'lastSettingsSeq tracks applied settings seq')
+  const tamperedSettings = { ...settingsEmpty, payload: { type: 'channel.settings', allow: [foreignPair.publicKeySign], ts: Date.now() } }
   comm.__injectChannelFrameForTest(tamperedSettings)
-  await flush(40)
-  assert.deepEqual(runtime.getChannelAllow(ownerChannel), allowBefore, 'tampered settings allow rejected (allow unchanged)')
-  // 非频道主签名伪造 settings（signPubKey 不派生回 channel）→ 丢弃、allow 不变
+  await flush(60)
+  assert.equal(runtime.getChannelAllow(ownerChannel), null, 'tampered settings allow rejected (allow unchanged)')
+  // 伪造非 owner settings（signPubKey 不派生回 channel）→ 丢弃、allow 不变
   const forgedPub = e2ee.generateKeyPair().publicKeySign
   const forgedSettings = {
-    v: 1, channel: ownerChannel, seq: 1003, ts: Date.now(),
+    v: 1, channel: ownerChannel, seq: 1004, ts: Date.now(),
     payload: { type: 'channel.settings', allow: [forgedPub], ts: Date.now() },
     signPubKey: forgedPub, sig: 'AAAA',
   }
   comm.__injectChannelFrameForTest(forgedSettings)
-  await flush(40)
-  assert.deepEqual(runtime.getChannelAllow(ownerChannel), allowBefore, 'forged settings frame ignored')
-  // 去重：同一 (signPubKey, seq) 注入两次只分发一次
-  const beforeDedupe = allowFrames.length
-  comm.__injectChannelFrameForTest(allowedFrame)
-  await flush(40)
-  assert.equal(allowFrames.length, beforeDedupe, 'duplicate (signPubKey, seq) not dispatched twice')
-  // recent（channel_recent 工具）
+  await flush(60)
+  assert.equal(runtime.getChannelAllow(ownerChannel), null, 'forged settings frame ignored')
+
+  // ---- 11.6b 跨账号监听者白名单（spec Scenario：owner 发 allow=[B 配对公钥] → A 拒、B 接受、owner 自订也拒）----
+  {
+    // 本机频道身份 chanId（A 所有）作为「owner 频道」；A 订阅该频道
+    await comm.subscribeChannel(chanId)
+    // B 侧：写入一条联系人记录，其本端配对公钥 ownSignPub = bListenerPub
+    const bListenerPub = e2ee.generateKeyPair().publicKeySign
+    const aListenerPub = e2ee.generateKeyPair().publicKeySign
+    asClient('B', B_ACCOUNT, TOKEN_B)
+    await tradeStore.unlockTrade(B_PASSWORD)
+    await comm.startComm()
+    await mod.dmDb.dbPutContact({
+      accountId: 'peer-owner-test', username: 'owner', displayName: 'Owner',
+      kemPub: 'x', signPub: 'x', keyFingerprint: 'x',
+      ownKemPub: 'x', ownSignPub: bListenerPub,
+      wrappedKemSecretKey: 'x', wrappedSignSecretKey: 'x',
+      createdAt: Date.now(), updatedAt: Date.now(),
+    })
+    const bOwnKeys = await channelMod.myListenerPublicKeys()
+    assert.ok(bOwnKeys.includes(bListenerPub), 'B listener keys include B contact ownSignPub')
+    // B 订阅 chanId（owner-channel = chanId；owner 是 A 的本地频道身份）
+    await comm.subscribeChannel(chanId)
+    const bFrames = []
+    const offB = comm.addChannelListener(chanId, (f) => bFrames.push(f))
+    // 在 A 上下文（owner）发布 settings allow=[bListenerPub]（不包含 A 自己）
+    asClient('A', A_ACCOUNT, TOKEN_A)
+    await tradeStore.unlockTrade(A_PASSWORD)
+    await comm.startComm()
+    await comm.subscribeChannel(chanId)
+    const aFrames = []
+    const offA = comm.addChannelListener(chanId, (f) => aFrames.push(f))
+    const allowSet = await registry.executeTool('channel_set_allowlist', { channel: chanId, allow: [bListenerPub] })
+    assert.equal(allowSet.ok, true, 'owner set allowlist [B listener pub] ok: ' + allowSet.text)
+    const allowSetJson = JSON.parse(allowSet.text)
+    assert.equal(allowSetJson.channel, chanId, 'owner set allowlist channel matches')
+    const settingsFrameSeq = allowSetJson.seq
+    // owner 自己订阅也因不在 allow 被拒：A 用本地频道私钥签一个普通帧发到 chanId（经真实 publish 流程会被 own allow 拒收）
+    const secretA = await channelMod.getLocalChannelSignSecretKey(chanId)
+    const aOwnFrame = commChannel.buildChannelFrame({
+      payload: { type: 'msg', n: 'a-self' }, signPubKey: created.signPubKey, signSecretKey: secretA,
+      seq: Date.now() + 1, ts: Date.now(), channel: chanId,
+    })
+    // 等待 A 自己收到 settings 帧（allow 更新），随后注入自己的普通帧
+    await flush(120)
+    comm.__injectChannelFrameForTest(aOwnFrame)
+    await flush(80)
+    assert.equal(aFrames.some((f) => f.seq === aOwnFrame.seq), false, 'owner A self-subscribed rejects own frame (A not in allow)')
+    // B 收到同一 settings 帧（通过 hub 的 channel.frame 投递给 B 的订阅）→ B 本地 allow 更新
+    // 直接用 B 的客户端注入同一 settings 帧（模拟 B 收到 channel.frame）
+    const settingsFrame = commChannel.buildChannelFrame({
+      payload: { type: 'channel.settings', allow: [bListenerPub], ts: Date.now() },
+      signPubKey: created.signPubKey, signSecretKey: secretA, seq: settingsFrameSeq, ts: Date.now(), channel: chanId,
+    })
+    asClient('B', B_ACCOUNT, TOKEN_B)
+    await tradeStore.unlockTrade(B_PASSWORD)
+    await comm.startComm()
+    await comm.subscribeChannel(chanId)
+    comm.__injectChannelFrameForTest(settingsFrame)
+    await flush(100)
+    assert.deepEqual(runtime.getChannelAllow(chanId), [bListenerPub], 'B local allow updated to [B listener pub]')
+    assert.ok(bFrames.length >= 0)
+    // B 收到 owner 普通帧 → 接受（B 本机监听者公钥 bListenerPub 在 allow 中）
+    const ownerMsgFrame = commChannel.buildChannelFrame({
+      payload: { type: 'msg', n: 'for-b' }, signPubKey: created.signPubKey, signSecretKey: secretA,
+      seq: Date.now() + 2, ts: Date.now(), channel: chanId,
+    })
+    comm.__injectChannelFrameForTest(ownerMsgFrame)
+    await flush(100)
+    assert.ok(bFrames.some((f) => f.seq === ownerMsgFrame.seq), 'B (whitelisted listener) accepts owner frame')
+    // B 收到同一普通帧的重复（去重）不再分发
+    comm.__injectChannelFrameForTest(ownerMsgFrame)
+    await flush(60)
+    assert.equal(bFrames.filter((f) => f.seq === ownerMsgFrame.seq).length, 1, 'B duplicate frame dispatched once')
+    // 清理 B 联系人记录 & 取消订阅；回 A 继续后续用例
+    await mod.dmDb.dbDeleteContact('peer-owner-test')
+    offB()
+    offA()
+    await comm.unsubscribeChannel(chanId)
+    asClient('A', A_ACCOUNT, TOKEN_A)
+    await tradeStore.unlockTrade(A_PASSWORD)
+    await comm.startComm()
+    await comm.unsubscribeChannel(chanId)
+    void aListenerPub
+  }
+
+  // ---- 11.7 P1-4 settings 重放 / 旧 seq / ts 超窗 ----
+  // 先设 allow=[foreign]（seq 1100），再重放同一帧（同 seq）→ allow 不被回滚/变回
+  const settingsTight = frameFrom(pairOwner, ownerChannel, 1100, { type: 'channel.settings', allow: [foreignPair.publicKeySign], ts: Date.now() })
+  comm.__injectChannelFrameForTest(settingsTight)
+  await flush(60)
+  assert.deepEqual(runtime.getChannelAllow(ownerChannel), [foreignPair.publicKeySign], 'seq 1100 settings applied')
+  const settingsOpen = frameFrom(pairOwner, ownerChannel, 1101, { type: 'channel.settings', allow: [], ts: Date.now() })
+  comm.__injectChannelFrameForTest(settingsOpen)
+  await flush(60)
+  assert.equal(runtime.getChannelAllow(ownerChannel), null, 'seq 1101 settings applied (unrestricted)')
+  // 重放旧 seq 1100 的 settings 帧（在 ±5 分钟内，签名有效）→ 被 lastSettingsSeq 拒绝，allow 不变
+  comm.__injectChannelFrameForTest(settingsTight)
+  await flush(60)
+  assert.equal(runtime.getChannelAllow(ownerChannel), null, 'replayed old-seq settings rejected (allow stays unrestricted)')
+  // 同一 settings 帧重放两次（seq 相同的重复帧）→ 不改变状态
+  comm.__injectChannelFrameForTest(settingsOpen)
+  await flush(60)
+  assert.equal(runtime.getChannelAllow(ownerChannel), null, 'duplicate settings frame no-op')
+  // ts 超窗（-6 分钟）的 settings 新 seq 帧 → 拒绝
+  const settingsOldTs = frameFrom(pairOwner, ownerChannel, 1200, {
+    type: 'channel.settings', allow: [foreignPair.publicKeySign], ts: Date.now() - 6 * 60 * 1000,
+  }, Date.now() - 6 * 60 * 1000)
+  comm.__injectChannelFrameForTest(settingsOldTs)
+  await flush(60)
+  assert.equal(runtime.getChannelAllow(ownerChannel), null, 'settings ts out of ±5min window rejected')
+  // ts 超窗（+6 分钟，未来）同样拒绝
+  const settingsFutureTs = frameFrom(pairOwner, ownerChannel, 1201, {
+    type: 'channel.settings', allow: [foreignPair.publicKeySign], ts: Date.now() + 6 * 60 * 1000,
+  }, Date.now() + 6 * 60 * 1000)
+  comm.__injectChannelFrameForTest(settingsFutureTs)
+  await flush(60)
+  assert.equal(runtime.getChannelAllow(ownerChannel), null, 'settings future ts out of window rejected')
+  // 正常 ts 的新 seq（1202）→ 接受
+  const settingsNew = frameFrom(pairOwner, ownerChannel, 1202, { type: 'channel.settings', allow: [foreignPair.publicKeySign], ts: Date.now() })
+  comm.__injectChannelFrameForTest(settingsNew)
+  await flush(60)
+  assert.deepEqual(runtime.getChannelAllow(ownerChannel), [foreignPair.publicKeySign], 'new seq settings accepted after stale/old-ts rejections')
+  assert.equal(runtime.getChannelLastSettingsSeq(ownerChannel), 1202, 'lastSettingsSeq advanced to 1202')
+
+  // ---- 11.8 去重（普通帧）----
+  // allow 需允许 A：设置回空（seq 1203）
+  comm.__injectChannelFrameForTest(frameFrom(pairOwner, ownerChannel, 1203, { type: 'channel.settings', allow: [], ts: Date.now() }))
+  await flush(60)
+  const dedupeFrame = frameFrom(pairOwner, ownerChannel, 2004, { type: 'msg', n: 4 })
+  comm.__injectChannelFrameForTest(dedupeFrame)
+  await flush(60)
+  const beforeDedupe = allowFrames.filter((f) => f.seq === 2004).length
+  assert.equal(beforeDedupe, 1, 'first delivery counted once')
+  comm.__injectChannelFrameForTest(dedupeFrame)
+  await flush(60)
+  assert.equal(allowFrames.filter((f) => f.seq === 2004).length, 1, 'duplicate (signPubKey, seq) not dispatched twice')
+  // channel_recent
   const recentOut = JSON.parse((await registry.executeTool('channel_recent', { channel: ownerChannel, limit: 2 })).text)
-  assert.ok(recentOut.items.some((f) => f.seq === 2002), 'channel_recent includes accepted frame: ' + JSON.stringify((recentOut.items ?? []).map((f) => f.seq)))
+  assert.ok(recentOut.items.some((f) => f.seq === 2004), 'channel_recent includes accepted frame')
   assert.equal(recentOut.items.some((f) => f.seq === 2001), false, 'channel_recent excludes rejected frame')
-
-  // ---- 10.7 channel_set_allowlist 工具：本地生效 + 持久化 + publish ----
-  const setAllowRes = JSON.parse((await registry.executeTool('channel_set_allowlist', { channel: chanId, allow: [created2.signPubKey] })).text)
-  assert.equal(setAllowRes.channel, chanId)
-  assert.deepEqual(setAllowRes.allow, [created2.signPubKey], 'channel_set_allowlist returns allow')
-  assert.equal(typeof setAllowRes.delivered, 'boolean', 'set_allowlist delivered boolean')
-  assert.deepEqual(runtime.getChannelAllow(chanId), [created2.signPubKey], 'local allow updated immediately')
-  const persisted = (await channelMod.listLocalChannels()).find((c) => c.channelId === chanId)
-  assert.deepEqual(persisted.allow, [created2.signPubKey], 'allow persisted in channels record')
-  // 本地 allow 生效后：本频道非 allow 帧被拒（用真实打包的频道私钥签一帧，但 allow 不含频道主 signPubKey）
-  await flush(80) // 等待上面 set_allowlist 的 settings 帧自身回投递完成
-  const chanSeen = []
-  const offChanSeen = comm.addChannelListener(chanId, (f) => chanSeen.push(f))
-  const secret = await channelMod.getLocalChannelSignSecretKey(chanId)
-  const blockedOwn = commChannel.buildChannelFrame({
-    payload: { type: 'msg', n: 1 }, signPubKey: created.signPubKey, signSecretKey: secret,
-    seq: Date.now(), ts: Date.now(), channel: chanId,
-  })
-  comm.__injectChannelFrameForTest(blockedOwn)
-  await flush(40)
-  assert.equal(chanSeen.length, 0, 'local allow blocks non-allow owner frame')
-  offChanSeen()
-  // 未解锁 → channel_set_allowlist TRADE_LOCKED
-  tradeStore.lockTrade()
-  const lockedAllow = await registry.executeTool('channel_set_allowlist', { channel: chanId, allow: [] })
-  assert.equal(lockedAllow.ok, false, 'set_allowlist locked fails')
-  assert.equal(lockedAllow.error, 'TRADE_LOCKED', 'set_allowlist locked → TRADE_LOCKED, got ' + lockedAllow.text)
-  await tradeStore.unlockTrade(A_PASSWORD)
   offAllow()
-  offSeen()
   await comm.unsubscribeChannel(ownerChannel)
-  await comm.unsubscribeChannel(chanId)
 
-  // ---- 10.8host_* 5 工具：host_status / host_routes_list / host_route_set / host_route_delete / host_invoke ----
+  // ---- 11.9 P1-2 同库切账号隔离（A 建频道/路由 → 切 B 不可见/不服务 → 切回 A 从库恢复）----
+  // 先在 A 下建路由
+  const setRouteA = JSON.parse((await registry.executeTool('host_route_set', { method: 'GET', path: '/a-route', body: { owner: 'alice' } })).text)
+  assert.equal(setRouteA.ok, true, 'A host_route_set ok')
+  assert.equal(setRouteA.route.key, 'GET /a-route', 'host_route_set returns logical key "METHOD path"')
+  assert.equal(commDb.commAccountId(), A_ID, 'commAccountId = A')
+  let routeCountA = 0
+  {
+    const res = JSON.parse((await registry.executeTool('host_routes_list', {})).text)
+    routeCountA = res.localTotal
+    assert.ok(res.items.some((r) => r.key === 'GET /a-route'), 'A list includes own route')
+  }
+  // A 的 channel_recent 有内容（先清 chanId 的 allow 为不限制，再自订+发布一帧小 payload）
+  const allowCleared = JSON.parse((await registry.executeTool('channel_set_allowlist', { channel: chanId, allow: [] })).text)
+  assert.equal(allowCleared.channel, chanId, 'A clear chanId allowlist ok: ' + JSON.stringify(allowCleared))
+  assert.deepEqual(allowCleared.allow, [], 'A clear chanId allowlist allow=[]')
+  await comm.subscribeChannel(chanId)
+  await flush(80)
+  const smallPub = JSON.parse((await registry.executeTool('channel_publish', { channel: chanId, payload: { type: 'recent-check', n: 1 } })).text)
+  assert.equal(typeof smallPub.seq, 'number', 'A publish before switch ok')
+  await flush(120)
+  const recentA = JSON.parse((await registry.executeTool('channel_recent', { channel: chanId, limit: 1 })).text)
+  assert.ok(recentA.total > 0, 'A recent non-empty before switch: ' + JSON.stringify(recentA).slice(0, 200))
+  // 切到 B（真实账号切换：asClient 会 stopComm 清运行时状态；同一 chat-demo 库、不换 __IDB_CLIENT__）
+  asClient('B', B_ACCOUNT, TOKEN_B)
+  await tradeStore.unlockTrade(B_PASSWORD)
+  await comm.startComm()
+  assert.equal(commDb.commAccountId(), B_ID, 'commAccountId = B after switch')
+  const bChanList = JSON.parse((await registry.executeTool('channel_list', {})).text)
+  assert.equal(bChanList.total, 0, 'B channel_list does not see A channels (got ' + bChanList.total + ')')
+  const bRoutes = JSON.parse((await registry.executeTool('host_routes_list', {})).text)
+  assert.equal(bRoutes.localTotal, 0, 'B host_routes_list does not see A routes (got ' + bRoutes.localTotal + ')')
+  assert.equal(bRoutes.items.some((r) => r.key === 'GET /a-route'), false, 'B list has no A route')
+  const bRecent = JSON.parse((await registry.executeTool('channel_recent', { limit: 5 })).text)
+  assert.equal(bRecent.total, 0, 'B recent empty (no A frames leak): ' + JSON.stringify(bRecent).slice(0, 200))
+  assert.equal(comm.getSubscribedChannels().length, 0, 'B has no A subscriptions after switch')
+  // B 的 host 分发不服务 A 路由（按 ctx.accountId）
+  const bInvokeARoute = await comm.invokeHostHandler(
+    { reqId: 'b-invoke-a', method: 'GET', path: '/a-route', query: '', headers: {}, bodyBase64: '', body: new Uint8Array(0) },
+    { accountId: B_ID, username: 'bob' }
+  )
+  assert.equal(bInvokeARoute?.status, 404, 'B host dispatch does not serve A route (404, got ' + bInvokeARoute?.status + ')')
+  // B 无法 delete A 路由
+  const bDeleteA = JSON.parse((await registry.executeTool('host_route_delete', { method: 'GET', path: '/a-route' })).text)
+  assert.equal(bDeleteA.deleted, false, 'B cannot delete A route')
+  // B 创建自己的路由不影响 A
+  const setRouteB = JSON.parse((await registry.executeTool('host_route_set', { method: 'GET', path: '/b-route', body: { owner: 'bob' } })).text)
+  assert.equal(setRouteB.ok, true, 'B host_route_set ok')
+  // B 建频道
+  const createdB = JSON.parse((await registry.executeTool('channel_create', { label: 'bob-chan' })).text)
+  assert.ok(createdB.channelId && createdB.channelId !== chanId, 'B channel distinct from A')
+  // 切回 A：从库按账号恢复（同库、无 __IDB_CLIENT__ 变化）
+  asClient('A', A_ACCOUNT, TOKEN_A)
+  await tradeStore.unlockTrade(A_PASSWORD)
+  await comm.startComm()
+  const aListAgain = JSON.parse((await registry.executeTool('channel_list', {})).text)
+  assert.ok(aListAgain.items.some((c) => c.channelId === chanId), 'A channel recovered after switch back')
+  assert.equal(aListAgain.items.some((c) => c.channelId === createdB.channelId), false, 'B channel not visible to A')
+  const aRoutesAgain = JSON.parse((await registry.executeTool('host_routes_list', {})).text)
+  assert.ok(aRoutesAgain.items.some((r) => r.key === 'GET /a-route'), 'A route recovered after switch back')
+  assert.equal(aRoutesAgain.items.some((r) => r.key === 'GET /b-route'), false, 'B route not visible to A')
+  // A 路由 dispatch 仍服务本人（ctx.accountId=A）且 B 路由不服务 A
+  const aInvokeOwn = JSON.parse((await registry.executeTool('host_invoke', { method: 'GET', path: '/a-route' })).text)
+  assert.equal(aInvokeOwn.status, 200, 'A invoke own route 200')
+  assert.deepEqual(aInvokeOwn.body, { owner: 'alice' }, 'A invoke own route body')
+  // A 的 allow 持久化（P1-4 非本地频道持久化 & 刷新恢复）
+  // 在 A 下订阅 ownerChannel 并持久化 settings allow=[foreign]（seq 1300）
+  comm.__injectChannelFrameForTest(frameFrom(pairOwner, ownerChannel, 1300, { type: 'channel.settings', allow: [foreignPair.publicKeySign], ts: Date.now() }))
+  await flush(60)
+  assert.deepEqual(runtime.getChannelAllow(ownerChannel), [foreignPair.publicKeySign], 'A allow set before reload')
+  const persistedForeign = await channelMod.listLocalChannels() // 本地身份记录（ownerChannel 非本地，需 localGetChannel via commDb）
+  void persistedForeign
+  const storedOwner = await comm.localGetChannel(ownerChannel)
+  assert.equal(storedOwner?.allow?.[0], foreignPair.publicKeySign, 'non-local channel allow persisted per account')
+  assert.equal(storedOwner?.lastSettingsSeq, 1300, 'non-local channel lastSettingsSeq persisted')
+  // 模拟页面刷新：清空运行时状态（不删库），重新加载 → allow 恢复且首帧前已恢复（紧急 fail-closed 等待）
+  runtime.resetChannelRuntimeState()
+  assert.equal(runtime.getChannelAllow(ownerChannel), null, 'runtime cleared (simulated reload)')
+  // 手动触发 load：load 后允许状态恢复
+  await channelMod.loadLocalChannelAllowState()
+  assert.deepEqual(runtime.getChannelAllow(ownerChannel), [foreignPair.publicKeySign], 'allow recovered from persisted store after reload')
+  // 重放旧 seq 1300 的 settings 帧在 reload 后仍被拒绝（lastSettingsSeq 恢复生效）
+  runtime.resetChannelRuntimeState()
+  // 不清 lastSettingsSeq 的持久化路径：重置后又让首帧触发 ensureChannelStateLoaded（从库加载）
+  const settingsReplayAfterReload = frameFrom(pairOwner, ownerChannel, 1301, { type: 'channel.settings', allow: [], ts: Date.now() })
+  // 首帧是 settings（触发 load）→ 加载后 lastSettingsSeq=1300，1301 合法接受
+  comm.__injectChannelFrameForTest(settingsReplayAfterReload)
+  await flush(120)
+  assert.equal(runtime.getChannelAllow(ownerChannel), null, 'first settings frame after reload applies (load before eval)')
+  const replayOldAfterReload = frameFrom(pairOwner, ownerChannel, 1300, { type: 'channel.settings', allow: [foreignPair.publicKeySign], ts: Date.now() })
+  comm.__injectChannelFrameForTest(replayOldAfterReload)
+  await flush(80)
+  assert.equal(runtime.getChannelAllow(ownerChannel), null, 'old seq 1300 settings replayed after reload rejected')
+  void tools
+  void storedOwner
+
+  // ---- 11.10 host_* 5 工具：host_status / host_routes_list / host_route_set / host_route_delete / host_invoke ----
   const statusRes = JSON.parse((await registry.executeTool('host_status', {})).text)
   assert.equal(statusRes.online, true, 'host_status online')
   assert.equal(statusRes.registered, true, 'host_status registered')
+  assert.equal(typeof statusRes.commOnline, 'boolean', 'host_status commOnline field present')
   assert.match(statusRes.hostUrl, /^https:\/\/alice\.user\.chat\.fde2e\.com\/$/, 'host_status hostUrl template: ' + statusRes.hostUrl)
-  // host_routes_list 含内置 /goods/ + 空本地路由
   const listBefore = JSON.parse((await registry.executeTool('host_routes_list', {})).text)
   assert.ok(listBefore.items.some((r) => r.path === '/goods/' && r.builtin === true), 'host_routes_list includes builtin /goods/')
+  assert.ok(listBefore.items.some((r) => r.path === '/goods' && r.builtin === true), 'host_routes_list includes builtin GET /goods')
   // host_route_set 合法路由 GET /status → 200 {ok:true}
   const setRouteRes = JSON.parse((await registry.executeTool('host_route_set', { method: 'GET', path: '/status', body: { ok: true } })).text)
   assert.equal(setRouteRes.ok, true, 'host_route_set ok')
   assert.equal(setRouteRes.route.key, 'GET /status', 'host_route_set route key')
-  // host_routes_list 包含自定义路由
   const listAfter = JSON.parse((await registry.executeTool('host_routes_list', {})).text)
   assert.ok(listAfter.items.some((r) => r.key === 'GET /status' && r.builtin === false), 'host_routes_list includes custom route')
   // host_invoke 命中自定义路由（本机自测，不走网络）
@@ -2158,30 +2370,75 @@ console.log('OK 10: account-attributes P2 hardening probes (500 preserve, genera
   assert.equal(invokeCustom.headers['access-control-allow-origin'], '*', 'host_invoke custom CORS header')
   assert.equal(invokeCustom.headers['cache-control'], 'no-store', 'host_invoke custom cache-control')
   assert.equal(seenFetches.length, fetchCountBefore, 'host_invoke does not issue network requests')
-  // /goods/ 仍优先：host_invoke('GET','/goods/') 命中内置处理器（不是 404/本地路由）
+  // /goods/ 仍优先
   const invokeGoods = JSON.parse((await registry.executeTool('host_invoke', { method: 'GET', path: '/goods/' })).text)
   assert.equal(invokeGoods.status, 200, 'host_invoke /goods/ status 200')
   assert.ok(Array.isArray(invokeGoods.body?.items), 'host_invoke /goods/ returns builtin items shape')
+  const invokeGoodsExact = JSON.parse((await registry.executeTool('host_invoke', { method: 'GET', path: '/goods' })).text)
+  assert.equal(invokeGoodsExact.status, 200, 'host_invoke /goods status 200')
   // 未注册路径 → 404 NOT_FOUND
   const invokeMissing = JSON.parse((await registry.executeTool('host_invoke', { method: 'GET', path: '/nope-404' })).text)
   assert.equal(invokeMissing.status, 404, 'host_invoke missing → 404')
   assert.equal(invokeMissing.body.error, 'NOT_FOUND', 'host_invoke missing body error NOT_FOUND')
-  // 非法 path 被拒（含 ..、?、#、非 / 开头、超长）+ 不写库
-  for (const badPath of ['/a/../b', '/a?x=1', '/a#frag', 'status', '/' + 'a'.repeat(300)]) {
+
+  // ---- 11.11 P2-3 path 校验（编码/空段/反斜杠/空白/非 ASCII/保留前缀）----
+  const badPaths = [
+    '/a/../b', '/a?x=1', '/a#frag', 'status', '/' + 'a'.repeat(300),
+    '/a//b', '/a%2e%2e/b', '/a%2fb', '/a\\b', '/a b', '/a ', '/caf\u00e9', '/goods', '/goods/sub', '/goods/',
+  ]
+  for (const badPath of badPaths) {
     const bad = await registry.executeTool('host_route_set', { method: 'GET', path: badPath, body: {} })
-    assert.equal(bad.ok, false, `host_route_set rejects path ${badPath}: ${bad.text}`)
-    assert.equal(bad.error, 'E_VALIDATION', `host_route_set bad path error code ${badPath}`)
+    assert.equal(bad.ok, false, `host_route_set rejects path ${JSON.stringify(badPath)}: ${bad.text}`)
+    assert.equal(bad.error, 'E_VALIDATION', `host_route_set bad path error code ${JSON.stringify(badPath)}`)
   }
-  // 非法 method 被拒
+  // 非法 method
   const badMethod = await registry.executeTool('host_route_set', { method: 'DELETE', path: '/x', body: {} })
   assert.equal(badMethod.ok, false, 'host_route_set rejects non-whitelist method')
   assert.equal(badMethod.error, 'E_VALIDATION', 'bad method error E_VALIDATION')
-  // >64KB body 被拒且不写库
+  // >64KB body
   const huge = await registry.executeTool('host_route_set', { method: 'GET', path: '/huge', body: { blob: 'x'.repeat(70 * 1024) } })
   assert.equal(huge.ok, false, 'host_route_set rejects >64KB body')
   assert.equal(huge.error, 'E_VALIDATION', 'huge body E_VALIDATION')
+  // P2-2 headers 校验：CRLF / 非法头名 / 保留头（CORS/安全头）均拒绝
+  for (const [label, headers] of [
+    ['crlf-value', { 'x-probe': 'a\r\nInjected: 1' }],
+    ['bad-name', { 'x probe': '1' }],
+    ['reserved-cors-origin', { 'access-control-allow-origin': 'https://evil.test' }],
+    ['reserved-cors-credentials', { 'access-control-allow-credentials': 'true' }],
+    ['reserved-vary', { vary: 'Accept' }],
+    ['reserved-cache', { 'cache-control': 'public' }],
+    ['reserved-content-type', { 'content-type': 'text/html' }],
+    ['reserved-set-cookie', { 'set-cookie': 'a=b' }],
+    ['reserved-csp', { 'content-security-policy': 'default-src *' }],
+    ['reserved-xfo', { 'x-frame-options': 'ALLOWALL' }],
+  ]) {
+    const badHeader = await registry.executeTool('host_route_set', { method: 'GET', path: '/hdr', headers, body: {} })
+    assert.equal(badHeader.ok, false, `host_route_set rejects header ${label}: ${badHeader.text}`)
+    assert.equal(badHeader.error, 'E_VALIDATION', `header ${label} E_VALIDATION`)
+  }
+  // 合法自定义 header 可写，且响应保留 CORS（不可覆盖）
+  const setHeaderOk = JSON.parse((await registry.executeTool('host_route_set', {
+    method: 'GET', path: '/hdr-ok', headers: { 'X-Probe': '1' }, body: { ok: 1 },
+  })).text)
+  assert.equal(setHeaderOk.ok, true, 'valid custom header accepted')
+  const invokeHeaderOk = JSON.parse((await registry.executeTool('host_invoke', { method: 'GET', path: '/hdr-ok' })).text)
+  assert.equal(invokeHeaderOk.headers['x-probe'], '1', 'custom header echoed')
+  assert.equal(invokeHeaderOk.headers['access-control-allow-origin'], '*', 'CORS origin still *')
+  // 校验失败不写库
   const routesNow = await hostRoutes.listHostRoutes()
-  assert.equal(routesNow.some((r) => r.path === '/huge' || r.path === '/x' || r.path.includes('..')), false, 'invalid routes not persisted')
+  assert.equal(routesNow.some((r) => ['/huge', '/x', '/hdr'].includes(r.path)), false, 'invalid routes not persisted')
+  // P2-4 host_invoke 校验（非法 path / 非法 method / headers / body >1MiB）
+  for (const badInvoke of [
+    { method: 'GET', path: '/a/../b' },
+    { method: 'DELETE', path: '/status' },
+    { method: 'GET', path: '/status', headers: { 'x-probe': 'a\r\nb' } },
+    { method: 'GET', path: '/status', body: { blob: 'x'.repeat(1024 * 1024 + 10) } },
+  ]) {
+    const res = await registry.executeTool('host_invoke', badInvoke)
+    assert.equal(res.ok, false, `host_invoke rejects invalid args: ${JSON.stringify(Object.keys(badInvoke))} ${res.text}`)
+    assert.equal(res.error, 'E_VALIDATION', 'host_invoke invalid args E_VALIDATION')
+  }
+  // 显式 headers 不能覆盖 CORS（host_invoke 自测）
   // host_route_delete 幂等
   const del1 = JSON.parse((await registry.executeTool('host_route_delete', { method: 'GET', path: '/status' })).text)
   assert.equal(del1.ok, true)
@@ -2190,7 +2447,91 @@ console.log('OK 10: account-attributes P2 hardening probes (500 preserve, genera
   assert.equal(del2.ok, true)
   assert.equal(del2.deleted, false, 'host_route_delete idempotent deleted=false')
 
-  // ---- 10.9 12 个工具全部注册、source='comm'、iframe FORBIDDEN ----
+  // ---- 11.12 P2-8 channel_set_allowlist 限制（元素数 ≤256、单项 ≤256）----
+  const tooMany = await registry.executeTool('channel_set_allowlist', { channel: chanId, allow: Array.from({ length: 257 }, (_, i) => `k${i}`) })
+  assert.equal(tooMany.ok, false, 'channel_set_allowlist rejects >256 entries')
+  assert.equal(tooMany.error, 'E_VALIDATION', 'allow >256 entries E_VALIDATION')
+  const tooLongEntry = await registry.executeTool('channel_set_allowlist', { channel: chanId, allow: ['a'.repeat(4097)] })
+  assert.equal(tooLongEntry.ok, false, 'channel_set_allowlist rejects entry >4096 chars')
+  assert.equal(tooLongEntry.error, 'E_VALIDATION', 'allow entry >4096 E_VALIDATION')
+  const badCharEntry = await registry.executeTool('channel_set_allowlist', { channel: chanId, allow: ['not base64!'] })
+  assert.equal(badCharEntry.ok, false, 'channel_set_allowlist rejects non-base64url entry')
+  assert.equal(badCharEntry.error, 'E_VALIDATION', 'non-base64url entry E_VALIDATION')
+  // 未解锁 → channel_set_allowlist TRADE_LOCKED / channel_publish TRADE_LOCKED
+  await flush(80)
+  tradeStore.lockTrade()
+  const lockedAllow = await registry.executeTool('channel_set_allowlist', { channel: chanId, allow: [] })
+  assert.equal(lockedAllow.ok, false, 'set_allowlist locked fails')
+  assert.equal(lockedAllow.error, 'TRADE_LOCKED', 'set_allowlist locked → TRADE_LOCKED, got ' + lockedAllow.text)
+  const lockedPublish = await registry.executeTool('channel_publish', { channel: chanId, payload: { type: 'x' } })
+  assert.equal(lockedPublish.ok, false, 'channel_publish locked fails')
+  assert.equal(lockedPublish.error, 'TRADE_LOCKED', 'channel_publish locked → TRADE_LOCKED, got ' + lockedPublish.text)
+  await tradeStore.unlockTrade(A_PASSWORD)
+
+  // ---- 11.13 P1-3 交易密码轮换重包裹频道私钥 ----
+  // 先确认旧私钥可签名，记录 channelId；轮换后仍可 publish / set_allowlist（旧密码不可解、新密码可解）
+  const chanBeforeRotate = chanId
+  const pubBeforeRotate = JSON.parse((await registry.executeTool('channel_publish', { channel: chanBeforeRotate, payload: { type: 'pre-rotate', n: 0 } })).text)
+  assert.equal(typeof pubBeforeRotate.seq, 'number', 'publish before rotate ok')
+  const NEW_PASSWORD = 'alice-rot-654321'
+  const rotated = await tradeStore.rotateTradePassword(A_PASSWORD, NEW_PASSWORD)
+  assert.equal(rotated.ok, true, 'rotateTradePassword ok: ' + JSON.stringify(rotated))
+  // 轮换后已经解锁（新 KEK）
+  const pubAfterRotate = JSON.parse((await registry.executeTool('channel_publish', { channel: chanBeforeRotate, payload: { type: 'post-rotate', n: 1 } })).text)
+  assert.equal(typeof pubAfterRotate.seq, 'number', 'channel_publish works after password rotation: ' + JSON.stringify(pubAfterRotate))
+  assert.equal(pubAfterRotate.channel, chanBeforeRotate, 'channelId unchanged after rotation')
+  const allowAfterRotate = JSON.parse((await registry.executeTool('channel_set_allowlist', { channel: chanBeforeRotate, allow: [] })).text)
+  assert.equal(allowAfterRotate.channel, chanBeforeRotate, 'channel_set_allowlist works after rotation')
+  // 旧密码不再能解锁（verifier 已换）；新密码可解锁 / 解包（轮换后本地已 locked? 先 lock 再 unlock 新密码）
+  tradeStore.lockTrade()
+  const oldPwUnlock = await tradeStore.unlockTrade(A_PASSWORD)
+  assert.equal(oldPwUnlock.ok, false, 'old password rejected after rotation')
+  const newPwUnlock = await tradeStore.unlockTrade(NEW_PASSWORD)
+  assert.equal(newPwUnlock.ok, true, 'new password unlocks after rotation')
+  const pubAfterRelock = JSON.parse((await registry.executeTool('channel_publish', { channel: chanBeforeRotate, payload: { type: 'relock', n: 2 } })).text)
+  assert.equal(typeof pubAfterRelock.seq, 'number', 'channel_publish works after relock with new password')
+  // 用旧 KEK 直接解包会失败（证明已重包裹为新 KEK）
+  const oldKek = await e2ee.deriveLocalVaultKek(A_ID, A_PASSWORD)
+  const recAfterRotate = (await channelMod.listLocalChannels()).find((c) => c.channelId === chanBeforeRotate)
+  let oldKekFailed = false
+  try {
+    await e2ee.unwrapSecret(oldKek, recAfterRotate.wrappedSignSecretKey)
+  } catch {
+    oldKekFailed = true
+  }
+  assert.equal(oldKekFailed, true, 'old KEK cannot unwrap rotated channel key (rewrapped to new KEK)')
+  const newKek = await e2ee.deriveLocalVaultKek(A_ID, NEW_PASSWORD)
+  const unwrappedNew = await e2ee.unwrapSecret(newKek, recAfterRotate.wrappedSignSecretKey)
+  assert.ok(unwrappedNew.length > 100, 'new KEK unwraps rotated channel key')
+  // 轮换回原密码，避免影响后续
+  const back = await tradeStore.rotateTradePassword(NEW_PASSWORD, A_PASSWORD)
+  assert.equal(back.ok, true, 'rotate back ok')
+  await tradeStore.unlockTrade(A_PASSWORD)
+
+  // ---- 11.14 P2-1 原始 payload 重复键（最后出现者生效，与 JSON.parse/Hive 一致）----
+  // 构造原始文本：payload 重复两次（第一个是 {"type":"open"}，第二个是 {"type":"msg","n":9}），签名为第二个
+  {
+    const pairDup = e2ee.generateKeyPair()
+    const dupChannel = commChannel.channelIdFromSignPub(pairDup.publicKeySign)
+    const payloadText = '{"type":"msg","n":9}'
+    const rawHash = commChannel.channelPayloadHashRaw(payloadText)
+    const rawSeq = 9001
+    const rawTs = Date.now()
+    const rawSig = e2ee.signCanonical(
+      pairDup.signSecretKey,
+      commChannel.channelSigningString({ channel: dupChannel, seq: rawSeq, ts: rawTs, payloadHash: rawHash })
+    )
+    const rawFrameJson = `{"v":1,"channel":"${dupChannel}","seq":${rawSeq},"ts":${rawTs},"payload":{"type":"evil"},"payload":${payloadText},"signPubKey":"${pairDup.publicKeySign}","sig":"${rawSig}"}`
+    const dupFrames = []
+    const offDup = comm.addChannelListener(dupChannel, (f) => dupFrames.push(f))
+    comm.__injectRawChannelFrameTextForTest(rawFrameJson)
+    await flush(80)
+    assert.equal(dupFrames.length, 1, 'duplicate payload raw frame dispatched once with last payload')
+    assert.deepEqual(dupFrames[0].payload, { type: 'msg', n: 9 }, 'duplicate top-level payload uses last occurrence (JSON.parse semantics)')
+    offDup()
+  }
+
+  // ---- 11.15 12 个工具全部注册、source='comm'、iframe FORBIDDEN（含显式 iframeCallable:true 强制拒绝）----
   const regNames = registry.getRegisteredTools().map((t) => t.name)
   assert.equal(mod.commTools.COMM_TOOL_NAMES.length, 12, '12 comm tools declared')
   for (const name of mod.commTools.COMM_TOOL_NAMES) {
@@ -2200,6 +2541,10 @@ console.log('OK 10: account-attributes P2 hardening probes (500 preserve, genera
     assert.equal(registry.isIframeCallable(t), false, `${t.name} not iframe callable`)
     assert.equal(t.iframeCallable, false, `${t.name} iframeCallable=false`)
   }
+  // 显式 iframeCallable:true 的 comm source 工具仍不可 iframe 调用（P2-9）
+  assert.equal(registry.isIframeCallable({ name: 'channel_x', source: 'comm', iframeCallable: true }), false, 'comm source forces iframeCallable=false')
+  // 非 comm 自定义工具仍尊重显式 override（保持既有测试工具行为）
+  assert.equal(registry.isIframeCallable({ name: 'custom_x', source: 'custom', iframeCallable: true }), true, 'custom override still honored')
   const iframeCall = await registry.executeTool('channel_publish', { channel: chanId, payload: { type: 'x' } }, { iframe: true })
   assert.equal(iframeCall.ok, false, 'iframe channel_publish forbidden')
   assert.equal(iframeCall.error, 'FORBIDDEN', 'iframe channel_publish → FORBIDDEN')
@@ -2207,7 +2552,7 @@ console.log('OK 10: account-attributes P2 hardening probes (500 preserve, genera
   assert.equal(iframeCall2.error, 'FORBIDDEN', 'iframe host_route_set → FORBIDDEN')
   const forIframe = registry.getToolSummaries({ forIframe: true })
   assert.equal(forIframe.some((t) => t.source === 'comm' || t.name.startsWith('channel_') || t.name.startsWith('host_')), false, 'iframe listTools excludes comm tools')
-  console.log('OK 11: channel identity/allowlist/dedupe/recent + channel_* & host_* 12 tools (TRADE_LOCKED, validation, host_invoke, iframe FORBIDDEN)')
+  console.log('OK 11: channel identity/listener-allowlist/replay-dedupe/recent + channel_* & host_* 12 tools (TRADE_LOCKED, validation, host_invoke, rotation rewrap, account isolation, iframe FORBIDDEN)')
 }
 
 comm.stopComm()
