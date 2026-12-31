@@ -14,7 +14,7 @@ import {
   type ChatModelOption,
   type HiveChatAccount,
   type HiveKeyInfo,
-  type HiveRechargePack,
+  type HiveRechargeConfig,
   type HiveRuntimeConfig,
 } from './hive.js'
 
@@ -68,7 +68,7 @@ type RuntimeConfigState = {
   /** Hive 运行时配置（模型/提示词；登录后可用） */
   hiveRuntime: HiveRuntimeConfig | null
   /** Hive 积分充值配置（登录后可用；匿名时为 null） */
-  hiveRecharge: { enabled: boolean; packs: HiveRechargePack[] } | null
+  hiveRecharge: HiveRechargeConfig | null
 }
 
 export const useRuntimeConfig = create<RuntimeConfigState>(() => ({
@@ -361,7 +361,7 @@ export const initRuntimeConfig = (): Promise<void> => {
         ready: true,
         config,
         hiveRuntime: runtime,
-        hiveRecharge: runtime?.recharge ? { enabled: runtime.recharge.enabled, packs: runtime.recharge.packs ?? [] } : null,
+        hiveRecharge: runtime?.recharge ? { enabled: runtime.recharge.enabled } : null,
         loadError: null,
         hiveKeyError: keyError,
       })
@@ -527,9 +527,7 @@ export const refreshHiveMeta = async (): Promise<void> => {
     setHiveKeyMeta(response.key)
     useRuntimeConfig.setState({
       hiveRuntime: response.config,
-      hiveRecharge: response.config?.recharge
-        ? { enabled: response.config.recharge.enabled, packs: response.config.recharge.packs ?? [] }
-        : null,
+      hiveRecharge: response.config?.recharge ? { enabled: response.config.recharge.enabled } : null,
     })
   } catch {
     // 刷新失败保持现状，下次重载再取
