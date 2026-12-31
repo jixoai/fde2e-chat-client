@@ -48,6 +48,7 @@ export * as chunking from '${root}/src/services/chat/chunking.ts'
 export * as settings from '${root}/src/services/settings.ts'
 export * as compactionState from '${root}/src/services/chat/compactionState.ts'
 export * as pathMod from '${root}/src/services/chat/path.ts'
+export * as schemaMod from '${root}/src/services/chat/schema.ts'
 `
 )
 
@@ -149,7 +150,7 @@ if (typeof globalThis.window === 'undefined') {
 }
 
 const mod = requireProbe(path.join(outDir, 'probe.cjs'))
-const { chatStore, db, idbMock, hive, context, reply, sessionQuery, compaction, registry, sessionTools, config, chunking, settings, compactionState, pathMod } = mod
+const { chatStore, db, idbMock, hive, context, reply, sessionQuery, compaction, registry, sessionTools, config, chunking, settings, compactionState, pathMod, schemaMod } = mod
 rmSync(outDir, { recursive: true, force: true })
 
 // ---------------------------------------------------------------------------
@@ -1603,6 +1604,60 @@ const footnote = (session) => session.messages.map((m) => m.content ?? m.blocks?
   }
 
   console.log('OK 7: round-2 regression (P1-A concurrent send during compaction commits, P1-B edited root compaction, P1-C paged first-message edit keeps root/history, P1-D jump+send+reload window/loadEarlier)')
+}
+
+
+// ===========================================================================
+// 8. v12 -> v13 chat-demo schema upgrade (union stores, idempotent)
+// ===========================================================================
+{
+  assert.equal(schemaMod.CHAT_DEMO_DB_VERSION, 13, 'schema version bumped to 13')
+  const created = new Set(['sessions', 'files', 'sessionsStaging', 'filesStaging', 'sessionSummaries', 'products', 'orders', 'deliveries', 'goodsKeys'])
+  const keyPaths = new Map([['sessions', 'id'], ['files', 'id'], ['sessionsStaging', 'id'], ['filesStaging', 'id'], ['sessionSummaries', 'id'], ['products', 'id'], ['orders', 'id'], ['deliveries', 'orderId'], ['goodsKeys', 'accountId']])
+  const indexes = new Map([['sessionSummaries', new Set(['fileIds'])]])
+  const fakeDb = {
+    objectStoreNames: { contains: (name) => created.has(name) },
+    createObjectStore: (name, options) => {
+      created.add(name)
+      if (options?.keyPath) keyPaths.set(name, options.keyPath)
+      return {
+        indexNames: { contains: (_n) => false },
+        createIndex: (_name, _keyPath, _options) => { indexes.get(name)?.add(_name) },
+      }
+    },
+  }
+  const fakeTx = {
+    objectStore: (name) => ({
+      indexNames: { contains: (n) => indexes.get(name)?.has(n) ?? false },
+      createIndex: (n, k) => indexes.get(name)?.add(n),
+    }),
+  }
+  schemaMod.ensureChatDemoSchema(fakeDb, fakeTx)
+  for (const name of ['sessionChunks', 'messageIndex', 'sessionCompactions']) {
+    assert.equal(created.has(name), true, `v13 upgrade creates ${name}`)
+    assert.equal(keyPaths.get(name), 'key', `${name} uses keyPath "key"`)
+  }
+  for (const name of ['sessions', 'files', 'sessionsStaging', 'filesStaging', 'sessionSummaries', 'products', 'orders', 'deliveries', 'goodsKeys']) {
+    assert.equal(created.has(name), true, `v13 upgrade keeps ${name}`)
+  }
+  assert.equal(keyPaths.get('products'), 'id')
+  assert.equal(keyPaths.get('deliveries'), 'orderId')
+  assert.equal(keyPaths.get('goodsKeys'), 'accountId')
+  // idempotent second call: creates nothing new
+  let createdCalls = 0
+  const spy = { ...fakeDb, createObjectStore: (n, o) => { createdCalls += 1; return fakeDb.createObjectStore(n, o) } }
+  schemaMod.ensureChatDemoSchema(spy, fakeTx)
+  assert.equal(createdCalls, 0, 'ensureChatDemoSchema idempotent on fully migrated store set')
+  // simulate v12 DB opened through real db.openDB: v13 schema creates both chunk stores and trade stores
+  const probeDb = await idbMock.openDB('chat-demo', 13, {
+    upgrade(udb, _oldVersion, _newVersion, tx) {
+      schemaMod.ensureChatDemoSchema(udb, tx)
+    },
+  })
+  for (const name of ['sessionChunks', 'messageIndex', 'sessionCompactions', 'products', 'orders', 'deliveries', 'goodsKeys', 'sessionSummaries', 'sessions', 'files', 'sessionsStaging', 'filesStaging']) {
+    assert.equal(probeDb.objectStoreNames.contains(name), true, `openDB v13 upgrade creates ${name}`)
+  }
+  console.log('OK 8: v12->v13 schema union upgrade (chunk/compaction stores + zero-storage trade stores, idempotent)')
 }
 
 function chatHelpersReset() {}
