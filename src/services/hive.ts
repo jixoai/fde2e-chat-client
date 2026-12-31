@@ -142,18 +142,8 @@ export const normalizeModelConfigs = (input: unknown): ChatModelOption[] => {
   return result
 }
 
-export type HiveRechargePack = {
-  id: string
-  title: string
-  /** 到账积分（balanceCents 增量） */
-  creditsCents: number
-  /** 售价（人民币分） */
-  priceCents: number
-}
-
 export type HiveRechargeConfig = {
   enabled: boolean
-  packs: HiveRechargePack[]
 }
 
 export type HiveRuntimeConfig = {
@@ -167,7 +157,7 @@ export type HiveRuntimeConfig = {
   /** 登录者分组信息（仅展示用，不参与模型解析逻辑） */
   groupKey?: string
   groupName?: string
-  /** 积分充值配置（是否启用 + 可购买积分包） */
+  /** 积分充值配置（是否启用） */
   recharge?: HiveRechargeConfig
 }
 
@@ -297,11 +287,14 @@ const readStoredAccount = (): HiveChatAccount | null => {
 export class HiveApiError extends Error {
   readonly status?: number
   readonly code?: string
-  constructor(message: string, status?: number, code?: string) {
+  /** 服务端错误附带的结构化 details（如 409 的 activeOrder、400 的手动金额范围） */
+  readonly details?: unknown
+  constructor(message: string, status?: number, code?: string, details?: unknown) {
     super(message)
     this.name = 'HiveApiError'
     this.status = status
     this.code = code
+    this.details = details
   }
 }
 
@@ -358,6 +351,7 @@ export const setHiveKeyMeta = (meta: Omit<HiveKeyInfo, 'apiKey' | 'created'>) =>
 const parseHiveError = async (response: Response): Promise<HiveApiError> => {
   let message = `请求失败（${response.status}）`
   let code: string | undefined
+  let details: unknown
   try {
     const body: unknown = await response.json()
     if (body !== null && typeof body === 'object') {
@@ -374,11 +368,14 @@ const parseHiveError = async (response: Response): Promise<HiveApiError> => {
       } else if (typeof record.error === 'string') {
         code = record.error
       }
+      if (record.details !== undefined) {
+        details = record.details
+      }
     }
   } catch {
     // 非 JSON 响应沿用默认文案
   }
-  return new HiveApiError(message, response.status, code)
+  return new HiveApiError(message, response.status, code, details)
 }
 
 const hiveRequest = async <T>(
@@ -748,33 +745,129 @@ export const isAllowedCheckoutUrl = (raw: string): boolean => {
   }
 }
 
+export type HiveProductCategory = {
+  category: string
+  count: number
+}
+
+export type HiveProduct = {
+  id: string
+  category: string
+  name: string
+  description: string
+  thumbnailUrl?: string
+  priceCents: number
+  creditsCents?: number
+  minPayableCents: number
+  maxPayableCents: number
+  qrPoolCount: number
+  qrPoolAvailable: number
+  sortOrder: number
+}
+
+export type HiveProductListResponse = {
+  items: HiveProduct[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export type HiveRechargeOrderStatus = 'queued' | 'pending' | 'credited' | 'cancelled' | 'expired'
+
 export type HiveRechargeOrder = {
   id: string
-  packId: string
-  packTitle: string
+  productId: string
+  productName: string
+  productCategory: string
   creditsCents: number
   priceCents: number
-  payOrderId: string
-  merchantOrderNo: string
-  checkoutUrl: string
-  status: 'pending' | 'credited'
-  expiresAt: string
+  requestedCents?: number
+  payableCents?: number
+  tailCents?: number
+  payOrderId?: string
+  merchantOrderNo?: string
+  checkoutUrl?: string
+  status: HiveRechargeOrderStatus
+  activatedAt?: string
+  recycleAt?: string
+  expiresAt?: string
   createdAt: string
+  cancelledAt?: string
+  closedReason?: string
   creditedAt?: string
 }
 
-/** 创建积分充值订单（返回 PAY 收银台链接）。 */
+/** 是否充值中（queued/pending）：可取消、占位。 */
+export const isHiveRechargeOrderActive = (order: HiveRechargeOrder): boolean =>
+  order.status === 'queued' || order.status === 'pending'
+
+/** 商品列表分类（当前收款应用全部 listed 分类）。 */
+export const fetchHiveProductCategories = async (
+  token: string | null
+): Promise<HiveProductCategory[]> => {
+  if (!token) {
+    throw new HiveAuthError('请先登录 FDE2E 账号', 401, 'E_UNAUTHENTICATED')
+  }
+  const response = await hiveRequest<{ categories: HiveProductCategory[] }>(
+    token,
+    '/api/chat/products/categories'
+  )
+  return response.categories ?? []
+}
+
+/** 按分类分页拉取上架商品（category 必填，limit ≤ 50）。 */
+export const fetchHiveProducts = async (
+  token: string | null,
+  params: { category: string; limit?: number; offset?: number }
+): Promise<HiveProductListResponse> => {
+  if (!token) {
+    throw new HiveAuthError('请先登录 FDE2E 账号', 401, 'E_UNAUTHENTICATED')
+  }
+  const query = new URLSearchParams()
+  query.set('category', params.category)
+  query.set('limit', String(Math.min(Math.max(params.limit ?? 20, 1), 50)))
+  query.set('offset', String(Math.max(params.offset ?? 0, 0)))
+  const response = await hiveRequest<HiveProductListResponse>(
+    token,
+    `/api/chat/products?${query.toString()}`
+  )
+  return {
+    items: response.items ?? [],
+    total: response.total ?? 0,
+    limit: response.limit ?? (params.limit ?? 20),
+    offset: response.offset ?? (params.offset ?? 0),
+  }
+}
+
+export type HiveCreateRechargeOrderInput = {
+  productId: string
+  amountCents?: number
+  idempotencyKey?: string
+  replace?: boolean
+}
+
+/** 创建积分充值订单（返回充值订单；无池商品需显式 amountCents）。 */
 export const createHiveRechargeOrder = async (
   token: string | null,
-  packId: string,
-  idempotencyKey?: string
+  input: HiveCreateRechargeOrderInput
 ): Promise<HiveRechargeOrder> => {
   if (!token) {
     throw new HiveAuthError('请先登录 FDE2E 账号', 401, 'E_UNAUTHENTICATED')
   }
-  const body: { packId: string; idempotencyKey?: string } = { packId }
-  if (idempotencyKey) {
-    body.idempotencyKey = idempotencyKey
+  const body: {
+    productId: string
+    amountCents?: number
+    idempotencyKey?: string
+    replace?: boolean
+  } = { productId: input.productId }
+  if (typeof input.amountCents === 'number') {
+    body.amountCents = input.amountCents
+  }
+  if (input.idempotencyKey) {
+    body.idempotencyKey = input.idempotencyKey
+  }
+  if (input.replace) {
+    body.replace = true
   }
   const response = await hiveRequest<{ order: HiveRechargeOrder }>(token, '/api/chat/recharge/orders', {
     method: 'POST',
@@ -784,6 +877,85 @@ export const createHiveRechargeOrder = async (
     throw new HiveAuthError('登录状态已失效，请重新登录', 401, 'E_UNAUTHENTICATED')
   }
   return response.order
+}
+
+/** 当前充值中（queued/pending）订单；无则返回 null。 */
+export const fetchHiveCurrentRechargeOrder = async (
+  token: string | null
+): Promise<HiveRechargeOrder | null> => {
+  if (!token) {
+    throw new HiveAuthError('请先登录 FDE2E 账号', 401, 'E_UNAUTHENTICATED')
+  }
+  const response = await hiveRequest<{ order?: HiveRechargeOrder }>(
+    token,
+    '/api/chat/recharge/orders/current'
+  )
+  return response.order ?? null
+}
+
+/** 最近充值订单（含已到账/已取消/已过期）。 */
+export const fetchHiveRechargeOrders = async (
+  token: string | null,
+  limit = 20
+): Promise<HiveRechargeOrder[]> => {
+  if (!token) {
+    throw new HiveAuthError('请先登录 FDE2E 账号', 401, 'E_UNAUTHENTICATED')
+  }
+  const query = new URLSearchParams({ limit: String(Math.min(Math.max(limit, 1), 50)) })
+  const response = await hiveRequest<{ items: HiveRechargeOrder[] }>(
+    token,
+    `/api/chat/recharge/orders?${query.toString()}`
+  )
+  return response.items ?? []
+}
+
+/** 取消充值中订单（已到账/已关闭返回 409）。 */
+export const cancelHiveRechargeOrder = async (
+  token: string | null,
+  id: string
+): Promise<HiveRechargeOrder> => {
+  if (!token) {
+    throw new HiveAuthError('请先登录 FDE2E 账号', 401, 'E_UNAUTHENTICATED')
+  }
+  const response = await hiveRequest<{ order: HiveRechargeOrder }>(
+    token,
+    `/api/chat/recharge/orders/${encodeURIComponent(id)}/cancel`,
+    { method: 'POST', body: '{}' }
+  )
+  return response.order
+}
+
+/** 充值状态 WebSocket 地址（由 HIVE_API_ORIGIN 推导 http→ws / https→wss）。 */
+export const rechargeWsUrl = (): string => {
+  if (!HIVE_API_ORIGIN) {
+    return ''
+  }
+  const wsOrigin = HIVE_API_ORIGIN.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:')
+  return `${wsOrigin}/api/chat/recharge/ws`
+}
+
+/**
+ * 由收银台 checkoutUrl（`https://pay.fde2e.com/checkout/<token>`）推导二维码图地址：
+ * `https://pay.fde2e.com/api/public/v1/checkouts/<token>/qr.svg`。不合法/缺 token 返回 null。
+ */
+export const checkoutQrUrl = (checkoutUrl: string | null | undefined): string | null => {
+  if (!checkoutUrl || !isAllowedCheckoutUrl(checkoutUrl)) {
+    return null
+  }
+  try {
+    const url = new URL(checkoutUrl)
+    const match = url.pathname.match(/\/checkout\/([^/]+)\/?$/)
+    if (!match) {
+      return null
+    }
+    const token = decodeURIComponent(match[1])
+    if (!token) {
+      return null
+    }
+    return `${url.origin}/api/public/v1/checkouts/${encodeURIComponent(token)}/qr.svg`
+  } catch {
+    return null
+  }
 }
 
 export const ensureHiveKey = async (

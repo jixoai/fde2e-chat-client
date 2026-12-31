@@ -12,7 +12,10 @@
     "lint": "oxlint src rspack.config.ts",
     "format": "oxfmt --write .",
     "test:lint": "node scripts/lint-runtime.test.mjs",
-    "probe:lint": "node scripts/lint-browser-probe.mjs"
+    "probe:lint": "node scripts/lint-browser-probe.mjs",
+    "probe:trade": "node scripts/trade-ui-probe.mjs",
+    "probe:recharge": "node scripts/recharge-probe.mjs",
+    "probe": "node scripts/trade-ui-probe.mjs && node scripts/recharge-probe.mjs"
   },
   "dependencies": {
     "@biomejs/js-api": "6.1.0",

@@ -152,9 +152,60 @@ assert.ok(zh.includes('充值积分') && zh.includes('去支付'))
 assert.ok(en.includes('Insufficient points. Please top up and try again.'))
 assert.ok(en.includes('Points cap'))
 assert.ok(en.includes('Top up points') && en.includes('Pay now'))
-// 充值入口挂载在账号弹窗内（打包前有 account-topup-open / account-topup-pay）
+// 充值入口挂载在账号弹窗内（非嵌套 Modal：视图切换 + 商品/订单/手动金额面板）
 assert.ok(account.includes('data-testid="account-topup-open"'), 'HiveAccountDialog 应有 account-topup-open')
 assert.ok(account.includes('data-testid="account-topup-pay"'), 'HiveAccountDialog 应有 account-topup-pay')
+assert.ok(account.includes('account-topup-buy-'), 'HiveAccountDialog 应有 account-topup-buy-<productId>')
+assert.ok(account.includes('account-topup-order'), 'HiveAccountDialog 应有充值中订单面板')
+assert.ok(account.includes('account-topup-confirm'), 'HiveAccountDialog 应有重复充值确认面板')
+assert.ok(account.includes('account-topup-manual'), 'HiveAccountDialog 应有手动金额输入面板')
+assert.ok(account.includes('account-topup-load-more'), 'HiveAccountDialog 应有加载更多')
+assert.ok(account.includes("view === 'recharge'"), 'HiveAccountDialog 应使用视图切换')
+assert.equal((account.match(/<Modal/g) ?? []).length, 1, 'HiveAccountDialog 只应有一个 Modal（禁止嵌套模态）')
+// P0 回归防护（hook 顺序）：HiveAccountDialog 所有 hook 调用必须在最早的 `if (!open)` 条件 return 之前
+{
+  const guardMatch = account.match(/if \(!open\) \{\n\s+return null/)
+  assert.ok(guardMatch && typeof guardMatch.index === 'number', 'HiveAccountDialog 应有 if (!open) 早退')
+  const openGuard = guardMatch.index
+  const hookCall = /\buse(?:State|Effect|Callback|Memo|Ref|Id|Translate|HiveSession|RuntimeConfig|HiveAuthDialog)\s*\(/g
+  let match
+  let lastHook = -1
+  while ((match = hookCall.exec(account)) !== null) {
+    lastHook = match.index
+  }
+  assert.ok(lastHook >= 0, '应识别到 hook 调用')
+  assert.ok(lastHook < openGuard, `hook 调用必须在条件 return 之前（最后 hook @${lastHook}，早退 @${openGuard}）`)
+  // 新增界面不得再用「·」拼连
+  assert.ok(!account.includes('{order.productName} ·'), '确认摘要不得用 · 拼连')
+  assert.ok(!account.includes('¥{formatPriceYuan(payable)} ·'), '最近订单不得用 · 拼连')
+  assert.ok(account.includes('aria-label={`${t(\'hiveRechargePay\')} ${product.name}`}'), '去支付按钮 aria-label 应带商品名')
+  assert.ok(account.includes('aria-describedby={manual.error ? manualErrorId : undefined}'), '手动金额错误应关联 aria-describedby')
+  assert.ok(account.includes('aria-invalid={manual.error ? true : undefined}'), '手动金额错误应标 aria-invalid')
+  // P1 回归防护
+  assert.ok(account.includes('page.items.length >= pageLimit'), 'P1-1: 加载更多必须按本页条数推导，不用 total 当总条数')
+  assert.ok(!account.includes('products.length < productsTotal'), 'P1-1: 不得用 total 当总条数')
+  assert.ok(account.includes('isPending && !activeOrderExpired ? checkoutQrUrl'), 'P1-2: 只有 expiresAt 过期才打码，recycleAt 只提示')
+  assert.ok(!account.includes('const activeOrderMasked = activeOrderExpired || activeOrderRecycled'), 'P1-2: 不得在 recycleAt 就整体打码')
+  assert.ok(account.includes('recheckCurrentOrder'), 'P1-3: WS 状态不符应刷新当前订单')
+  assert.ok(account.includes('onOpen: () =>'), 'P1-3: WS 连接/重连后应补拉当前订单')
+  assert.ok(account.includes('onOpenSeq') || account.includes('actionSeqRef.current') && account.includes('openSeq'), 'P1-3: onOpen 补拉的旧值不能覆盖在途 create/cancel')
+  assert.ok(account.includes('orderActiveTransition'), 'P1-1: order_active 每 tick 快照不得清掉同单确认面板（走纯函数决策）')
+  assert.ok(account.includes('watchInfoRef'), 'P2-2: 观看商品≠活跃订单商品时跳过 recheck 轮询')
+  assert.ok(account.includes('productsReqRef'), 'P1-4: 商品请求应有 seq 守卫')
+  assert.ok(account.includes('actionSeqRef.current'), 'P1-4: 动作请求应有 seq 守卫')
+  assert.ok(account.includes('err instanceof HiveApiError && err.status === 409'), 'P2-2: 取消 409 应同步刷新当前订单')
+  assert.equal((account.match(/hiveRechargeOrderMayRecycled/g) ?? []).length, 1, 'P1-2: recycleAt 提示只保留一处')
+}
+// P2: 未使用的 i18n key 已清理；zh/en key 同步
+{
+  const zhKeysAfter = [...zh.matchAll(/^\s{2}([A-Za-z0-9_]+):/gm)].map((m) => m[1])
+  const enKeysAfter = [...en.matchAll(/^\s{2}([A-Za-z0-9_]+):/gm)].map((m) => m[1])
+  assert.deepEqual(enKeysAfter, zhKeysAfter, 'zh/en i18n key 必须同步')
+  assert.ok(!zhKeysAfter.includes('hiveRechargeLoadFailed'), '未使用 key hiveRechargeLoadFailed 应清理')
+  assert.ok(!zhKeysAfter.includes('hiveRechargeClose'), '未使用 key hiveRechargeClose 应清理')
+  assert.ok(!zhKeysAfter.includes('hiveRechargeLead'), '旧 hiveRechargeLead 应清理')
+  assert.ok(zhKeysAfter.includes('hiveRechargeReturnSuccess') && zhKeysAfter.includes('hiveRechargeReturnRefreshed'), '保留回跳提示 key')
+}
 const zhKeys = [...zh.matchAll(/^\s{2}([A-Za-z0-9_]+):/gm)].map((m) => m[1])
 const enKeys = [...en.matchAll(/^\s{2}([A-Za-z0-9_]+):/gm)].map((m) => m[1])
 assert.deepEqual(enKeys, zhKeys, 'zh/en i18n key 必须同步')
@@ -204,7 +255,7 @@ const assertEq = (actual, expected, label) => {
   for (const url of allowed) assert.equal(hive.isAllowedCheckoutUrl(url), true, `应允许 ${url}`)
   for (const url of blocked) assert.equal(hive.isAllowedCheckoutUrl(url), false, `应拒绝 ${url}`)
 }
-// 6c. 幂等下单请求：带 Bearer 与 packId/idempotencyKey 的 POST；401 清会话并抛 HiveAuthError
+// 6c. 幂等下单请求：带 Bearer 与 productId/idempotencyKey/replace 的 POST；401 清会话并抛 HiveAuthError
 {
   probeSaved.globals.fetch = globalThis.fetch
   const requests = []
@@ -212,9 +263,11 @@ const assertEq = (actual, expected, label) => {
     requests.push({ url: String(url), method: init?.method ?? 'GET', headers: init?.headers, body: init?.body })
     return new Response(JSON.stringify({
       order: {
-        id: 'ord-1', packId: 'p100', packTitle: '100 积分', creditsCents: 100, priceCents: 1000,
+        id: 'ord-1', productId: 'p100', productName: '100 积分', productCategory: 'chat-points',
+        creditsCents: 100, priceCents: 1000, requestedCents: 1000, payableCents: 1000, tailCents: 0,
         payOrderId: 'pay-1', merchantOrderNo: 'chr_x', checkoutUrl: 'https://pay.fde2e.com/checkout/tok',
-        status: 'pending', expiresAt: '2026-12-31T00:00:00Z', createdAt: '2026-12-31T00:00:00Z',
+        status: 'pending', activatedAt: '2026-12-31T00:00:00Z', recycleAt: '2026-12-31T00:02:00Z',
+        expiresAt: '2026-12-31T00:05:00Z', createdAt: '2026-12-31T00:00:00Z',
       },
     }), { status: 201, headers: { 'Content-Type': 'application/json' } })
   }
@@ -231,17 +284,19 @@ const assertEq = (actual, expected, label) => {
   rmSync(outDir, { recursive: true, force: true })
   mkdirSync(outDir, { recursive: true })
   const entry2 = path.join(root, 'scripts', '__trade-ui-probe-entry2.ts')
-  writeFileSync(entry2, `export * as hive from '../src/services/hive.js'\nexport * as rechargeRefresh from '../src/services/rechargeReturnRefresh.js'\n`)
+  writeFileSync(entry2, `export * as hive from '../src/services/hive.js'\nexport * as rechargeRefresh from '../src/services/rechargeReturnRefresh.js'\nexport * as rechargeQueue from '../src/services/rechargeQueue.js'\n`)
   buildProbe(entry2, 'probe2.cjs')
   const mod2 = requireProbe(path.join(outDir, 'probe2.cjs'))
   const hive2 = mod2.hive
   assert.equal(hive2.getHiveToken(), 'tok-1', 'probe 应读到注入的会话令牌')
-  const order = await hive2.createHiveRechargeOrder(hive2.getHiveToken(), 'p100', 'chat-recharge-fixed-key')
+  const order = await hive2.createHiveRechargeOrder(hive2.getHiveToken(), {
+    productId: 'p100', idempotencyKey: 'chat-recharge-fixed-key', replace: true, amountCents: 1000,
+  })
   assert.equal(order.checkoutUrl, 'https://pay.fde2e.com/checkout/tok')
   assert.equal(requests.length, 1, '下单应发一次请求')
   assert.equal(requests[0].method, 'POST')
   assert.ok(requests[0].url.endsWith('/api/chat/recharge/orders'), '下单端点应为 /api/chat/recharge/orders')
-  assertEq(JSON.parse(requests[0].body), { packId: 'p100', idempotencyKey: 'chat-recharge-fixed-key' }, '下单请求体')
+  assertEq(JSON.parse(requests[0].body), { productId: 'p100', amountCents: 1000, idempotencyKey: 'chat-recharge-fixed-key', replace: true }, '下单请求体')
   assert.equal(requests[0].headers.get('Authorization'), 'Bearer tok-1', '下单必须带 chat Bearer')
   // 401 → 清会话并抛 HiveAuthError（HiveAccountDialog 据此关闭充值弹窗）
   globalThis.fetch = async () => new Response(JSON.stringify({ code: 'E_UNAUTHENTICATED', message: '请先登录' }), { status: 401, headers: { 'Content-Type': 'application/json' } })
@@ -249,12 +304,47 @@ const assertEq = (actual, expected, label) => {
   // 会因 hiveRequest 的 getHiveToken() !== token 分支先抛普通 HiveAuthError（name 仍是 HiveAuthError）
   let authError = null
   try {
-    await hive2.createHiveRechargeOrder('tok-1', 'p100', 'k')
+    await hive2.createHiveRechargeOrder('tok-1', { productId: 'p100' })
   } catch (err) {
     authError = err
   }
   assert.ok(authError instanceof hive2.HiveAuthError, `401 应抛 HiveAuthError，实际 ${authError && authError.constructor?.name}`)
   assert.equal(hive2.getHiveToken(), null, '401 应清本地会话令牌')
+
+  // 6c2. 409 冲突与 400 手动金额 details 暴露：UI 能拿到 activeOrder / min-max
+  {
+    mem.set('chat-demo:hive-token', 'tok-2')
+    mem.set('chat-demo:hive-account', JSON.stringify({ id: 'acc-1', username: 'u', displayName: 'U' }))
+    hive2.useHiveSession.setState({ token: 'tok-2', account: { id: 'acc-1', username: 'u', displayName: 'U' } })
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      code: 'E_CONFLICT',
+      message: '已有充值中订单',
+      details: { activeOrder: { id: 'ord-active', productId: 'p100', productName: '100 积分', productCategory: 'chat-points', creditsCents: 100, priceCents: 1000, status: 'pending', createdAt: '2026-12-31T00:00:00Z' } },
+    }), { status: 409, headers: { 'Content-Type': 'application/json' } })
+    let conflictErr = null
+    try {
+      await hive2.createHiveRechargeOrder('tok-2', { productId: 'p100' })
+    } catch (err) {
+      conflictErr = err
+    }
+    assert.ok(conflictErr instanceof hive2.HiveApiError, '409 应抛 HiveApiError')
+    assert.equal(conflictErr.status, 409)
+    assert.equal(conflictErr.code, 'E_CONFLICT')
+    assert.equal(conflictErr.details?.activeOrder?.id, 'ord-active', '409 details.activeOrder 应被暴露')
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      code: 'E_VALIDATION',
+      message: '需要手动金额',
+      details: { manualAmountRequired: true, minPayableCents: 990, maxPayableCents: 1010 },
+    }), { status: 400, headers: { 'Content-Type': 'application/json' } })
+    let rangeErr = null
+    try {
+      await hive2.createHiveRechargeOrder('tok-2', { productId: 'p200' })
+    } catch (err) {
+      rangeErr = err
+    }
+    assert.equal(rangeErr?.details?.minPayableCents, 990, '400 details 应带 minPayableCents')
+    assert.equal(rangeErr?.details?.maxPayableCents, 1010, '400 details 应带 maxPayableCents')
+  }
 
   // 6d. 回跳补刷新：首两次未到账继续退避重刷，余额增长后停止；cancel 后不再触发
   {
