@@ -21,7 +21,22 @@ export const getVisibleMessages = (session: Session): Message[] => {
   if (session.leafMessageId) {
     const path = visiblePathFromLeaf(session.messages, session.leafMessageId)
     if (path.length > 0) {
-      return path
+      const first = path[0] as { parentId?: string | null }
+      // P1-C/P1-D：路径首条 parentId 非空但不在窗口 → 路径被窗口截断（祖先未加载）；
+      // 若窗口内另有可达的更完整链则用 fallback（不返回被截断的少量消息）。
+      const truncated = first?.parentId != null && !session.messages.some((m) => m.id === first.parentId)
+      if (!truncated) {
+        return path
+      }
+      // 路径被窗口截断：若路径只占窗口很小一部分（如窗口首条被编辑后新分支仅 2 条），
+      // 退化返回窗口消息本身（按 seq 排序）以保留已加载历史与新消息，而不是只剩 2 条。
+      if (path.length * 2 < session.messages.length) {
+        return [...session.messages].sort(
+          (a, b) => ((a as SequencedMessage).seq ?? 0) - ((b as SequencedMessage).seq ?? 0)
+        )
+      }
+      const fallback = visiblePathFallback(session.messages)
+      return fallback.length >= path.length ? fallback : path
     }
     // P0-4 防御：leaf 不在当前窗口（如分页/跳转后窗口替换）时退化，而不是返回空数组。
     return visiblePathFallback(session.messages)
@@ -144,6 +159,8 @@ export const appendBranch = (
   const bounded = boundMessagesBySeq(merged, MAX_WINDOW_MESSAGES, 'latest')
   return {
     ...session,
+    // 根：仅显式挂到 null parent（真正的新根/根编辑）时切换；分页窗口首条编辑已改用消息自身 parentId，
+    // 不会进入此分支（P1-C）。
     rootMessageId: parentId === null ? first.id : session.rootMessageId,
     leafMessageId: lastNew.id,
     lastSeq: lastNew.seq,

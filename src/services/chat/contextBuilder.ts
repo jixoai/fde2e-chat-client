@@ -5,7 +5,6 @@
  * - 摘要失效/无摘要：同样从该锚点回溯加载未压缩可见路径轮次（有界）；
  * - 不整会话加载、不依赖新追加未落盘的 leaf（P0-2）。
  */
-import { getVisibleMessages } from './branches.js'
 import { iterateVisiblePathBackwards } from './path.js'
 import { estimateMessageTokens } from './compactionText.js'
 import type { Message, SequencedMessage, Session } from './types.js'
@@ -13,7 +12,6 @@ import type { Message, SequencedMessage, Session } from './types.js'
 /** 无 maxContextTokens 配置时的历史加载字符上限（配合自动压缩阈值，防止无界加载）。 */
 const DEFAULT_HISTORY_CHAR_CAP = 200_000
 
-const seqOf = (message: Message): number => (message as SequencedMessage).seq ?? 0
 
 export type OlderHistoryOptions = {
   /** 回溯锚点（预追加窗口可见路径末端消息 id）；缺省用窗口内末条 / leaf */
@@ -77,6 +75,3 @@ export const loadOlderContextHistory = async (
   return outDesc.reverse()
 }
 
-/** 当前窗口内未压缩可见路径尾部（seq > coverToSeq）。 */
-export const visibleTail = (session: Session, coverToSeq: number): Message[] =>
-  getVisibleMessages(session).filter((message) => seqOf(message) > coverToSeq)

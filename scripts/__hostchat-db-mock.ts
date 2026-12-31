@@ -13,7 +13,7 @@ import type {
   SequencedMessage,
 } from '../src/services/chat/types.js'
 import { toSessionSummary } from '../src/services/chat/types.js'
-import { CHUNK_SIZE, chunkIndexForSeq, normalizeSessionRecord } from '../src/services/chat/chunking.js'
+import { CHUNK_SIZE, MAX_WINDOW_CHUNKS, chunkIndexForSeq, normalizeSessionRecord } from '../src/services/chat/chunking.js'
 
 export type StoredFile = { id: string; blob: Blob }
 export type StoredMessage = Message & { seq: number }
@@ -206,8 +206,81 @@ export const loadSessionWindow = async (
     sessions.delete(id)
   }
   const limit = Math.max(1, Math.floor(options.chunkLimit ?? 2))
-  const startChunk = Math.max(0, summary.chunkCount - limit)
-  const messages = summary.chunkCount > 0 ? rangeMessages(id, startChunk, summary.chunkCount - 1) : []
+  const chunkCount = summary.chunkCount
+  if (chunkCount === 0) {
+    return windowSession(summary, [], false)
+  }
+  let anchorChunk = chunkCount - 1
+  if (summary.leafMessageId) {
+    const entry = index.get(mk(id, summary.leafMessageId))
+    if (entry && entry.chunkIndex >= 0 && entry.chunkIndex < chunkCount) {
+      anchorChunk = entry.chunkIndex
+    }
+  }
+  const baseStart = Math.max(0, anchorChunk - limit + 1)
+  const chunkIndexes = new Set<number>()
+  for (let ci = baseStart; ci <= anchorChunk; ci += 1) chunkIndexes.add(ci)
+  const loaded = new Map<string, { message: StoredMessage; chunkIndex: number }>()
+  const loadChunkInto = (ci: number) => {
+    const chunk = chunks.get(ck(id, ci))
+    if (!chunk) return
+    for (const message of chunk.messages) loaded.set(message.id, { message, chunkIndex: ci })
+  }
+  for (const ci of [...chunkIndexes].sort((a, b) => a - b)) loadChunkInto(ci)
+  if (summary.leafMessageId) {
+    const visitedChunks = new Set<number>()
+    let extraChunks = 0
+    const maxExtra = limit + 1
+    let cursor: string | null | undefined = summary.leafMessageId
+    const seen = new Set<string>()
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor)
+      const record = loaded.get(cursor)
+      let message: StoredMessage | undefined = record?.message
+      if (record) {
+        visitedChunks.add(record.chunkIndex)
+      } else {
+        const entry = index.get(mk(id, cursor))
+        if (!entry) break
+        const chunk = chunks.get(ck(id, entry.chunkIndex))
+        message = chunk?.messages.find((item) => item.id === cursor)
+        if (!message) break
+        visitedChunks.add(entry.chunkIndex)
+      }
+      if (!message) break
+      const parentId = message.parentId ?? null
+      if (!parentId) break
+      if (loaded.has(parentId)) {
+        cursor = parentId
+        continue
+      }
+      const parentEntry = index.get(mk(id, parentId))
+      if (!parentEntry) break
+      const parentChunk = parentEntry.chunkIndex
+      if (chunkIndexes.has(parentChunk)) break
+      if (parentChunk === baseStart - 1 && visitedChunks.has(baseStart)) break
+      const canAddExtra =
+        (parentChunk < baseStart || parentChunk > anchorChunk) &&
+        extraChunks < maxExtra &&
+        chunkIndexes.size < MAX_WINDOW_CHUNKS
+      if (!canAddExtra) break
+      if (!chunks.get(ck(id, parentChunk))) break
+      chunkIndexes.add(parentChunk)
+      extraChunks += 1
+      loadChunkInto(parentChunk)
+      cursor = parentId
+    }
+  }
+  const sortedChunks = [...chunkIndexes]
+    .filter((ci) => ci >= 0 && ci < chunkCount)
+    .sort((a, b) => a - b)
+  const messages: StoredMessage[] = []
+  for (const ci of sortedChunks) {
+    const chunk = chunks.get(ck(id, ci))
+    if (chunk) messages.push(...chunk.messages)
+  }
+  messages.sort((a, b) => a.seq - b.seq)
+  const startChunk = sortedChunks[0] ?? 0
   return windowSession(summary, messages, startChunk > 0)
 }
 
@@ -425,11 +498,23 @@ export const commitCompactionResult = async (
 ): Promise<'committed' | 'idempotent' | 'stale' | 'missing'> => {
   const summary = summaries.get(sessionId)
   if (!summary) return 'missing'
-  if (
-    options.expectedLeafMessageId !== undefined &&
-    summary.leafMessageId !== options.expectedLeafMessageId
-  ) {
-    return 'stale'
+  const getMessage = (messageId: string): StoredMessage | undefined => {
+    const entry = index.get(mk(sessionId, messageId))
+    if (!entry) return undefined
+    return chunks.get(ck(sessionId, entry.chunkIndex))?.messages.find((m) => m.id === messageId)
+  }
+  const isAncestorOf = (ancestorId: string, descendantId: string): boolean => {
+    if (ancestorId === descendantId) return true
+    let cursor: string | null | undefined = descendantId
+    const seen = new Set<string>()
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor)
+      const message = getMessage(cursor)
+      if (!message) return false
+      cursor = message.parentId ?? null
+      if (cursor === ancestorId) return true
+    }
+    return false
   }
   const active = summary.activeCompaction
   if (
@@ -441,16 +526,35 @@ export const commitCompactionResult = async (
     if (options.clearJob !== false && summary.compactionJob) delete summary.compactionJob
     return 'idempotent'
   }
+  const currentLeaf = summary.leafMessageId ?? null
+  if (options.expectedLeafMessageId !== undefined && currentLeaf !== options.expectedLeafMessageId) {
+    if (!currentLeaf || !isAncestorOf(record.covers.toMessageId, currentLeaf)) return 'stale'
+  }
+  if (!currentLeaf || !isAncestorOf(record.covers.toMessageId, currentLeaf)) return 'stale'
   const activeOrdinal = active?.ordinal ?? 0
+  if (record.ordinal !== record.baseOrdinal + 1 || record.baseOrdinal !== activeOrdinal) return 'stale'
   if (record.ordinal !== activeOrdinal + 1) return 'stale'
   if (summary.lastSeq < record.covers.toSeq) return 'stale'
+  const fromMessage = getMessage(record.covers.fromMessageId)
+  const toMessage = getMessage(record.covers.toMessageId)
+  if (
+    !fromMessage ||
+    !toMessage ||
+    fromMessage.seq !== record.covers.fromSeq ||
+    toMessage.seq !== record.covers.toSeq
+  ) {
+    return 'stale'
+  }
+  if (!isAncestorOf(record.covers.fromMessageId, record.covers.toMessageId)) return 'stale'
+  const fromParentId = fromMessage.parentId ?? null
   if (record.rebuild) {
-    if (record.covers.fromSeq > 1) return 'stale'
+    if (fromParentId !== null) return 'stale'
     if (active && record.covers.toSeq <= active.toSeq) return 'stale'
+  } else if (active) {
+    if (record.covers.fromSeq <= active.toSeq) return 'stale'
+    if (fromParentId !== active.toMessageId) return 'stale'
   } else {
-    const expectedFrom = active ? active.toSeq + 1 : 1
-    if (record.covers.fromSeq !== expectedFrom) return 'stale'
-    if (active && record.covers.toSeq <= active.toSeq) return 'stale'
+    if (fromParentId !== null || record.covers.fromSeq < 1) return 'stale'
   }
   compactions.set(compKey(sessionId, record.ordinal), { ...record, key: compKey(sessionId, record.ordinal) })
   summary.activeCompaction = {

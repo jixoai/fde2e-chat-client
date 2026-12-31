@@ -1225,11 +1225,61 @@ export const editMessage = (sessionId: string, messageId: string, content: strin
     createdAt: Date.now(),
   }
   const reply = createReply()
+  // P1-C：父节点取被编辑消息自身的 parentId（分页窗口首条不是根：其上一节点在窗口外，
+  // 不能按 path[index-1] ?? null 误判为根而重置 rootMessageId）。旧文档消息缺 parentId 时才回退路径判断。
+  const parentId = ((): string | null => {
+    if (previous.parentId !== undefined) {
+      return previous.parentId ?? null
+    }
+    if (session.rootMessageId !== undefined && previous.id === session.rootMessageId) {
+      return null
+    }
+    return path[index - 1]?.id ?? null
+  })()
   updateSession(sessionId, (s) => ({
-    ...appendBranch(s, path[index - 1]?.id ?? null, [question, reply]),
+    ...appendBranch(s, parentId, [question, reply]),
     updatedAt: Date.now(),
   }))
   persist(sessionId)
+  // P1-C：编辑窗口首条时父节点在窗口外（分页窗口无祖先）；异步向前补载窗口前若干块，
+  // 让新分支可见路径能接回历史（reload 时 loadSessionWindow 也会按 leaf 锚补载）。
+  if (parentId && !session.messages.some((message) => message.id === parentId)) {
+    const beforeSeq = session.windowStartSeq ?? 1
+    void db
+      .loadMessagesBefore(sessionId, beforeSeq, 3)
+      .then((older) => {
+        if (!older.messages.length || deletingSessions.has(sessionId)) {
+          return
+        }
+        updateSession(sessionId, (current) => {
+          const existing = new Set(current.messages.map((message) => message.id))
+          const additions = older.messages.filter((message) => !existing.has(message.id))
+          if (additions.length === 0) {
+            return current
+          }
+          const merged = [...additions, ...current.messages].sort(
+            (a, b) =>
+              ((a as SequencedMessage).seq ?? 0) - ((b as SequencedMessage).seq ?? 0)
+          )
+          const bounded =
+            merged.length > MAX_WINDOW_MESSAGES
+              ? merged.slice(merged.length - MAX_WINDOW_MESSAGES)
+              : merged
+          // 父节点从窗口外补载后，把父节点的 selectedChildId 指向新问题（正向路径与分支选择一致）。
+          const linked = bounded.map((message) =>
+            message.id === parentId ? { ...message, selectedChildId: question.id } : message
+          )
+          return {
+            ...current,
+            messages: linked,
+            windowStartSeq:
+              (linked[0] as SequencedMessage | undefined)?.seq ?? current.windowStartSeq ?? 1,
+          }
+        })
+        persist(sessionId)
+      })
+      .catch(db.reportStorageError('load edit ancestors'))
+  }
   void streamReply(sessionId, reply, { history: path.slice(0, index), question })
   return true
 }
@@ -1914,8 +1964,12 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       }
     }
     let history = request.history
+    // P1-C：编辑分页窗口首条（history 为空）时，以其父节点（窗口外 ancestors）为回溯锚点，
+    // 保证新分支的模型上下文仍包含 1..parent 的历史，而不是只剩当前问题。
     const anchorMessageId =
-      (history[history.length - 1] as SequencedMessage | undefined)?.id ?? null
+      (history[history.length - 1] as SequencedMessage | undefined)?.id ??
+      request.question.parentId ??
+      null
     if (liveSession && (liveSession.windowStartSeq ?? 1) > 1 && anchorMessageId) {
       const older = await loadOlderContextHistory(sessionId, liveSession, coverToSeq, {
         anchorMessageId,

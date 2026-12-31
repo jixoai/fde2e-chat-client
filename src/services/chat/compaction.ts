@@ -137,9 +137,11 @@ export type PlanCompactionOptions = {
 /**
  * 判断是否应触发压缩并生成不可变快照作业（P0-3：覆盖区间必须连续，不允许窗口尾部缺口）：
  * - summaryState valid：fromSeq = active.toSeq+1，baseOrdinal = active.ordinal；
- * - summaryState invalid（分支/编辑破坏）：重建，fromSeq = 1（当前可见路径起点），rebuild=true，
+ * - summaryState invalid（分支/编辑破坏）：重建，fromSeq = 当前可见路径实际首条 seq（`rebuild=true`），
  *   不注入旧前序摘要，ordinal = active.ordinal+1；
- * - summaryState none：fromSeq = 1，baseOrdinal = 0；
+ * - summaryState none：fromSeq = 当前可见路径实际首条 seq，baseOrdinal = 0；
+ * - 可见路径首条 seq 可 > 1（根被编辑/重发后新分支 seq 从会话级 lastSeq 递增）：P1-B 不再硬编码 1，
+ *   取 rootMessageId 的 seq（缺失/不在库时退化沿路径回溯到链尾）；提交守卫校验 parentId===null 根约束；
  * - toSeq/ snapshotLeaf = 当前可见路径末端（session 最新叶子；调用方应保证已落盘）。
  * 阈值统计从快照叶子沿可见路径回溯到 fromSeq（按块/fallback，有界），命中即提前停止。
  */
@@ -165,18 +167,40 @@ export const planCompaction = async (
   if (toSeq <= 0) {
     return { ready: false, reason: 'empty' }
   }
+  // 可见路径实际起点（P1-B）：rootMessageId 对应消息的 seq（根被编辑后可为 641 等 >1），
+  // 缺失或不在库时沿当前可见路径回溯到链尾取最低 seq 消息。
+  let pathStart: { id: string; seq: number } | undefined
+  if (session.rootMessageId) {
+    const root = await getMessageById(sessionId, session.rootMessageId, session.messages)
+    if (root) {
+      pathStart = { id: root.id, seq: root.seq }
+    }
+  }
+  if (!pathStart) {
+    for await (const message of iterateVisiblePathBackwards(
+      sessionId,
+      snapshotLeaf,
+      1,
+      session.messages
+    )) {
+      pathStart = { id: message.id, seq: message.seq }
+    }
+  }
+  if (!pathStart) {
+    return { ready: false, reason: 'empty' }
+  }
   // 窗口看不到覆盖末端时异步校验可见路径上 toMessageId 仍是对应边界；分支切换 → 重建。
   const state = await summaryStateAsync(sessionId, session)
   const active = state === 'valid' || state === 'invalid' ? session.activeCompaction : undefined
   let baseOrdinal = 0
-  let fromSeq = 1
+  let fromSeq = pathStart.seq
   let rebuild = false
   if (state === 'valid' && active) {
     baseOrdinal = active.ordinal
     fromSeq = active.toSeq + 1
   } else if (state === 'invalid' && active) {
     baseOrdinal = active.ordinal
-    fromSeq = 1
+    fromSeq = pathStart.seq
     rebuild = true
   }
   if (fromSeq > toSeq) {
@@ -209,16 +233,21 @@ export const planCompaction = async (
     return { ready: false, reason: 'below-threshold' }
   }
   // 首条 id：从快照叶子沿可见路径回溯到 fromSeq 且 seq 匹配（分支稀疏/窗口截断时不能盲取 root）。
+  // 无 active / rebuild 时 fromSeq 为路径实际首条，直接采用 pathStart（其必为路径首条且 seq===fromSeq）。
   let firstId = ''
-  for await (const message of iterateVisiblePathBackwards(
-    sessionId,
-    snapshotLeaf,
-    fromSeq,
-    session.messages
-  )) {
-    if (message.seq === fromSeq) {
-      firstId = message.id
-      break
+  if (!(active && state === 'valid') && fromSeq === pathStart.seq) {
+    firstId = pathStart.id
+  } else {
+    for await (const message of iterateVisiblePathBackwards(
+      sessionId,
+      snapshotLeaf,
+      fromSeq,
+      session.messages
+    )) {
+      if (message.seq === fromSeq) {
+        firstId = message.id
+        break
+      }
     }
   }
   if (!firstId) {
@@ -377,14 +406,11 @@ export const runCompactionJob = async (
       return { ok: false, error: 'SNAPSHOT_STALE', stale: true }
     }
     let previousSummary = ''
-    if (!job.rebuild && job.baseOrdinal > 0 && job.fromSeq > 1) {
+    if (!job.rebuild && job.baseOrdinal > 0) {
       const previous = await db.getCompactionRecord(sessionId, job.baseOrdinal)
       if (previous) {
-        if (previous.covers.toSeq !== job.fromSeq - 1) {
-          return { ok: false, error: 'SNAPSHOT_STALE', stale: true }
-        }
-        if (first.parentId && first.parentId !== previous.covers.toMessageId) {
-          // 分支路径已偏离前序摘要覆盖末尾 → 视为快照不可用，交回 store 重新规划（重建）。
+        // 非重建必须紧接前序摘要覆盖末尾：首条父节点即前序 toMessageId（seq 可因分支稀疏 > toSeq+1）。
+        if (first.parentId !== previous.covers.toMessageId) {
           return { ok: false, error: 'SNAPSHOT_STALE', stale: true }
         }
         previousSummary = previous.content

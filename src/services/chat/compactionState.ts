@@ -54,6 +54,10 @@ export const summaryStateAsync = async (sessionId: string, session: Session): Pr
   return 'valid'
 }
 
+/**
+ * 同步快捷判定（不读块存储）：windowStart > active.toSeq 直接视为 valid，可能漏掉「窗口整体晚于覆盖末
+ * 但分支已切」的情形；生产路径（streamReply/planCompaction）必须使用上面的 summaryStateAsync 做路径回溯校验。
+ */
 export const summaryState = (session: Session): SummaryState => {
   const active = session.activeCompaction
   if (!active) {

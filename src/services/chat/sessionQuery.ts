@@ -469,12 +469,13 @@ const fitResult = (
   if (built.bytes > budget && page[0]) {
     const only = page[0]
     const full = messagePlainText(only)
+    const skeletonHasMore = flags.hasMoreRaw || page.length > 1
     const skeleton: QueryResult = {
       sessionId: base.sessionId,
       order: base.order,
       total: flags.total,
       returned: 1,
-      hasMore: flags.hasMoreRaw,
+      hasMore: skeletonHasMore,
       nextCursor: null,
       prevCursor: null,
       messages: [
@@ -489,7 +490,7 @@ const fitResult = (
       ],
     }
     const msg = skeleton.messages[0] as QueryMessage
-    if (flags.hasMoreRaw) {
+    if (skeletonHasMore) {
       skeleton.nextCursor = cursorForMessage(state, msg)
     }
     if (flags.hasPrevRaw) {
@@ -660,7 +661,6 @@ export type MessageGetInput = {
   sessionId: string
   messageId?: string
   seq?: number
-  maxBytes?: number
 }
 
 export type MessageGetResult = {

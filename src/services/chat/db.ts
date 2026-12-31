@@ -11,6 +11,7 @@ import {
 import { CHAT_DEMO_DB_NAME, CHAT_DEMO_DB_VERSION, ensureChatDemoSchema } from './schema.js'
 import {
   CHUNK_SIZE,
+  MAX_WINDOW_CHUNKS,
   chunkIndexForSeq,
   chunkKey,
   compactionKey,
@@ -391,11 +392,116 @@ export const loadSessionWindow = async (
     summary = await migrateLegacyDoc(legacy)
   }
   const chunkLimit = Math.max(1, Math.floor(options.chunkLimit ?? 2))
-  const startChunk = Math.max(0, summary.chunkCount - chunkLimit)
-  const messages =
-    summary.chunkCount > 0
-      ? await chunkRangeMessages(db, id, startChunk, summary.chunkCount - 1)
-      : []
+  const chunkCount = summary.chunkCount
+  if (chunkCount === 0) {
+    return buildWindowSession(summary, [], false)
+  }
+  // P1-D：窗口以当前 leaf 所在块为锚（时间跳转后发送的新分支 leaf 不在尾部块），
+  // 锚定块 + 往前 chunkLimit-1 块为基础窗口；若 leaf 的祖先链跳过基础窗口（分支跳转/编辑窗口首条），
+  // 沿 parent 链补载被跳过的祖先块（有界：最多额外 chunkLimit+1 块且总块数 ≤ MAX_WINDOW_CHUNKS）。
+  let anchorChunk = chunkCount - 1
+  if (summary.leafMessageId) {
+    const entry = await db.get('messageIndex', messageIndexKey(id, summary.leafMessageId))
+    if (entry && entry.chunkIndex >= 0 && entry.chunkIndex < chunkCount) {
+      anchorChunk = entry.chunkIndex
+    }
+  }
+  const baseStart = Math.max(0, anchorChunk - chunkLimit + 1)
+  const chunkIndexes = new Set<number>()
+  for (let index = baseStart; index <= anchorChunk; index += 1) {
+    chunkIndexes.add(index)
+  }
+  const loaded = new Map<string, { message: StoredMessage; chunkIndex: number }>()
+  const loadChunkInto = async (chunkIndex: number): Promise<void> => {
+    const chunk = await db.get('sessionChunks', chunkKey(id, chunkIndex))
+    if (!chunk) {
+      return
+    }
+    for (const message of chunk.messages) {
+      loaded.set(message.id, { message, chunkIndex })
+    }
+  }
+  for (const index of [...chunkIndexes].sort((a, b) => a - b)) {
+    await loadChunkInto(index)
+  }
+  if (summary.leafMessageId) {
+    const visitedChunks = new Set<number>()
+    let extraChunks = 0
+    const maxExtra = chunkLimit + 1
+    let cursor: string | null | undefined = summary.leafMessageId
+    const seen = new Set<string>()
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor)
+      const record = loaded.get(cursor)
+      let message: StoredMessage | undefined = record?.message
+      if (record) {
+        visitedChunks.add(record.chunkIndex)
+      } else {
+        const entry = await db.get('messageIndex', messageIndexKey(id, cursor))
+        if (!entry) {
+          break
+        }
+        const chunk = await db.get('sessionChunks', chunkKey(id, entry.chunkIndex))
+        message = chunk?.messages.find((item) => item.id === cursor)
+        if (!message) {
+          break
+        }
+        visitedChunks.add(entry.chunkIndex)
+      }
+      if (!message) {
+        break
+      }
+      const parentId = message.parentId ?? null
+      if (!parentId) {
+        break
+      }
+      if (loaded.has(parentId)) {
+        cursor = parentId
+        continue
+      }
+      const parentEntry = await db.get('messageIndex', messageIndexKey(id, parentId))
+      if (!parentEntry) {
+        break
+      }
+      const parentChunk = parentEntry.chunkIndex
+      if (chunkIndexes.has(parentChunk)) {
+        break
+      }
+      // 正常窗口边界（紧邻基础窗口前一块且 leaf 路径已走过基础窗口最早块）：交给 loadEarlierMessages。
+      if (parentChunk === baseStart - 1 && visitedChunks.has(baseStart)) {
+        break
+      }
+      const canAddExtra =
+        (parentChunk < baseStart || parentChunk > anchorChunk) &&
+        extraChunks < maxExtra &&
+        chunkIndexes.size < MAX_WINDOW_CHUNKS
+      if (!canAddExtra) {
+        break
+      }
+      const pChunk = await db.get('sessionChunks', chunkKey(id, parentChunk))
+      if (!pChunk) {
+        break
+      }
+      chunkIndexes.add(parentChunk)
+      extraChunks += 1
+      for (const item of pChunk.messages) {
+        loaded.set(item.id, { message: item, chunkIndex: parentChunk })
+      }
+      cursor = parentId
+    }
+  }
+  const sortedChunks = [...chunkIndexes]
+    .filter((index) => index >= 0 && index < chunkCount)
+    .sort((a, b) => a - b)
+  const messages: StoredMessage[] = []
+  for (const chunk of sortedChunks) {
+    const stored = await db.get('sessionChunks', chunkKey(id, chunk))
+    if (stored) {
+      messages.push(...stored.messages)
+    }
+  }
+  messages.sort((a, b) => a.seq - b.seq)
+  const startChunk = sortedChunks[0] ?? 0
   return buildWindowSession(summary, messages, startChunk > 0)
 }
 
@@ -811,19 +917,25 @@ export type CompactionCommitStatus = 'committed' | 'idempotent' | 'stale' | 'mis
 
 export type CompactionCommitOptions = {
   clearJob?: boolean
-  /** 快照叶子（compaction 运行期间的 leaf）；与 summary 当前 leaf 不一致则视为 stale 拒绝提交 */
+  /**
+   * 快照叶子（compaction 运行期间的 leaf）。P1-A：leaf 仅因 seq>toSeq 追加新消息而变化时提交仍合法；
+   * 守卫改为校验「快照覆盖末尾 toMessageId 仍是当前 leaf 的祖先（parentId 链可达）」，仅分支切换/编辑
+   * 改变路径才 stale。
+   */
   expectedLeafMessageId?: string | null
 }
 
 /**
- * 原子提交压缩结果（单事务，带守卫，P1-1）：
+ * 原子提交压缩结果（单事务，带守卫，P1-1/P1-A/P1-B）：
  * - 会话/摘要不存在 → missing；
- * - summary.leafMessageId 与快照叶子不一致（压缩期间切换分支/编辑）→ stale；
+ * - 快照路径守卫：toMessageId 必须是当前 summary.leafMessageId 的祖先（parentId 链可达）；leaf 仅追加
+ *   seq>toSeq 的新消息不影响提交，分支切换/编辑使 toMessageId 不在路径 → stale；
  * - 已是同一 active 记录（同 ordinal/toSeq/toMessageId）→ idempotent（补齐 clearJob 后返回）；
- * - ordinal 必须 === 当前 activeOrdinal + 1（拒绝陈旧/低序/重复提交）；
+ * - ordinal 必须 === baseOrdinal+1 且 baseOrdinal === 当前 activeOrdinal（拒绝陈旧/低序/重复提交）；
  * - summary.lastSeq >= record.covers.toSeq；
- * - 连续覆盖：非 rebuild 时 covers.fromSeq 必须 === (active ? active.toSeq+1 : 1) 且 toSeq > active.toSeq；
- *   rebuild 时 fromSeq 必须从可见路径起点（<= 原 active.fromSeq 或 1）且 toSeq > active.toSeq；
+ * - 连续覆盖：非重建时 covers.fromSeq > active.toSeq（有 active 还要求 fromMessageId.parentId ===
+ *   active.toMessageId；无 active 要求 fromMessageId 为路径首条 parentId===null），rebuild 时 fromMessageId
+ *   为路径首条（parentId===null）且 toSeq > active.toSeq；fromMessageId 必须是 toMessageId 的祖先且 seq 匹配；
  * - 不满足则 stale（不写任何数据）。
  */
 export const commitCompactionResult = async (
@@ -832,23 +944,51 @@ export const commitCompactionResult = async (
   options: CompactionCommitOptions = {}
 ): Promise<CompactionCommitStatus> => {
   const db = await getDB()
-  const tx = db.transaction(['sessionCompactions', 'sessionSummaries'], 'readwrite')
+  const tx = db.transaction(
+    ['sessionCompactions', 'sessionSummaries', 'sessionChunks', 'messageIndex'],
+    'readwrite'
+  )
   let status: CompactionCommitStatus = 'stale'
   await Promise.all([
     (async () => {
       try {
         const summaries = tx.objectStore('sessionSummaries')
+        const chunks = tx.objectStore('sessionChunks')
+        const indexes = tx.objectStore('messageIndex')
         const summary = await summaries.get(sessionId)
         if (!summary) {
           status = 'missing'
           return
         }
-        if (
-          options.expectedLeafMessageId !== undefined &&
-          summary.leafMessageId !== options.expectedLeafMessageId
-        ) {
-          status = 'stale'
-          return
+        const getMessageInTx = async (messageId: string): Promise<StoredMessage | undefined> => {
+          const entry = await indexes.get(messageIndexKey(sessionId, messageId))
+          if (!entry) {
+            return undefined
+          }
+          const chunk = await chunks.get(chunkKey(sessionId, entry.chunkIndex))
+          return chunk?.messages.find((item) => item.id === messageId)
+        }
+        const isAncestorOf = async (
+          ancestorId: string,
+          descendantId: string
+        ): Promise<boolean> => {
+          if (ancestorId === descendantId) {
+            return true
+          }
+          let cursor: string | null | undefined = descendantId
+          const seen = new Set<string>()
+          while (cursor && !seen.has(cursor)) {
+            seen.add(cursor)
+            const message = await getMessageInTx(cursor)
+            if (!message) {
+              return false
+            }
+            cursor = message.parentId ?? null
+            if (cursor === ancestorId) {
+              return true
+            }
+          }
+          return false
         }
         const active = summary.activeCompaction
         // 幂等：已是同一记录。
@@ -865,6 +1005,17 @@ export const commitCompactionResult = async (
           status = 'idempotent'
           return
         }
+        const currentLeaf = summary.leafMessageId ?? null
+        if (options.expectedLeafMessageId !== undefined && currentLeaf !== options.expectedLeafMessageId) {
+          if (!currentLeaf || !(await isAncestorOf(record.covers.toMessageId, currentLeaf))) {
+            status = 'stale'
+            return
+          }
+        }
+        if (!currentLeaf || !(await isAncestorOf(record.covers.toMessageId, currentLeaf))) {
+          status = 'stale'
+          return
+        }
         const activeOrdinal = active?.ordinal ?? 0
         if (record.ordinal !== record.baseOrdinal + 1 || record.baseOrdinal !== activeOrdinal) {
           status = 'stale'
@@ -878,23 +1029,45 @@ export const commitCompactionResult = async (
           status = 'stale'
           return
         }
+        const fromMessage = await getMessageInTx(record.covers.fromMessageId)
+        const toMessage = await getMessageInTx(record.covers.toMessageId)
+        if (
+          !fromMessage ||
+          !toMessage ||
+          fromMessage.seq !== record.covers.fromSeq ||
+          toMessage.seq !== record.covers.toSeq
+        ) {
+          status = 'stale'
+          return
+        }
+        if (!(await isAncestorOf(record.covers.fromMessageId, record.covers.toMessageId))) {
+          status = 'stale'
+          return
+        }
+        const fromParentId = fromMessage.parentId ?? null
         if (record.rebuild) {
-          const minFrom = active ? Math.min(active.fromSeq, 1) : 1
-          if (record.covers.fromSeq > minFrom) {
+          if (fromParentId !== null) {
             status = 'stale'
             return
           }
           if (active && record.covers.toSeq <= active.toSeq) {
+            status = 'stale'
+            return
+          }
+        } else if (active) {
+          // 连续覆盖：起点必须在 active 覆盖之后，且首条父节点正是 active 的覆盖末尾
+          // （允许分支稀疏导致的 fromSeq > active.toSeq+1，但拒绝窗口缺口覆盖 577.. 这类提交）。
+          if (record.covers.fromSeq <= active.toSeq) {
+            status = 'stale'
+            return
+          }
+          if (fromParentId !== active.toMessageId) {
             status = 'stale'
             return
           }
         } else {
-          const expectedFrom = active ? active.toSeq + 1 : 1
-          if (record.covers.fromSeq !== expectedFrom) {
-            status = 'stale'
-            return
-          }
-          if (active && record.covers.toSeq <= active.toSeq) {
+          // 无前序摘要：起点必须是当前可见路径首条（根，parentId===null）。
+          if (fromParentId !== null || record.covers.fromSeq < 1) {
             status = 'stale'
             return
           }
