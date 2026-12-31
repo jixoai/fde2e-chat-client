@@ -1972,7 +1972,7 @@ let product = null
   globalThis.fetch = baseMockFetch
 }
 console.log('OK 10: account-attributes P2 hardening probes (500 preserve, generation guard, rotate abort, two-phase rewrap, DELETE, 401 clear session)')
-// 11. 频道身份/监听者白名单/去重/recent + channel_* 与 host_* 12 工具（DB v14，按账号隔离）
+// 11. 频道身份/监听者白名单/去重/recent + channel_* 与 host_* 12 工具（DB v15（v14 建表），按账号隔离）
 // ---------------------------------------------------------------------------
 {
   const tools = mod.commTools

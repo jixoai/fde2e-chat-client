@@ -14,8 +14,13 @@
  * 4) 放行内核 → data-boot-phase="kernel"：完整 App 渲染、会话列表/活跃会话（S2）与草稿保持；
  *    排队消息进入 S1 并收到 mock SSE 回复、无重复用户消息；
  * 5) 草稿持久化：清空草稿刷新不恢复、未发送草稿刷新恢复（壳阶段即恢复）；
- * 6) 内核 500 注入 → 壳错误态（boot-kernel-error）+ 重试按钮 + 排队文本回填草稿；重试成功接管；
- * 7) 指标：首帧（boot-chat-input 出现）耗时与壳阶段传输字节打印；
+ * 6) 内核 500 注入 → 壳错误态（boot-kernel-error，固定友好文案不直出 chunk URL）+ 重试按钮 + 排队文本回填草稿；
+ *    重试成功接管；
+ * 7) 桌面壳折叠态（sider-collapsed=true：boot-collapsed-open/new、展开/收起写回 localStorage）、
+ *    平板壳 768×1024（抽屉 + 收起按钮关闭抽屉且不污染 siderCollapsed）；
+ * 8) P0-1 配置未就绪 gate：未登录 Hive（config=null）与 bootstrap 失败（/api/chat/config 404）路径下，
+ *    排队快照必须回填对应草稿 + 显示 toast，不静默丢失、不发送；
+ * 9) 指标：首帧（boot-chat-input 出现）耗时与壳阶段传输字节打印；
  * 8) 截图：/private/tmp/fast-boot-shots/（shell 桌面 1440×900、shell 移动 390×844、排队、错误态）。
  */
 import assert from 'node:assert/strict'
@@ -34,7 +39,59 @@ import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const tmpRoot = path.join(root, 'tmp', 'fast-boot-probe')
-const shotDir = '/private/tmp/fast-boot-shots'
+const shotDir = process.env.FAST_BOOT_SHOT_DIR ?? '/private/tmp/fast-boot-shots'
+
+// 反向突变自证（可选，--mutate=<name>）：临时改源码 → 本轮探针必须失败 → 还原源码 → 退出 0 报告 MUTATION OK。
+const mutateArg = process.argv.find((arg) => arg.startsWith('--mutate='))
+const mutateName = mutateArg?.slice('--mutate='.length)
+const FAST_BOOT_MUTATIONS = {
+  // P1-1 回归：移动端抽屉内收起按钮恢复写 desktop siderCollapsed（不关闭抽屉）
+  'mobile-collapse': {
+    file: 'src/boot/BootShell.tsx',
+    from: `            if (mobile) {
+              onClose?.()
+              return
+            }
+            setSiderCollapsed(true)`,
+    to: `            void mobile
+            void onClose
+            setSiderCollapsed(true)`,
+  },
+}
+if (mutateName) {
+  const m = FAST_BOOT_MUTATIONS[mutateName]
+  if (!m) {
+    console.error(`未知突变: ${mutateName}`)
+    process.exit(1)
+  }
+  const fs = await import('node:fs')
+  const filePath = path.join(root, m.file)
+  const original = fs.readFileSync(filePath, 'utf8')
+  if (!original.includes(m.from)) {
+    console.error(`突变锚点不存在: ${m.file}`)
+    process.exit(1)
+  }
+  fs.writeFileSync(filePath, original.replace(m.from, m.to))
+  let failed = false
+  try {
+    execFileSync(process.execPath, [fileURLToPath(import.meta.url)], {
+      cwd: root,
+      stdio: 'pipe',
+      encoding: 'utf8',
+      env: { ...process.env, FAST_BOOT_SHOT_DIR: shotDir },
+    })
+  } catch {
+    failed = true
+  } finally {
+    fs.writeFileSync(filePath, original)
+  }
+  if (!failed) {
+    console.error(`突变 ${mutateName} 未被探针检出（应失败却通过）`)
+    process.exit(1)
+  }
+  console.log(`MUTATION OK: ${mutateName} → 浏览器探针 exit 1（已还原 ${m.file}）`)
+  process.exit(0)
+}
 const chromePath = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const distDir = path.join(root, 'dist')
 rmSync(tmpRoot, { recursive: true, force: true })
@@ -77,11 +134,16 @@ execFileSync(path.join(root, 'node_modules', '.bin', 'rspack'), ['build', '-c', 
     'dm_send_message',
     'useChatStore',
     'sessionCache',
+    'submitPreparedMessage',
+    'streamReply',
+    'buildTools',
+    'ensureKatex',
   ]) {
     assert.ok(!mainText.includes(marker), `main（壳）不应包含内核 marker: ${marker}`)
   }
   assert.ok(mainText.includes('chat-demo:active-session-id'), 'main 应包含壳 activeId 持久化键')
   assert.ok(mainText.includes('boot-chat-input'), 'main 应包含壳输入框 testid')
+  assert.ok(mainText.includes('boot-collapsed-open') && mainText.includes('boot-sider-collapse'), 'main 应包含壳折叠态/抽屉收起 testid')
   const kernelFiles = readdirSync(path.join(distDir, 'static/js/async')).filter((f) => /^kernel\./.test(f))
   assert.equal(kernelFiles.length, 1, '内核应有独立的 kernel async chunk')
   const kernelText = readFileSync(path.join(distDir, 'static/js/async', kernelFiles[0]), 'utf8')
@@ -115,6 +177,8 @@ const json = (res, code, body) => {
 
 const serverLog = []
 const messageRequests = []
+/** API mock 模式：ok=正常；anon（配合清空登录态）→ config=null；configFail=bootstrap 取配置失败 → config=null */
+let serverMode = 'ok'
 
 const seedHtml = () => `<!doctype html>
 <html><head><meta charset="utf-8" /><title>seed</title></head>
@@ -122,7 +186,7 @@ const seedHtml = () => `<!doctype html>
 <script>
 (async () => {
   const DB = 'chat-demo'
-  const VERSION = 14
+  const VERSION = 15
   const db = await new Promise((resolve, reject) => {
     const req = indexedDB.open(DB, VERSION)
     req.onupgradeneeded = () => {
@@ -146,6 +210,8 @@ const seedHtml = () => `<!doctype html>
       mk('sessionChunks', 'key')
       mk('messageIndex', 'key')
       mk('sessionCompactions', 'key')
+      mk('channels', 'key')
+      mk('hostRoutes', 'key')
       mk('drafts', 'key')
     }
     req.onsuccess = () => resolve(req.result)
@@ -179,6 +245,7 @@ const seedHtml = () => `<!doctype html>
     tx.onabort = () => reject(tx.error || new Error('abort'))
   })
   db.close()
+  window.__seedDbVersion = VERSION
   localStorage.setItem('chat-demo:active-session-id', 'S1')
   location.replace('/')
 })().catch((error) => {
@@ -198,6 +265,12 @@ const server = createServer((req, res) => {
     return
   }
   if (pathname.startsWith('/api/')) {
+    if (
+      serverMode === 'configFail' &&
+      (pathname === '/api/chat/key/ensure' || pathname === '/api/chat/config' || pathname === '/api/chat/public-config')
+    ) {
+      return json(res, 404, { code: 'NOT_FOUND', message: 'mock: config unavailable' })
+    }
     if (pathname === '/api/chat/key/ensure') {
       return json(res, 200, {
         bound: true,
@@ -408,7 +481,7 @@ const screenshot = async (name) => {
 }
 const readDrafts = () =>
   evaluate(`new Promise((resolve) => {
-    const req = indexedDB.open('chat-demo', 14);
+    const req = indexedDB.open('chat-demo', 15);
     let done = false;
     const finish = (rows) => { if (done) return; done = true; try { req.result && req.result.close(); } catch {} resolve(rows); };
     req.onsuccess = () => {
@@ -420,6 +493,16 @@ const readDrafts = () =>
     };
     req.onerror = () => finish([]);
     setTimeout(() => finish([]), 2000);
+  })`)
+const readDbInfo = () =>
+  evaluate(`new Promise((resolve) => {
+    const req = indexedDB.open('chat-demo');
+    req.onsuccess = () => {
+      const db = req.result;
+      resolve({ version: db.version, stores: [...db.objectStoreNames].sort(), draftCount: 0 });
+      db.close();
+    };
+    req.onerror = () => resolve(null);
   })`)
 const kernelHttpLog = () => serverLog.filter((entry) => /\/static\/js\/async\/kernel\./.test(entry.path))
 
@@ -562,10 +645,17 @@ try {
   await send('Page.addScriptToEvaluateOnNewDocument', {
     source: `(() => {
       try {
-        localStorage.setItem('chat-demo:hive-token', 'mock-token');
-        localStorage.setItem('chat-demo:hive-account', JSON.stringify(${JSON.stringify(A_ACCOUNT)}));
+        if (localStorage.getItem('probe:hive-login') === '0') {
+          localStorage.removeItem('chat-demo:hive-token');
+          localStorage.removeItem('chat-demo:hive-account');
+        } else {
+          localStorage.setItem('chat-demo:hive-token', 'mock-token');
+          localStorage.setItem('chat-demo:hive-account', JSON.stringify(${JSON.stringify(A_ACCOUNT)}));
+        }
         localStorage.setItem('chat-demo:locale', 'zh-CN');
-        localStorage.setItem('chat-demo:sider-collapsed', 'false');
+        if (localStorage.getItem('chat-demo:sider-collapsed') === null) {
+          localStorage.setItem('chat-demo:sider-collapsed', 'false');
+        }
         localStorage.setItem('chat-demo:theme-preference', 'light');
       } catch {}
       const probe = { shellAt: null, kernelAt: null, shellBytes: null, shellResources: null };
@@ -707,6 +797,52 @@ try {
   await waitFor(`document.querySelector('[data-testid="boot-sider-drawer"]')`, 4_000, 'mobile shell drawer open')
   await clickSelector('[data-testid="boot-sider-mask"]')
   await waitFor(`!document.querySelector('[data-testid="boot-sider-drawer"]')`, 4_000, 'mobile shell drawer closed')
+  // P1-1：抽屉内「收起侧栏」按钮在 mobile/tablet 必须关闭抽屉（不是写 desktop siderCollapsed）
+  await clickSelector('[data-testid="boot-sider-open"]')
+  await waitFor(`document.querySelector('[data-testid="boot-sider-drawer"]')`, 4_000, 'mobile shell drawer reopened')
+  assert.equal(await evaluate(`localStorage.getItem('chat-demo:sider-collapsed')`), 'false', 'precondition: mobile sider-collapsed false')
+  await clickSelector('[data-testid="boot-sider-collapse"]')
+  await waitFor(`!document.querySelector('[data-testid="boot-sider-drawer"]')`, 4_000, 'mobile collapse button closes drawer')
+  const mobileAfterCollapse = await evaluate(`(() => ({
+    drawer: Boolean(document.querySelector('[data-testid="boot-sider-drawer"]')),
+    mask: Boolean(document.querySelector('[data-testid="boot-sider-mask"]')),
+    storedCollapsed: localStorage.getItem('chat-demo:sider-collapsed'),
+    inputValue: document.querySelector('[data-testid="boot-chat-input"]')?.value ?? null,
+  }))()`)
+  assert.equal(mobileAfterCollapse.drawer, false, '移动端抽屉内收起按钮关闭抽屉')
+  assert.equal(mobileAfterCollapse.mask, false, '移动端收起后遮罩移除')
+  assert.equal(mobileAfterCollapse.storedCollapsed, 'false', '移动端收起按钮不污染 localStorage sider-collapsed')
+  assert.equal(mobileAfterCollapse.inputValue, '草稿-S2', '移动端收起抽屉后当前输入草稿保持')
+  shotFiles.push(await screenshot('03b-shell-mobile-collapse-button'))
+
+  // 平板壳 768×1024：抽屉默认收起 + 菜单按钮打开 + 抽屉内收起按钮关闭（同样不污染 siderCollapsed）
+  await send('Emulation.setDeviceMetricsOverride', { width: 768, height: 1024, deviceScaleFactor: 2, mobile: true })
+  await sleep(400)
+  const tabletShell = await evaluate(`(() => {
+    const openBtn = document.querySelector('[data-testid="boot-sider-open"]');
+    const r = openBtn ? openBtn.getBoundingClientRect() : null;
+    const input = document.querySelector('[data-testid="boot-chat-input"]');
+    const ir = input ? input.getBoundingClientRect() : null;
+    return {
+      drawerOpen: Boolean(document.querySelector('[data-testid="boot-sider-drawer"]')),
+      hasOpen: Boolean(openBtn),
+      openVisible: r ? r.width > 0 && r.height > 0 : false,
+      inputVisible: ir ? ir.width > 0 && ir.height > 0 && ir.bottom <= window.innerHeight : false,
+    };
+  })()`)
+  assert.equal(tabletShell.drawerOpen, false, '平板壳抽屉默认收起')
+  assert.equal(tabletShell.hasOpen, true, '平板壳显示菜单按钮 boot-sider-open')
+  assert.equal(tabletShell.openVisible, true, '平板壳菜单按钮可见')
+  assert.equal(tabletShell.inputVisible, true, '平板壳输入框可见')
+  await clickSelector('[data-testid="boot-sider-open"]')
+  await waitFor(`document.querySelector('[data-testid="boot-sider-drawer"]')`, 4_000, 'tablet shell drawer open')
+  await waitFor(`document.querySelectorAll('[data-testid="boot-session-item"]').length === 2`, 4_000, 'tablet shell sessions in drawer')
+  shotFiles.push(await screenshot('03c-shell-tablet-768x1024-drawer'))
+  await clickSelector('[data-testid="boot-sider-collapse"]')
+  await waitFor(`!document.querySelector('[data-testid="boot-sider-drawer"]')`, 4_000, 'tablet collapse button closes drawer')
+  assert.equal(await evaluate(`localStorage.getItem('chat-demo:sider-collapsed')`), 'false', '平板收起按钮不污染 sider-collapsed')
+  assert.equal(pausedRequests.length, 1, '移动端/平板壳操作不重复请求内核 chunk')
+
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
   await sleep(350)
   await waitFor(
@@ -829,13 +965,16 @@ try {
     inputValue: document.querySelector('[data-testid="boot-chat-input"]')?.value ?? null,
     queued: document.querySelectorAll('[data-testid="boot-queued-message"]').length,
     sessionCount: document.querySelectorAll('[data-testid="boot-session-item"]').length,
+    toastText: document.body.innerText.includes('排队消息未发送') ? 'restored-toast' : '',
   }))()`)
   assert.equal(errorState.phase, 'shell', '内核失败保持 shell 阶段')
   assert.ok(errorState.errorText.includes('对话内核加载失败'), `错误态显示可读错误（实际：${errorState.errorText}）`)
+  assert.ok(!/http:\/\/|https:\/\/|Loading chunk|\.js\b|injected kernel failure/.test(errorState.errorText), `错误文案不直出 chunk URL/HTTP origin（实际：${errorState.errorText}）`)
   assert.equal(errorState.retry, true, '错误态显示重试按钮')
   assert.equal(errorState.inputValue, '错误时排队消息', '内核失败后排队文本回填草稿')
   assert.equal(errorState.queued, 0, '错误后不再显示排队预览')
   assert.equal(errorState.sessionCount, 2, '错误态壳会话列表仍可见')
+  assert.equal(errorState.toastText, 'restored-toast', '内核加载失败后壳阶段显示排队消息已回填草稿 toast')
   shotFiles.push(await screenshot('05-kernel-error'))
 
   // 重试：后续内核 chunk 请求直接放行
@@ -863,6 +1002,127 @@ try {
   )
   // 重试成功的内核请求：HTTP 日志里多 1 次（首次 500 被 Fetch 拦截未到服务器）
   await disableFetch()
+
+  // -----------------------------------------------------------------------
+  // 7) 桌面壳折叠态（sider-collapsed=true）：壳折叠占位 boot-collapsed-open/new，
+  //    点展开写回 localStorage=false 并出现侧栏；再点收起按钮写回 true
+  // -----------------------------------------------------------------------
+  await evaluate(`localStorage.setItem('chat-demo:sider-collapsed', 'true')`)
+  const pausedCollapsedReload = await reloadWithKernelHold()
+  await waitFor(`document.querySelectorAll('[data-testid="boot-session-item"]').length === 0`, 4_000, 'desktop collapsed shell hides session list')
+  const collapsedState = await evaluate(`(() => ({
+    open: Boolean(document.querySelector('[data-testid="boot-collapsed-open"]')),
+    newChat: Boolean(document.querySelector('[data-testid="boot-collapsed-new"]')),
+    siderList: Boolean(document.querySelector('[data-testid="boot-session-list"]')),
+    inputVisible: (() => { const el = document.querySelector('[data-testid="boot-chat-input"]'); if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; })(),
+    stored: localStorage.getItem('chat-demo:sider-collapsed'),
+  }))()`)
+  assert.equal(collapsedState.open, true, '桌面折叠壳显示 boot-collapsed-open')
+  assert.equal(collapsedState.newChat, true, '桌面折叠壳显示 boot-collapsed-new')
+  assert.equal(collapsedState.siderList, false, '桌面折叠壳不渲染侧栏会话列表')
+  assert.equal(collapsedState.inputVisible, true, '桌面折叠壳输入框可见')
+  assert.equal(collapsedState.stored, 'true', '桌面折叠壳读取 sider-collapsed=true')
+  shotFiles.push(await screenshot('06-shell-desktop-collapsed'))
+  await clickSelector('[data-testid="boot-collapsed-open"]')
+  await waitFor(`Boolean(document.querySelector('[data-testid="boot-session-list"]'))`, 4_000, 'collapsed shell expand shows sider')
+  assert.equal(await evaluate(`localStorage.getItem('chat-demo:sider-collapsed')`), 'false', '点展开写回 sider-collapsed=false')
+  assert.equal(await evaluate(`Boolean(document.querySelector('[data-testid="boot-collapsed-open"]'))`), false, '展开后折叠占位消失')
+  await clickSelector('[data-testid="boot-sider-collapse"]')
+  await waitFor(`Boolean(document.querySelector('[data-testid="boot-collapsed-open"]'))`, 4_000, 'collapse button collapses sider again')
+  assert.equal(await evaluate(`localStorage.getItem('chat-demo:sider-collapsed')`), 'true', '桌面收起按钮写 sider-collapsed=true')
+  await continuePaused(pausedCollapsedReload)
+  await disableFetch()
+  await waitFor(`document.documentElement.dataset.bootPhase === 'kernel'`, 20_000, 'kernel after collapsed reload')
+  await waitFor(`Boolean(document.querySelector('[data-testid="miniapp-launcher"], button[aria-label="小程序"]'))`, 15_000, 'App after collapsed reload')
+  assert.equal(pausedRequests.length >= 1, true, 'collapsed reload kernel paused once')
+  await evaluate(`localStorage.setItem('chat-demo:sider-collapsed', 'false')`)
+
+  // -----------------------------------------------------------------------
+  // 8) P0-1 配置未就绪 gate：排队快照必须回填草稿 + toast，不静默丢、不发送
+  //    8a 未登录 Hive（HIVE_ENABLED 且 config=null，App 显示登录引导）
+  //    8b bootstrap 配置失败（/api/chat/* 404 → config=null）
+  // -----------------------------------------------------------------------
+  const readDraftFor = (key) =>
+    evaluate(`new Promise((resolve) => {
+      const req = indexedDB.open('chat-demo', 15);
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction('drafts', 'readonly');
+        const get = tx.objectStore('drafts').get(${JSON.stringify(key)});
+        get.onsuccess = () => { const row = get.result || null; db.close(); resolve(row ? row.text : null); };
+        get.onerror = () => { db.close(); resolve(null); };
+      };
+      req.onerror = () => resolve(null);
+    })`)
+
+  // 8a. Hive 未登录 gate：清登录态 + 新文档不写 mock 登录态 → 内核加载前排队 → 放行内核 → 配置就绪但 config=null
+  serverMode = 'ok'
+  await evaluate(`(() => {
+    localStorage.setItem('probe:hive-login', '0');
+    localStorage.removeItem('chat-demo:hive-token');
+    localStorage.removeItem('chat-demo:hive-account');
+    localStorage.removeItem('chat-demo:api-key');
+    localStorage.setItem('chat-demo:active-session-id', 'S1');
+  })()`)
+  messageRequests.length = 0
+  pageErrors.length = 0
+  const pausedGateReload = await reloadWithKernelHold()
+  await waitFor(`document.querySelectorAll('[data-testid="boot-session-item"]').length === 2`, 6_000, 'gate shell sessions')
+  await setInputValue('[data-testid="boot-chat-input"]', '未登录时排队消息')
+  await pressEnter()
+  await waitFor(`document.querySelector('[data-testid="boot-queued-message"]')`, 4_000, 'gate queued preview')
+  assert.equal(await inputValue('[data-testid="boot-chat-input"]'), '', 'gate 排队清空输入')
+  assert.equal(await readDraftFor('S1'), null, 'gate 排队后草稿行已清空（快照仅在队列）')
+  await continuePaused(pausedGateReload)
+  await disableFetch()
+  await waitFor(`document.documentElement.dataset.bootPhase === 'kernel'`, 20_000, 'kernel phase after gate reload')
+  // kernel flush 等配置（bootstrap → config=null）→ 回填草稿 + toast；App 渲染登录引导
+  await waitFor(`Boolean(document.querySelector('[data-testid="miniapp-launcher"], button[aria-label="小程序"]')) || document.body.innerText.includes('登录 FDE2E 账号')`, 15_000, 'App/hive gate rendered')
+  await waitFor(`document.body.innerText.includes('排队消息未发送')`, 8_000, 'gate restore toast visible')
+  assert.equal(await readDraftFor('S1'), '未登录时排队消息', 'P0-1 gate: 未登录时排队快照回填到 S1 草稿（IDB）')
+  const gateToast = await evaluate(`document.body.innerText.includes('排队消息未发送')`)
+  assert.equal(gateToast, true, 'P0-1 gate: 显示排队消息已恢复 toast')
+  await sleep(600)
+  assert.equal(
+    messageRequests.some((r) => r.content.includes('未登录时排队消息')),
+    false,
+    'P0-1 gate: 未登录时排队消息不得被发送'
+  )
+  // 会话标题/列表仍在（App Hive gate 欢迎页），草稿不静默丢失
+  shotFiles.push(await screenshot('07-kernel-config-gate-restored'))
+
+  // 8b. bootstrap 配置失败（/api/chat/* 404）+ 已登录 mock token → config=null → 回填草稿 + toast
+  serverMode = 'configFail'
+  await evaluate(`(() => {
+    localStorage.setItem('probe:hive-login', '1');
+    localStorage.setItem('chat-demo:hive-token', 'mock-token');
+    localStorage.setItem('chat-demo:hive-account', JSON.stringify(${JSON.stringify(A_ACCOUNT)}));
+    localStorage.removeItem('chat-demo:api-key');
+    localStorage.setItem('chat-demo:active-session-id', 'S2');
+  })()`)
+  messageRequests.length = 0
+  const pausedFailReload = await reloadWithKernelHold()
+  await waitFor(`document.querySelectorAll('[data-testid="boot-session-item"]').length === 2`, 6_000, 'bootstrap-fail shell sessions')
+  await setInputValue('[data-testid="boot-chat-input"]', '配置失败时排队消息')
+  await pressEnter()
+  await waitFor(`document.querySelector('[data-testid="boot-queued-message"]')`, 4_000, 'bootstrap-fail queued preview')
+  await continuePaused(pausedFailReload)
+  await disableFetch()
+  await waitFor(`document.documentElement.dataset.bootPhase === 'kernel'`, 20_000, 'kernel phase after bootstrap-fail reload')
+  await waitFor(`document.body.innerText.includes('排队消息未发送')`, 10_000, 'bootstrap-fail restore toast visible')
+  assert.equal(await readDraftFor('S2'), '配置失败时排队消息', 'P0-1 bootstrap fail: 排队快照回填到 S2 草稿（IDB）')
+  await sleep(600)
+  assert.equal(
+    messageRequests.some((r) => r.content.includes('配置失败时排队消息')),
+    false,
+    'P0-1 bootstrap fail: 配置未就绪时排队消息不得被发送'
+  )
+  assert.equal(pausedRequests.length >= 1, true, 'bootstrap-fail reload kernel chunk requested')
+  shotFiles.push(await screenshot('08-kernel-bootstrap-fail-restored'))
+
+  // 恢复登录态与 server mode 供后续断言
+  serverMode = 'ok'
+  await evaluate(`localStorage.setItem('probe:hive-login', '1')`)
   const fatal = pageErrors.filter(
     (text) =>
       !/mock: not found|Failed to load resource|404|401|Not Found|favicon|net::ERR_|Loading chunk|injected kernel failure|500/.test(text)

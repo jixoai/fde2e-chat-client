@@ -549,7 +549,7 @@ export const en = {
   miniAppIconDesignerSvgInvalid: 'SVG parse failed: {message}',
   bootShellRestoring: 'Restoring chats and drafts…',
   bootKernelLoading: 'Loading conversation…',
-  bootKernelLoadFailed: 'Failed to load the chat engine: {message}',
+  bootKernelLoadFailed: 'Failed to load the chat engine, please retry',
   bootKernelRetrying: 'Retrying…',
   bootKernelLoadTimeout: 'Loading timed out. Check your connection and retry.',
   bootQueuedStatus: 'Engine loading — {count} queued, will send when ready',

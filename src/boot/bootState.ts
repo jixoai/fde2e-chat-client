@@ -6,6 +6,7 @@ import {
   getDraft,
   setDraftText,
 } from '../services/chat/drafts.js'
+import { appendRestoredDraftText } from '../services/chat/restoreText.js'
 import type { FileAttachment, SessionSummary } from '../services/chat/types.js'
 
 export type KernelStatus = 'idle' | 'loading' | 'ready' | 'error'
@@ -24,6 +25,10 @@ type BootState = {
   summaries: SessionSummary[]
   summariesLoaded: boolean
   pendingSends: PendingSend[]
+  /** 对外错误类型（'timeout' | 'load'）；原始错误文本另存 kernelError（仅供调试，不直出 UI） */
+  kernelErrorKind?: 'timeout' | 'load'
+  /** 失败后正在重试（保留错误横幅与禁用重试按钮，避免错误态闪没） */
+  kernelRetrying?: boolean
   kernelError?: string
 }
 
@@ -33,6 +38,8 @@ export const useBootState = create<BootState>(() => ({
   summaries: [],
   summariesLoaded: false,
   pendingSends: [],
+  kernelErrorKind: undefined,
+  kernelRetrying: false,
   kernelError: undefined,
 }))
 
@@ -68,7 +75,7 @@ export const queueShellSend = (snapshot: {
   return send
 }
 
-/** 取出全部排队发送（清空队列；内核接管后 flush 使用）。 */
+/** 取出全部排队发送（清空队列；内核接管且配置就绪后 flush 使用）。 */
 export const takePendingSends = (): PendingSend[] => {
   const pending = useBootState.getState().pendingSends
   if (pending.length > 0) {
@@ -77,23 +84,20 @@ export const takePendingSends = (): PendingSend[] => {
   return pending
 }
 
-/** 把排队快照按 FIFO 顺序回填到对应草稿（保留同 key 已有文本，按到达顺序追加）。 */
-const restoreOne = (send: PendingSend): void => {
-  const existing = getDraft(send.targetSessionId).text
-  setDraftText(send.targetSessionId, existing ? `${existing}\n${send.text}` : send.text)
-}
-
 /**
- * 内核加载失败时把全部排队快照回填到草稿（不丢内容），并清空队列；
+ * 内核加载失败/配置未就绪时把全部排队快照回填到草稿（不丢内容），并清空队列；
+ * 保留同 key 已有输入并按到达顺序追加（共享 appendRestoredDraftText 处理换行/长度上限），
  * 持久化走 flushDrafts（尽力写入 IndexedDB）。
  */
-export const restorePendingSendsToDrafts = (): void => {
+export const restorePendingSendsToDrafts = (): number => {
   const pending = takePendingSends()
   if (pending.length === 0) {
-    return
+    return 0
   }
   for (const send of pending) {
-    restoreOne(send)
+    const existing = getDraft(send.targetSessionId).text
+    setDraftText(send.targetSessionId, appendRestoredDraftText(existing, send.text))
   }
   void flushDrafts()
+  return pending.length
 }

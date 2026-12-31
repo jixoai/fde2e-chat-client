@@ -2033,12 +2033,28 @@ const HTML_EDIT = `<!doctype html>
   assert.ok(kernelSrc.includes("from './app/App.js'"), 'kernel.tsx imports App')
   assert.ok(kernelSrc.includes("from './services/chat/store.js'"), 'kernel.tsx imports chat store')
   const loaderSrc = readSrc11('src/boot/kernelLoader.ts')
+  const kernelImportSrc = readSrc11('src/boot/kernelImport.ts')
   assert.ok(
-    loaderSrc.includes("import(/* webpackChunkName: \"kernel\" */ '../kernel.js')"),
-    'kernelLoader dynamically imports kernel chunk (webpackChunkName kernel)'
+    kernelImportSrc.includes("import(/* webpackChunkName: \"kernel\" */ '../kernel.js')"),
+    'kernelImport dynamically imports kernel chunk (webpackChunkName kernel)'
   )
+  assert.ok(loaderSrc.includes('importKernelModule'), 'kernelLoader loads kernel via kernelImport (injectable for probes)')
   assert.ok(mainSrc.includes("setBootPhase('shell')"), 'main sets bootPhase=shell at startup')
   assert.ok(loaderSrc.includes("setBootPhase('kernel')"), 'kernelLoader sets bootPhase=kernel after takeover')
+  // 移动端壳与完整 App 同款视口处理（iOS 键盘不遮输入框）+ 抽屉收起按钮 mobile 分支关闭抽屉（不写 desktop siderCollapsed）
+  const shellViewportSrc = readSrc11('src/boot/BootShell.tsx')
+  assert.ok(shellViewportSrc.includes('useMobileViewport(isMobile)') && shellViewportSrc.includes('usePreventPageScroll(isMobile)'), 'shell hooks mobile viewport/prevent page scroll like App')
+  assert.ok(shellViewportSrc.includes('if (mobile) {') && shellViewportSrc.includes('onClose?.()'), 'shell drawer collapse closes drawer on mobile/tablet')
+  assert.ok(shellViewportSrc.includes('mobile onClose={onClose}'), 'ShellSiderDrawer passes mobile+onClose into ShellSessionList')
+  assert.ok(shellViewportSrc.includes("t('bootKernelLoadFailed')") && !shellViewportSrc.includes("bootKernelLoadFailed', { message"), 'shell error copy is fixed friendly text (no raw message interpolation)')
+  // queuedFlush 先等配置再 take 队列（P0-1）：配置未就绪分支不回填前不清空 pendingSends
+  const flushSrc = readSrc11('src/services/chat/queuedFlush.ts')
+  const waitIdx = flushSrc.indexOf('const runtimeReady = await waitForRuntimeReady(')
+  const takeIdx = flushSrc.indexOf('const pending = takePendingSends()')
+  const restoreIdx = flushSrc.indexOf('restorePendingSendsToDrafts()')
+  assert.ok(waitIdx > 0 && restoreIdx > waitIdx, 'queuedFlush waits for runtime config before gate restore (P0-1 order)')
+  assert.ok(takeIdx > waitIdx && takeIdx > restoreIdx, 'queuedFlush takes pending only after config ready (P0-1 order)')
+  assert.ok(flushSrc.includes('restorePendingSendsToDrafts()') && flushSrc.includes("translate('bootQueuedSendRestored')"), 'queuedFlush restores pending snapshots + toast when config not ready')
   // schema v15 = v14 channels/hostRoutes + v15 drafts；activeId localStorage key 存在共享层
   const schemaSrc = readSrc11('src/services/chat/schema.ts')
   assert.ok(schemaSrc.includes('CHAT_DEMO_DB_VERSION = 15'), 'schema v15 bumped')

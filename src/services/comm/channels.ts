@@ -1,5 +1,5 @@
 /**
- * 本地频道身份（`channels` store，DB v14）与 `channel.settings` **监听者公钥白名单**：
+ * 本地频道身份（`channels` store，DB v15（v14 建表））与 `channel.settings` **监听者公钥白名单**：
  * - 频道身份 = 随机 ML-DSA-65 签名密钥对（每次新建随机，不派生）；`channelId = base64url(sha3_256(signPubRaw))`；
  * - 私钥用交易密码派生的 KEK（`wrapSecret`）AES-256-GCM 包裹后存本地；未解锁返回 `TRADE_LOCKED`；
  * - `channel.settings` 的 `allow` 是**监听者公钥白名单**：接收方评估入站普通帧时，若本地 allow 非空，

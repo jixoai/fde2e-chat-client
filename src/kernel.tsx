@@ -3,57 +3,17 @@ import { App, bootstrapRuntime } from './app/App.js'
 import {
   initChat,
   selectSession,
-  sendQueuedMessage,
   useChatStore,
 } from './services/chat/store.js'
-import {
-  flushDrafts,
-  getDraft,
-  hydrateDrafts,
-  setDraftText,
-} from './services/chat/drafts.js'
+import { getDraft, hydrateDrafts, setDraftText } from './services/chat/drafts.js'
 import { readActiveSessionId, writeActiveSessionId } from './services/chat/activeSession.js'
-import { HIVE_ENABLED, useRuntimeConfig } from './services/config.js'
-import { translate } from './i18n/index.js'
-import { showToast } from './components/base/toastState.js'
 import { loadAllDrafts } from './boot/draftDb.js'
-import { restorePendingSendsToDrafts, takePendingSends } from './boot/bootState.js'
+import { flushQueuedSendsCore, type FlushQueuedSendsResult } from './services/chat/queuedFlush.js'
 
-const waitForConfigSettled = async (): Promise<void> => {
-  // bootstrapRuntime 内部 reloadRuntimeConfig 完成后 useRuntimeConfig.ready 为 true。
-  for (let i = 0; i < 200; i += 1) {
-    const state = useRuntimeConfig.getState()
-    if (state.ready) {
-      return
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50))
-  }
-}
+export type { FlushQueuedSendsOptions, FlushQueuedSendsResult } from './services/chat/queuedFlush.js'
 
-const flushQueuedSends = async (): Promise<void> => {
-  const pending = takePendingSends()
-  if (pending.length === 0) {
-    return
-  }
-  try {
-    await bootstrapRuntime()
-  } catch {
-    // bootstrap 失败（网络等）：配置可能仍为未就绪，按无配置处理下面逐条回填。
-  }
-  await waitForConfigSettled()
-  const state = useRuntimeConfig.getState()
-  const config = state.config
-  if (!config || (HIVE_ENABLED && state.ready && !config)) {
-    // 未登录 gate / 配置无 key：不发送，回填草稿 + toast。
-    restorePendingSendsToDrafts()
-    showToast(translate('bootQueuedSendRestored'))
-    return
-  }
-  for (const send of pending) {
-    await sendQueuedMessage(send.targetSessionId, { text: send.text, files: send.files })
-  }
-  void flushDrafts()
-}
+const flushQueuedSends = (): Promise<FlushQueuedSendsResult> =>
+  flushQueuedSendsCore(bootstrapRuntime)
 
 /**
  * 内核启动：初始化 chat → 恢复最新活跃会话（仅当存在于列表）→ render App 接管同一根 →

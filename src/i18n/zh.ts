@@ -537,7 +537,7 @@ export const zh = {
   miniAppIconDesignerSvgInvalid: 'SVG 解析失败：{message}',
   bootShellRestoring: '正在恢复会话与草稿…',
   bootKernelLoading: '正在载入会话…',
-  bootKernelLoadFailed: '对话内核加载失败：{message}',
+  bootKernelLoadFailed: '对话内核加载失败，请重试',
   bootKernelRetrying: '正在重试…',
   bootKernelLoadTimeout: '加载超时，请检查网络后重试',
   bootQueuedStatus: '内核加载中，已排队 {count} 条，加载完成后自动发送',

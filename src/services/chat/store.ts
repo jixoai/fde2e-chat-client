@@ -30,6 +30,7 @@ import {
   setDraftText,
 } from './drafts.js'
 import { readActiveSessionId, writeActiveSessionId } from './activeSession.js'
+import { appendRestoredDraftText } from './restoreText.js'
 import { showToast } from '../../components/base/toastState.js'
 import { translate } from '../../i18n/index.js'
 import {
@@ -1187,8 +1188,8 @@ export const sendQueuedMessage = async (
   }
   const fail = (restoreTarget: string | null): false => {
     const existing = getDraft(restoreTarget).text
-    // 同一目标是同一会话的队列已先恢复部分文本时按到达顺序拼接，避免覆盖。
-    setDraftText(restoreTarget, existing ? `${existing}\n${text}` : text)
+    // 同一目标已先恢复部分文本时按到达顺序拼接（带长度上限），避免覆盖或无限堆积。
+    setDraftText(restoreTarget, appendRestoredDraftText(existing, text))
     void flushDrafts()
     showToast(translate('bootQueuedSendRestored'))
     return false

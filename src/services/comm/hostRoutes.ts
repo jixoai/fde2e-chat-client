@@ -1,5 +1,5 @@
 /**
- * 本地子域自定义路由（`hostRoutes` store，DB v14，**按账号隔离**）与通用 `/*` 分发器：
+ * 本地子域自定义路由（`hostRoutes` store，DB v15（v14 建表），**按账号隔离**）与通用 `/*` 分发器：
  * - 记录 `{key:"<accountId>|<METHOD> <path>", accountId, method, path, status, headers, body, createdAt, updatedAt}`；
  * - 注册 `registerHostHandler('/*')` 兜底分发器（`/goods/` 优先：matchHandler 跳过 root `/*`，先精确/前缀）；
  * - 分发时按请求上下文 `ctx.accountId`（comm 连接账号 / host.request 所属账号）**只服务本人路由**，

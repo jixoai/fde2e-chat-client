@@ -7,7 +7,9 @@
  */
 import type { Root } from 'react-dom/client'
 import { translate } from '../i18n/index.js'
+import { showToast } from '../components/base/toastState.js'
 import { restorePendingSendsToDrafts, useBootState } from './bootState.js'
+import { importKernelModule, type KernelModule } from './kernelImport.js'
 
 export type BootPhase = 'shell' | 'kernel'
 
@@ -24,6 +26,7 @@ let kernelAttempt = 0
 /** 内核 chunk 加载超时（ms）：超时按失败处理（错误态 + 重试，排队文本回填草稿）。 */
 export const KERNEL_LOAD_TIMEOUT_MS = 20_000
 
+/** 原始错误描述仅保留在 bootState.kernelError（内部调试字段），不直出给用户（避免 chunk URL/HTTP origin 等细节）。 */
 const describeError = (error: unknown): string => {
   if (error instanceof Error && error.message) {
     return error.message
@@ -34,10 +37,22 @@ const describeError = (error: unknown): string => {
   return 'unknown error'
 }
 
+export type KernelLoadDeps = {
+  /** 显式指定根（同时记为后续 retryKernelLoad 使用的根）；缺省用 scheduleKernelLoad 设置的根 */
+  root?: Root
+  /** 超时上限（ms）；缺省 KERNEL_LOAD_TIMEOUT_MS（20s）。探针可注入短超时验证超时路径 */
+  timeoutMs?: number
+  /** 模块加载器；缺省动态 import('../kernel.js')（探针可注入挂起/成功桩验证超时与重试） */
+  loadModule?: () => Promise<KernelModule>
+}
+
 /** 动态加载内核 chunk 并启动（内核渲染 App 后由调用方确认接管阶段）。 */
-export const loadKernel = (): Promise<boolean> => {
+export const loadKernel = (deps: KernelLoadDeps = {}): Promise<boolean> => {
   if (kernelTask) {
     return kernelTask
+  }
+  if (deps.root) {
+    kernelRoot = deps.root
   }
   const root = kernelRoot
   if (!root) {
@@ -47,20 +62,25 @@ export const loadKernel = (): Promise<boolean> => {
   if (status === 'ready') {
     return Promise.resolve(true)
   }
-  useBootState.setState({ kernelStatus: 'loading', kernelError: undefined })
+  const hadError = status === 'error'
+  useBootState.setState({
+    kernelStatus: 'loading',
+    kernelRetrying: hadError,
+    kernelErrorKind: hadError ? useBootState.getState().kernelErrorKind : undefined,
+    kernelError: hadError ? useBootState.getState().kernelError : undefined,
+  })
+  const timeoutMs = deps.timeoutMs ?? KERNEL_LOAD_TIMEOUT_MS
+  const loadModule = deps.loadModule ?? importKernelModule
   const attempt = ++kernelAttempt
   const task = (async () => {
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
         reject(new Error('timeout'))
-      }, KERNEL_LOAD_TIMEOUT_MS)
+      }, timeoutMs)
     })
     try {
-      const module = await Promise.race([
-        import(/* webpackChunkName: "kernel" */ '../kernel.js'),
-        timeout,
-      ])
+      const module = await Promise.race([loadModule(), timeout])
       if (attempt !== kernelAttempt) {
         // 已被超时/新一次重试取代：忽略迟到的成功结果。
         return false
@@ -70,7 +90,12 @@ export const loadKernel = (): Promise<boolean> => {
       if (attempt !== kernelAttempt) {
         return false
       }
-      useBootState.setState({ kernelStatus: 'ready', kernelError: undefined })
+      useBootState.setState({
+        kernelStatus: 'ready',
+        kernelRetrying: false,
+        kernelErrorKind: undefined,
+        kernelError: undefined,
+      })
       setBootPhase('kernel')
       return true
     } catch (error) {
@@ -79,12 +104,19 @@ export const loadKernel = (): Promise<boolean> => {
       }
       // 超时后的迟到成功不得接管渲染，重试时重新开始。
       kernelAttempt += 1
-      restorePendingSendsToDrafts()
-      const message =
-        error instanceof Error && error.message === 'timeout'
-          ? translate('bootKernelLoadTimeout')
-          : describeError(error)
-      useBootState.setState({ kernelStatus: 'error', kernelError: message })
+      // 已排队文本回填草稿 + toast（不静默丢）。
+      const restored = restorePendingSendsToDrafts()
+      if (restored > 0) {
+        showToast(translate('bootQueuedSendRestored'))
+      }
+      const timedOut = error instanceof Error && error.message === 'timeout'
+      useBootState.setState({
+        kernelStatus: 'error',
+        kernelRetrying: false,
+        kernelErrorKind: timedOut ? 'timeout' : 'load',
+        // 原始 error 仅留内部字段（调试用）；对用户只显示 bootKernelLoadFailed / bootKernelLoadTimeout 固定文案。
+        kernelError: describeError(error),
+      })
       setBootPhase('shell')
       return false
     } finally {
@@ -120,4 +152,4 @@ export const scheduleKernelLoad = (root: Root): void => {
 }
 
 /** 内核加载失败后的重试入口（壳错误态按钮）。 */
-export const retryKernelLoad = (): Promise<boolean> => loadKernel()
+export const retryKernelLoad = (deps?: KernelLoadDeps): Promise<boolean> => loadKernel(deps)

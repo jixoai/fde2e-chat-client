@@ -2,7 +2,7 @@ import clsx from 'clsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslate } from '../i18n/index.js'
 import { setSiderCollapsed, useSettings } from '../services/settings.js'
-import { useLayoutBreakpoint } from '../app/viewport.js'
+import { useLayoutBreakpoint, useMobileViewport, usePreventPageScroll } from '../app/viewport.js'
 import { groupSessions } from '../services/chat/sessionGroups.js'
 import type { SessionSummary } from '../services/chat/types.js'
 import { setDraftText, useDrafts } from '../services/chat/drafts.js'
@@ -14,6 +14,7 @@ import {
 } from './bootState.js'
 import { retryKernelLoad } from './kernelLoader.js'
 import { BrandMark } from '../components/base/BrandMark.js'
+import { useToast } from '../components/base/toastState.js'
 import { BootIconMenu20, BootIconPanelLeft16, BootNewChatIcon, BootSendIcon16 } from './bootIcons.js'
 import bootStyles from './BootShell.module.css'
 import siderStyles from '../components/sider/Sider.module.css'
@@ -25,7 +26,16 @@ import chatInputStyles from '../components/chatInput/ChatInput.module.css'
 
 const EMPTY_SESSION: SessionSummary = { id: '', title: '', createdAt: 0, updatedAt: 0 }
 
-const ShellSessionList = ({ onSelect }: { onSelect: (id: string | null) => void }) => {
+const ShellSessionList = ({
+  onSelect,
+  mobile = false,
+  onClose,
+}: {
+  onSelect: (id: string | null) => void
+  /** mobile/tablet 抽屉内：收起按钮改为关闭抽屉，不写入 desktop siderCollapsed 设置 */
+  mobile?: boolean
+  onClose?: () => void
+}) => {
   const t = useTranslate()
   const sessions = useBootState((state) => state.summaries)
   const summariesLoaded = useBootState((state) => state.summariesLoaded)
@@ -48,7 +58,13 @@ const ShellSessionList = ({ onSelect }: { onSelect: (id: string | null) => void 
           className={bootStyles.iconButton}
           aria-label={t('collapseSiderbarButton')}
           data-testid="boot-sider-collapse"
-          onClick={() => setSiderCollapsed(true)}
+          onClick={() => {
+            if (mobile) {
+              onClose?.()
+              return
+            }
+            setSiderCollapsed(true)
+          }}
         >
           <BootIconPanelLeft16 />
         </button>
@@ -135,7 +151,7 @@ const ShellSiderDrawer = ({
     <>
       <div className={bootStyles.drawerMask} data-testid="boot-sider-mask" onClick={onClose} />
       <div className={clsx(bootStyles.drawer, bootStyles.tabletDrawer)} data-testid="boot-sider-drawer">
-        <ShellSessionList onSelect={onSelect} />
+        <ShellSessionList onSelect={onSelect} mobile onClose={onClose} />
       </div>
     </>
   )
@@ -246,15 +262,19 @@ const QueuedMessages = ({ targetSessionId }: { targetSessionId: string | null })
 
 const KernelErrorBanner = () => {
   const t = useTranslate()
-  const kernelError = useBootState((state) => state.kernelError)
-  const failed = useBootState((state) => state.kernelStatus === 'error')
-  const retrying = useBootState((state) => state.kernelStatus === 'loading')
-  if (!failed) {
+  // 对外只展示固定友好文案（不带 chunk 路径/HTTP origin 等技术细节）；原始错误仅保留在 kernelError 字段供调试。
+  const kernelErrorKind = useBootState((state) => state.kernelErrorKind)
+  const kernelStatus = useBootState((state) => state.kernelStatus)
+  const kernelRetrying = useBootState((state) => state.kernelRetrying)
+  // 首次加载（loading 且无错误历史）不显示横幅；失败后重试中保留横幅（按钮禁用显示“正在重试…”）。
+  const failed = kernelStatus === 'error'
+  const retrying = kernelStatus === 'loading' && kernelRetrying === true
+  if (!failed && !retrying) {
     return null
   }
   return (
     <div className={bootStyles.errorBanner} role="alert" data-testid="boot-kernel-error">
-      <span>{t('bootKernelLoadFailed', { message: kernelError ?? '' })}</span>
+      <span>{kernelErrorKind === 'timeout' ? t('bootKernelLoadTimeout') : t('bootKernelLoadFailed')}</span>
       <button
         type="button"
         className={bootStyles.retryButton}
@@ -392,11 +412,28 @@ const CollapsedShellSider = () => {
   )
 }
 
+/** 壳阶段轻提示（排队消息恢复等）；只依赖 toastState，不引入完整 base/icons/modules。 */
+const BootShellToast = () => {
+  const t = useTranslate()
+  const { id, message } = useToast()
+  if (!message) {
+    return null
+  }
+  return (
+    <div key={id} className={bootStyles.shellToast} role="status" data-testid="boot-toast">
+      {typeof message === 'string' ? message : t(message.key, message.params)}
+    </div>
+  )
+}
+
 /** 启动壳：首帧轻量渲染（会话列表/草稿/输入/排队），内核 chunk 就绪后由 App 接管同一 React 根。 */
 export const BootShell = () => {
   const breakpoint = useLayoutBreakpoint()
   const isMobile = breakpoint === 'mobile'
   const isTablet = breakpoint === 'tablet'
+  // 移动端壳与完整 App 同款视口处理：跟随视觉视口（iOS 键盘不遮输入框）+ 阻止整页滚动。
+  const frameRef = useMobileViewport(isMobile)
+  usePreventPageScroll(isMobile)
   const siderCollapsed = useSettings((state) => state.siderCollapsed) && breakpoint === 'desktop'
   const locale = useSettings((state) => state.locale)
   const activeId = useBootState((state) => state.activeId)
@@ -432,7 +469,8 @@ export const BootShell = () => {
   }
 
   return (
-    <div className={bootStyles.shellFrame}>
+    <>
+      <div ref={frameRef} className={bootStyles.shellFrame}>
       {isMobile || isTablet ? (
         <ShellSiderDrawer
           open={drawerOpen}
@@ -457,6 +495,8 @@ export const BootShell = () => {
           )}
         </div>
       </main>
-    </div>
+      </div>
+      <BootShellToast />
+    </>
   )
 }

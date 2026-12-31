@@ -1,5 +1,5 @@
 /**
- * comm 模块本地存储（IndexedDB `chat-demo`，v14）：`channels`（本地频道身份 / 监听状态）与 `hostRoutes`（本地子域路由）。
+ * comm 模块本地存储（IndexedDB `chat-demo`，v15（v14=channels/hostRoutes，v15=drafts））：`channels`（本地频道身份 / 监听状态）与 `hostRoutes`（本地子域路由）。
  *
  * - 与 trade/tradeDb.ts 同一 DB_NAME/DB_VERSION/ensureChatDemoSchema；
  * - **按账号隔离**：所有记录带 `accountId`，存储 key 前缀 `${accountId}|`；读写/列举仅针对当前登录账号，
