@@ -267,10 +267,7 @@ const panelMetrics = () =>
       height: Math.round(p.height),
       containerHeight: panel.parentElement ? Math.round(panel.parentElement.getBoundingClientRect().height) : 0,
       available: panel.parentElement ? Math.round(panel.parentElement.getBoundingClientRect().width) : 0,
-      expectedMax: Math.max(320, Math.min(
-        Math.min(Math.floor((panel.parentElement ? panel.parentElement.getBoundingClientRect().width : 0) * 0.8), Math.floor((panel.parentElement ? panel.parentElement.getBoundingClientRect().width : 0) - 360)),
-        Math.round((panel.parentElement ? panel.parentElement.getBoundingClientRect().height : 0) * 0.8)
-      )),
+      expectedMax: Math.max(320, Math.min(Math.floor((panel.parentElement ? panel.parentElement.getBoundingClientRect().width : 0) * 0.8), Math.floor((panel.parentElement ? panel.parentElement.getBoundingClientRect().width : 0) - 360))),
       defaultWidth: Math.max(320, Math.min(
         Math.max(320, Math.min(Math.floor((panel.parentElement ? panel.parentElement.getBoundingClientRect().width : 0) * 0.8), Math.floor((panel.parentElement ? panel.parentElement.getBoundingClientRect().width : 0) - 360))),
         Math.max(320, Math.round((panel.parentElement ? panel.parentElement.getBoundingClientRect().height : 0) * 390 / 844))
@@ -440,10 +437,10 @@ try {
   assert.equal(resizerAria.role, 'separator')
   assert.equal(resizerAria.orientation, 'vertical')
   assert.equal(resizerAria.min, 320)
-  assert.equal(resizerAria.max, initial.expectedMax, 'aria-valuemax 等于可用宽度与比例上限推导的 max')
+  assert.equal(resizerAria.max, initial.expectedMax, 'aria-valuemax 等于可用宽度推导的 max')
   assert.ok(
-    initial.available > 0 && Math.abs(initial.expectedMax - Math.max(320, Math.min(Math.min(Math.floor(initial.available * 0.8), Math.floor(initial.available - 360)), Math.round(initial.containerHeight * 0.8)))) <= 1,
-    `expectedMax 由 DOM 可用宽/高推导（available=${initial.available}, h=${initial.containerHeight}, expectedMax=${initial.expectedMax}）`
+    initial.available > 0 && Math.abs(initial.expectedMax - Math.max(320, Math.min(Math.floor(initial.available * 0.8), Math.floor(initial.available - 360)))) <= 1,
+    `expectedMax 由 DOM 可用宽推导（available=${initial.available}, expectedMax=${initial.expectedMax}）`
   )
   assert.ok(
     initial.available >= 480 && resizerAria.max > 320,
@@ -734,7 +731,11 @@ try {
   const afterReload = await panelMetrics()
   assert.equal(afterReload.width, 700, `刷新后恢复持久化比例（≈700 宽，实际 ${afterReload.width}）`)
   assert.equal(afterReload.dataWidth, '700')
-  assert.ok(afterReload.storedRatio !== null || afterReload.storedLegacy === null, '刷新后 ratio 持久化存在')
+  assert.ok(afterReload.storedRatio !== null, '刷新后 ratio 持久化存在')
+  assert.ok(
+    Math.abs(Number(afterReload.storedRatio) - 700 / afterReload.containerHeight) < 0.002,
+    `刷新后 ratio ≈ 700/容器高（实际 ${afterReload.storedRatio}）`
+  )
   // 刷新后实例不恢复（host 实例仅内存态）→ 列表视图（若已有会话）；重新运行两个预设验证 split 持久化
   if (await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-presets"]'))`) === false) {
     await clickTestId('miniapp-toggle-list')
@@ -843,7 +844,10 @@ try {
   const garbageFallback = await panelMetrics()
   assert.equal(garbageFallback.width, garbageFallback.defaultWidth, `非法持久化比例回退默认宽度 ${garbageFallback.defaultWidth}（实际 ${garbageFallback.width}）`)
   assert.equal(garbageFallback.storedRatio, 'garbage', '非法值不被应用覆盖读取')
-  // 旧像素键一次性迁移：写入旧键 + 清除 ratio 键后刷新 → 换算比例并删除旧键
+  // 旧像素键一次性迁移：非 900 高度（1440×1200）下写旧键 600、清 ratio 后刷新
+  // → 必须用真实容器高换算（600/容器高 ≈ 0.5）并删除旧键；再回到 900 高宽度等比≈450
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1200, deviceScaleFactor: 1, mobile: false })
+  await sleep(300)
   await evaluate(`localStorage.removeItem('chat-demo:miniapp-panel-ratio'); localStorage.setItem('chat-demo:miniapp-panel-width', '600')`)
   await send('Page.reload')
   await waitFor(`document.querySelector('button[aria-label="小程序"]')`, 20_000, 'reloaded legacy')
@@ -851,11 +855,27 @@ try {
     await clickSelector('button[aria-label="小程序"]')
   }
   await waitFor(`document.querySelector('[data-testid="miniapp-panel"][data-open="1"]')`, 6_000, 'reopened legacy')
-  await sleep(400)
+  await sleep(500)
   const migrated = await panelMetrics()
+  assert.ok(migrated.containerHeight > 1000, `迁移场景容器高应 >1000（实际 ${migrated.containerHeight}）`)
   assert.equal(migrated.storedLegacy, null, '旧像素键迁移后被删除')
   assert.ok(migrated.storedRatio !== null, '旧像素键换算为比例并写入新键')
-  assert.ok(Math.abs(Number(migrated.storedRatio) - 600 / migrated.containerHeight) < 0.002, `迁移比例 = 600/容器高（实际 ${migrated.storedRatio}）`)
+  assert.ok(
+    Math.abs(Number(migrated.storedRatio) - 600 / migrated.containerHeight) < 0.002,
+    `迁移比例 = 600/真实容器高（实际 ${migrated.storedRatio}，期望 ${Math.round((600 / migrated.containerHeight) * 10000) / 10000}）`
+  )
+  assert.notEqual(migrated.storedRatio, '0.6667', '不得按默认 900 高误换算为 0.6667')
+  assert.equal(migrated.width, 600, `1200 高下迁移后宽度 = 600（实际 ${migrated.width}）`)
+  // 回到 900 高：按迁移比例等比 → 450
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
+  await sleep(450)
+  const migrated900 = await panelMetrics()
+  assert.ok(migrated900.containerHeight < 950, `900 高下容器高应 <950（实际 ${migrated900.containerHeight}）`)
+  const expected900 = Math.min(
+    migrated900.expectedMax,
+    Math.max(320, Math.round(migrated900.containerHeight * Number(migrated.storedRatio)))
+  )
+  assert.equal(migrated900.width, expected900, `回到 900 高宽度按迁移比例等比 = ${expected900}（实际 ${migrated900.width}）`)
   // 清理并恢复默认
   await evaluate(`localStorage.removeItem('chat-demo:miniapp-panel-ratio'); localStorage.removeItem('chat-demo:miniapp-panel-width'); localStorage.removeItem('chat-demo:miniapp-panel-split')`)
   // 重新运行两个预设，验证移动端强制单列（split=0、无 split cell）且无 resizer/toggle

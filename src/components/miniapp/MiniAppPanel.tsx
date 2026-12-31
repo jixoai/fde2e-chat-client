@@ -170,7 +170,7 @@ export const MiniAppPanel = () => {
   const showSessionPicker = sessionPickerAnchor !== null
 
   // 用户选择的持久化比例（null=跟随默认手机比例 390/844）；高度/宽度变化时按此比例重新计算宽度
-  // 比例持久化：旧像素键一次性迁移基于真实容器高度（挂载后在 layout effect 补齐）
+  // 比例持久化：只解析新 ratio 键（不传高度 → 不做旧像素键迁移；迁移在 layout effect 拿到真实容器高度后执行）
   const [preferredRatio, setPreferredRatio] = useState<number | null>(() => readStoredPanelRatio())
   // 面板宽度由比例与容器高度推导（高度变化等比缩放，宽度/侧栏变化只影响 clamp 上下限）
   const panelWidth = panelWidthForMetrics(preferredRatio, layoutMetrics)
@@ -187,7 +187,8 @@ export const MiniAppPanel = () => {
       setLayoutMetrics(metrics)
     }
     update()
-    // 首次挂载后若比例尚未恢复，再用真实容器高度做一次旧键迁移（已有 ratio 键时为空操作）
+    // 首次挂载后若比例尚未恢复，用真实容器高度做一次旧像素键迁移（已有 ratio 键时为空操作；
+    // 旧键此时才换算、写入 ratio 并删除，保证使用真实高度而非默认值）
     setPreferredRatio((current) =>
       current ?? readStoredPanelRatio(readPanelLayoutMetrics(panel).height)
     )
@@ -234,20 +235,8 @@ export const MiniAppPanel = () => {
   const splitColumns = isSplitActive
     ? splitColumnCount(instances.length, panelWidth, isMobile)
     : 1
-  const baseBounds = resolvePanelBounds(layoutMetrics.availableWidth)
-  const widthBounds = {
-    min: baseBounds.min,
-    // effective max = min(可用宽 bounds, 高度 × MAX_RATIO)
-    max: Math.max(
-      baseBounds.min,
-      clampPanelWidth(
-        Number.POSITIVE_INFINITY,
-        layoutMetrics.availableWidth,
-        layoutMetrics.viewportWidth,
-        layoutMetrics.height
-      )
-    ),
-  }
+  const widthBounds = resolvePanelBounds(layoutMetrics.availableWidth)
+  const actualRatio = layoutMetrics.height > 0 ? panelWidth / layoutMetrics.height : effectiveRatio
 
   const toggleSplitView = () => {
     const next = !splitView
@@ -504,7 +493,7 @@ export const MiniAppPanel = () => {
       data-mobile={isMobile ? '1' : '0'}
       data-active-session={activeSessionId ?? ''}
       data-width={isMobile ? '' : String(panelWidth)}
-      data-ratio={isMobile ? '' : effectiveRatio.toFixed(4)}
+      data-ratio={isMobile ? '' : actualRatio.toFixed(4)}
       data-split={isSplitActive ? '1' : '0'}
       data-split-columns={String(splitColumns)}
       data-show-list={showList ? '1' : '0'}
@@ -521,7 +510,7 @@ export const MiniAppPanel = () => {
           aria-valuemin={widthBounds.min}
           aria-valuemax={widthBounds.max}
           aria-valuenow={panelWidth}
-          aria-valuetext={t('miniAppPanelWidthValue', { width: panelWidth })}
+          aria-valuetext={`${t('miniAppPanelWidthValue', { width: panelWidth })} · ${Math.round(actualRatio * 100)}%`}
           tabIndex={0}
           data-testid="miniapp-panel-resizer"
           onPointerDown={onResizerPointerDown}

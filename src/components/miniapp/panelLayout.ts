@@ -79,11 +79,7 @@ export const clampPanelWidth = (
   viewportWidth: number = availableWidth,
   height: number = MINIAPP_PANEL_DEFAULT_HEIGHT
 ): number => {
-  const bounds = resolvePanelBounds(availableWidth)
-  const min = bounds.min
-  // 比例语义：面板宽高比上限 MAX_RATIO（0.8），与 bounds max 取较小值
-  const maxByRatio = Math.round(safeHeight(height) * MINIAPP_PANEL_MAX_RATIO)
-  const max = Math.max(min, Math.min(bounds.max, maxByRatio))
+  const { min, max } = resolvePanelBounds(availableWidth)
   if (value === Number.POSITIVE_INFINITY) {
     return max
   }
@@ -134,25 +130,28 @@ export const clampPanelRatio = (
   if (typeof ratio !== 'number' || !Number.isFinite(ratio) || ratio <= 0) {
     return defaultPanelRatio()
   }
-  const capped = Math.min(MINIAPP_PANEL_MAX_RATIO, ratio)
-  const width = clampPanelWidth(Math.round(h * capped), availableWidth, availableWidth, h)
+  const width = clampPanelWidth(Math.round(h * ratio), availableWidth, availableWidth, h)
   return width / h
 }
 
-/** 解析持久化比例字符串（非法/空/非数字 → 默认比例；合法值上限 MAX_RATIO） */
-export const parseStoredPanelRatio = (raw: string | null | undefined): number => {
+/**
+ * 解析持久化比例字符串：缺失/空/非法/非正数返回 null（调用方回退默认比例）；
+ * 合法值保留用户原值（不在此处按 80% 截断——用户拖宽的偏好原样保存，显示时按当前高度与
+ * bounds clamp）。
+ */
+export const parseStoredPanelRatio = (raw: string | null | undefined): number | null => {
   if (typeof raw !== 'string') {
-    return defaultPanelRatio()
+    return null
   }
   const trimmed = raw.trim()
   if (trimmed === '') {
-    return defaultPanelRatio()
+    return null
   }
   const value = Number(trimmed)
   if (!Number.isFinite(value) || value <= 0) {
-    return defaultPanelRatio()
+    return null
   }
-  return Math.min(MINIAPP_PANEL_MAX_RATIO, value)
+  return value
 }
 
 type RatioStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
@@ -172,12 +171,13 @@ const resolveStorage = (storage?: RatioStorage | null): RatioStorage | null => {
 }
 
 /**
- * 读取持久化比例；未保存/非法 → null（调用方回退默认比例）。
- * 一次性迁移：存在旧像素键 `chat-demo:miniapp-panel-width` 且无比例键时，按当前高度
- * 换算 ratio（width / height）写入比例键并删除旧键；之后代码不再读取旧键。
+ * 读取持久化比例；缺失/非法 → null（调用方回退默认比例）。
+ * 旧像素键 `chat-demo:miniapp-panel-width` 的一次性迁移：**仅在调用方提供了真实容器高度
+ * （height > 0）时**才按旧宽 / 真实高度换算 ratio 写入比例键并删除旧键；未提供高度时只读
+ * 新比例键、不迁移不删除（避免用默认高度误换算）。
  */
 export const readStoredPanelRatio = (
-  height: number = MINIAPP_PANEL_DEFAULT_HEIGHT,
+  height?: number,
   storage?: RatioStorage | null
 ): number | null => {
   try {
@@ -185,26 +185,22 @@ export const readStoredPanelRatio = (
     if (!store) {
       return null
     }
-    const rawRatio = store.getItem(MINIAPP_PANEL_RATIO_KEY)
-    if (typeof rawRatio === 'string' && rawRatio.trim() !== '') {
-      const parsed = Number(rawRatio.trim())
-      if (Number.isFinite(parsed) && parsed > 0) {
-        return Math.min(MINIAPP_PANEL_MAX_RATIO, parsed)
-      }
+    const parsed = parseStoredPanelRatio(store.getItem(MINIAPP_PANEL_RATIO_KEY))
+    if (parsed !== null) {
+      return parsed
+    }
+    if (typeof height !== 'number' || !Number.isFinite(height) || height <= 0) {
       return null
     }
     const rawLegacy = store.getItem(MINIAPP_PANEL_WIDTH_KEY)
-    if (typeof rawLegacy !== 'string' || rawLegacy.trim() === '') {
+    const legacy = parseStoredPanelRatio(rawLegacy)
+    if (legacy === null) {
+      if (rawLegacy !== null) {
+        store.removeItem(MINIAPP_PANEL_WIDTH_KEY)
+      }
       return null
     }
-    const legacyWidth = Number(rawLegacy.trim())
-    if (!Number.isFinite(legacyWidth) || legacyWidth <= 0) {
-      store.removeItem(MINIAPP_PANEL_WIDTH_KEY)
-      return null
-    }
-    const migrated =
-      Math.round(Math.min(MINIAPP_PANEL_MAX_RATIO, ratioFromWidth(legacyWidth, safeHeight(height))) * 10000) /
-      10000
+    const migrated = Math.round(ratioFromWidth(legacy, height) * 10000) / 10000
     store.setItem(MINIAPP_PANEL_RATIO_KEY, String(migrated))
     store.removeItem(MINIAPP_PANEL_WIDTH_KEY)
     return migrated
@@ -213,7 +209,7 @@ export const readStoredPanelRatio = (
   }
 }
 
-/** 持久化比例（clamp 到 (0, MAX_RATIO]；非法值忽略） */
+/** 持久化比例（保留用户原值，仅做有限正数校验与 4 位小数取整；显示时按当前高度/bounds clamp） */
 export const writeStoredPanelRatio = (
   ratio: number,
   storage?: RatioStorage | null
@@ -221,10 +217,9 @@ export const writeStoredPanelRatio = (
   if (typeof ratio !== 'number' || !Number.isFinite(ratio) || ratio <= 0) {
     return
   }
-  const clamped = Math.min(MINIAPP_PANEL_MAX_RATIO, ratio)
   try {
     const store = resolveStorage(storage)
-    store?.setItem(MINIAPP_PANEL_RATIO_KEY, String(Math.round(clamped * 10000) / 10000))
+    store?.setItem(MINIAPP_PANEL_RATIO_KEY, String(Math.round(ratio * 10000) / 10000))
   } catch {
     // 存储不可用时只在内存中生效
   }

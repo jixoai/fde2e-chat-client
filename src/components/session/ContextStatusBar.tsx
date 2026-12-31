@@ -36,9 +36,20 @@ export const formatTokens = (tokens: number): string => {
 export const ContextStatusBar = ({ session }: { session: Session }) => {
   const t = useTranslate()
   const config = useRuntimeConfig((state) => state.config)
-  const search = useSettings((state) => state.search)
+  const settingSearch = useSettings((state) => state.search)
   const modelOption = getModelOption(config, config?.model)
   const maxContextTokens = modelOption?.maxContextTokens ?? null
+  // 按最后一条 assistant 回复实际的 search 开关估算工具开销（缺省回退全局设置）
+  const lastAssistantSearch = useMemo(() => {
+    for (let i = session.messages.length - 1; i >= 0; i -= 1) {
+      const message = session.messages[i]
+      if (message?.role === 'assistant' && typeof message.search === 'boolean') {
+        return message.search
+      }
+    }
+    return undefined
+  }, [session.messages])
+  const search = lastAssistantSearch ?? settingSearch
   // 固定开销（系统提示词 + 当前工具定义 JSON 估算；随小程序实例/搜索开关变化）
   const overheadTokens = useMemo(
     () => estimateContextOverheadTokens(session.id, search),
@@ -58,6 +69,8 @@ export const ContextStatusBar = ({ session }: { session: Session }) => {
   const modelName = modelOption?.displayName ?? modelOption?.id ?? config?.model ?? '—'
 
   const [open, setOpen] = useState(false)
+  // hover 打开后点击不 toggle 关闭（点按钮保持打开；键盘/无 hover 点击可 toggle）
+  const hoveredRef = useRef(false)
   const anchorRef = useRef<HTMLButtonElement>(null)
   const floatingRef = useRef<HTMLDivElement>(null)
   const { position } = useAnchoredPosition<HTMLButtonElement, HTMLDivElement>(open, {
@@ -94,9 +107,19 @@ export const ContextStatusBar = ({ session }: { session: Session }) => {
         aria-controls={open ? popoverId : undefined}
         aria-label={ariaLabel}
         title={ariaLabel}
-        onClick={() => setOpen((value) => !value)}
-        onMouseEnter={() => setOpen(true)}
+        onClick={() => {
+          if (hoveredRef.current) {
+            setOpen(true)
+          } else {
+            setOpen((value) => !value)
+          }
+        }}
+        onMouseEnter={() => {
+          hoveredRef.current = true
+          setOpen(true)
+        }}
         onMouseLeave={(event) => {
+          hoveredRef.current = false
           const next = event.relatedTarget as Node | null
           if (!next || (!floatingRef.current?.contains(next) && !anchorRef.current?.contains(next))) {
             setOpen(false)
@@ -146,6 +169,7 @@ export const ContextStatusBar = ({ session }: { session: Session }) => {
               onMouseLeave={(event) => {
                 const next = event.relatedTarget as Node | null
                 if (!next || (!anchorRef.current?.contains(next) && !floatingRef.current?.contains(next))) {
+                  hoveredRef.current = false
                   setOpen(false)
                 }
               }}
