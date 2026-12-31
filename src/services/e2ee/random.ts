@@ -14,7 +14,7 @@ import { E2eeCryptoError } from './errors.js'
 
 export const LOCAL_VAULT_SALT_PREFIX = 'fde2e-local-vault-v1:'
 export const LOCAL_VAULT_PBKDF2_ITERATIONS = 600_000
-/** 交易密码本地 verifier 的 PBKDF2 迭代数（与密钥派生独立） */
+/** 交易密码 verifier 的 PBKDF2 迭代数（与密钥派生独立；verifier 存服务端账号属性 trade_password） */
 export const TRADE_VERIFIER_PBKDF2_ITERATIONS = 600_000
 export const TRADE_VERIFIER_SALT_PREFIX = 'fde2e-trade-verifier-v1:'
 
@@ -59,7 +59,7 @@ export const generateKeyPair = (): KeyPair => {
 export const randomNonce = (byteLength = 16): string => bytesToBase64Url(randomBytes(byteLength))
 
 // ---------------------------------------------------------------------------
-// 交易密码本地 verifier（PBKDF2-HMAC-SHA256）：确认时输入密码校验 verifier，无服务端注册
+// 交易密码 verifier（PBKDF2-HMAC-SHA256）：本地计算后存服务端账号属性 trade_password（跨设备）；确认时输入密码校验 verifier，不存明文/无签名
 // ---------------------------------------------------------------------------
 
 export type TradeVerifier = {

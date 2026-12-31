@@ -417,6 +417,10 @@ const MIME = {
   '.ttf': 'font/ttf',
   '.json': 'application/json; charset=utf-8',
 }
+// 交易密码 verifier 预置：服务端账号属性 mock（GET /api/me/attributes/trade_password 下发；不再写 localStorage）
+const verifierA = await e2ee.createTradeVerifier(A_ID, 'trade-pass-123456')
+const remoteTradeVerifiers = new Map([[A_ID, verifierA]])
+
 const readJsonBody = (req) =>
   new Promise((resolve) => {
     let raw = ''
@@ -461,6 +465,35 @@ const server = createServer(async (req, res) => {
     if (pathname === '/api/chat/public-config') {
       return json(res, 200, { enabled: true, baseUrl: `${ORIGIN}/v1`, model: 'mock-model', models: ['mock-model'] })
     }
+    if (pathname === '/api/me/attributes/trade_password') {
+      const auth = String(req.headers['authorization'] ?? '')
+      const token = auth.replace(/^Bearer\s+/i, '')
+      if (!token) {
+        return json(res, 401, { code: 'E_UNAUTHENTICATED', message: '请先登录' })
+      }
+      if (method === 'GET') {
+        const verifier = remoteTradeVerifiers.get(A_ID)
+        if (!verifier) {
+          return json(res, 404, { code: 'E_NOT_FOUND', message: '未设置交易密码' })
+        }
+        return json(res, 200, { key: 'trade_password', value: verifier, updatedAt: new Date().toISOString() })
+      }
+      if (method === 'PUT') {
+        const body = await readJsonBody(req)
+        const value = body?.value
+        const shapeOk = value && value.v === 1 && value.alg === 'PBKDF2-HMAC-SHA256' && typeof value.hash === 'string' && value.hash.length > 0 && value.salt === `fde2e-trade-verifier-v1:${A_ID}`
+        if (!shapeOk) {
+          return json(res, 400, { code: 'E_VALIDATION', message: 'verifier 形状或 salt 不合法' })
+        }
+        remoteTradeVerifiers.set(A_ID, value)
+        return json(res, 200, { key: 'trade_password', value, updatedAt: new Date().toISOString() })
+      }
+      if (method === 'DELETE') {
+        const deleted = remoteTradeVerifiers.delete(A_ID)
+        return json(res, 200, { ok: true, deleted })
+      }
+      return json(res, 405, { code: 'E_METHOD_NOT_ALLOWED', message: 'method not allowed' })
+    }
     if (pathname === '/api/chat/points/me') {
       return json(res, 200, ME_POINTS)
     }
@@ -497,8 +530,6 @@ const server = createServer(async (req, res) => {
 })
 await new Promise((resolve) => server.listen(PORT, '127.0.0.1', resolve))
 
-// 本地交易密码 verifier 预置（真实用户首次经设置对话框生成；此处直接写入 A 的 localStorage）
-const verifierA = await e2ee.createTradeVerifier(A_ID, 'trade-pass-123456')
 
 const chromeUserDir = path.join(tmpRoot, 'chrome-profile')
 const chrome = spawn(
@@ -729,13 +760,12 @@ try {
     deviceScaleFactor: 1,
     mobile: false,
   })
-  // 预置 Hive 登录态、中文界面、浅色主题与本地交易密码 verifier（首次加载前写入 localStorage）
+  // 预置 Hive 登录态、中文界面、浅色主题（交易密码 verifier 由 mock 服务端账号属性 GET 下发，不再写 localStorage）
   await send('Page.addScriptToEvaluateOnNewDocument', {
     source: `(() => {
       try {
         localStorage.setItem('chat-demo:hive-token', 'mock-token');
         localStorage.setItem('chat-demo:hive-account', JSON.stringify(${JSON.stringify(A_ACCOUNT)}));
-        localStorage.setItem('chat-demo:trade-verifier', ${JSON.stringify(JSON.stringify({ [A_ID]: verifierA }))});
         localStorage.setItem('chat-demo:locale', 'zh-CN');
         localStorage.setItem('chat-demo:sider-collapsed', 'false');
         localStorage.setItem('chat-demo:theme-preference', 'light');
@@ -923,7 +953,7 @@ try {
   await clickTestId('dm-add-cancel')
   await waitFor(`!document.querySelector('[data-testid="dm-add-qr-input"]')`, 4_000, 'add dialog closed')
 
-  // 3) 解锁交易密码（本地 verifier 校验，无服务端注册）
+  // 3) 解锁交易密码（服务端账号属性 trade_password 的 verifier 本地校验）
   // 未解锁加好友会弹出解锁框；若未弹出则点击 dm-unlock
   if (!(await evaluate(`Boolean(document.querySelector('[data-testid="trade-password-dialog"]'))`))) {
     await clickTestId('dm-unlock')
@@ -1056,7 +1086,7 @@ try {
   // 5) 没有未预期页面错误（404/网络类忽略）
   const fatal = pageErrors.filter((text) => !/404|Failed to load resource|NetworkError|WebSocket|ECONNREFUSED|mock: not found/i.test(text))
   assert.deepEqual(fatal, [], `页面不应出现未预期错误: ${fatal.join(' | ')}`)
-  console.log(`PROBE PASS: messages UI static + account-link QR + offline add error + local verifier unlock + overflow (${shotFiles.length} shots)`)
+  console.log(`PROBE PASS: messages UI static + account-link QR + offline add error + server attribute verifier unlock + overflow (${shotFiles.length} shots)`)
 } finally {
   await cleanup()
 }

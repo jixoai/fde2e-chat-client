@@ -1,18 +1,18 @@
 /**
  * trade-points-p2p 状态层（zustand，零存储通讯 v1）：
- * 账户/积分（/api/chat/points/me）、交易密码（本地 verifier + 内存 KEK）、
+ * 账户/积分（/api/chat/points/me）、交易密码（服务端账号属性 `trade_password` 存 verifier + 内存 KEK）、
  * 意图/流水（新 points API）、本地商品（IndexedDB products）、本地订单（IndexedDB orders）、
  * 全局确认图层与密码对话框状态。
  *
  * 安全边界：
- * - 交易密码只用于派生本地 verifier（PBKDF2-HMAC-SHA256，存 `chat-demo:trade-verifier`）、
- *   KEK（PBKDF2 600k，内存）与包裹本地私钥；绝不写入日志/上传；
+ * - 交易密码落地为 Hive 账号属性 `/api/me/attributes/trade_password`（仅 PBKDF2-HMAC-SHA256 verifier，
+ *   不含明文密码/KEK；KEK 仍由本地 PBKDF2 600k 派生、仅内存持有）；verifier 跨设备同步，不再写 localStorage；
  * - 包裹私钥（联系人配对私钥、商户口令私钥、订单临时私钥）只在解锁期间可由 KEK 解开；锁定/切账号即丢弃 KEK；
- * - 无服务端密钥注册/无交易签名：确认交易时输入交易密码校验本地 verifier；
+ * - 无交易签名：确认交易时输入交易密码，本地校验缓存 verifier 后才调用 confirm；
  * - 商品/订单/交付只存本地 `chat-demo` IndexedDB；商品子域 REST 由 hostGateway 应答。
  */
 import { create } from 'zustand'
-import { getHiveToken, useHiveSession } from '../hive.js'
+import { HiveAuthError, getHiveToken, useHiveSession } from '../hive.js'
 import {
   createTradeVerifier,
   deriveLocalVaultKek,
@@ -36,6 +36,8 @@ import {
   confirmTradeIntent,
   createTradeTransfer,
   fetchTradeMe,
+  fetchTradePasswordVerifier,
+  putTradePasswordVerifier,
   listTradeLedger,
   listTradeIntents,
   lookupTradeUsers,
@@ -168,7 +170,7 @@ type TradeState = {
   /** /api/chat/points/me 结果 */
   account: TradeMeResponse['account'] | null
   points: TradePoints | null
-  /** 本地交易密码 verifier 是否已设置（存 localStorage `chat-demo:trade-verifier`，按账号） */
+  /** 账号是否已设置交易密码（服务端账号属性 trade_password / 内存缓存 verifier，按账号） */
   trade: { keyRegistered: boolean; keyFingerprint: string | null } | null
   /** 会话是否已解锁（仅内存 KEK） */
   unlocked: boolean
@@ -351,6 +353,7 @@ export const lockTrade = () => {
 /** 登出/切换账号：清空所有交易状态与内存 KEK */
 export const resetTradeStore = () => {
   unlockedKek = null
+  cachedVerifier = null
   setUnlockedVault(null)
   knownIntents.clear()
   setTrade({ ...INITIAL_STATE })
@@ -370,50 +373,26 @@ export const syncTradeAccount = (accountId: string | null) => {
 }
 
 // ---------------------------------------------------------------------------
-// 本地 verifier 存储（localStorage `chat-demo:trade-verifier`，按账号）
+// 交易密码 verifier（服务端账号属性 trade_password；内存缓存按账号）
 // ---------------------------------------------------------------------------
 
-export const TRADE_VERIFIER_STORAGE_KEY = 'chat-demo:trade-verifier'
+/** 内存缓存的 verifier（按账号；refreshMe/refreshTrade 从账号属性读取，set/rotate 成功后更新，切账号清空） */
+let cachedVerifier: { accountId: string; verifier: TradeVerifier } | null = null
 
-type VerifierStore = Record<string, TradeVerifier>
-
-const readVerifierStore = (): VerifierStore => {
-  try {
-    const raw = globalThis.localStorage?.getItem(TRADE_VERIFIER_STORAGE_KEY)
-    if (!raw) {
-      return {}
-    }
-    const parsed = JSON.parse(raw) as unknown
-    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as VerifierStore
-    }
-    return {}
-  } catch {
-    return {}
-  }
+/** 探针/设置后即时注入：不写任何本地持久化（localStorage 已零兼容移除）；真实路径由 refreshMe/setTradePassword 加载 */
+export const setTradeVerifierForTest = (accountId: string, verifier: TradeVerifier | null): void => {
+  cachedVerifier = verifier ? { accountId, verifier: { ...verifier } } : null
 }
 
-export const getLocalTradeVerifier = (accountId: string): TradeVerifier | null => {
-  const store = readVerifierStore()
-  const entry = store[accountId]
-  if (entry && entry.v === 1 && typeof entry.hash === 'string' && entry.hash.length > 0) {
-    return entry
+export const getCachedTradeVerifier = (accountId: string): TradeVerifier | null => {
+  if (cachedVerifier && cachedVerifier.accountId === accountId) {
+    return cachedVerifier.verifier
   }
   return null
 }
 
-export const hasLocalTradePassword = (accountId: string): boolean => getLocalTradeVerifier(accountId) !== null
-
-const writeLocalTradeVerifier = (accountId: string, verifier: TradeVerifier): void => {
-  try {
-    const store = readVerifierStore()
-    store[accountId] = verifier
-    globalThis.localStorage?.setItem(TRADE_VERIFIER_STORAGE_KEY, JSON.stringify(store))
-  } catch {
-    // localStorage 不可用（隐私模式/探针）：仅本次会话仍可通过内存 KEK 解锁；verifier 写入失败由调用方提示
-    throw new Error('无法保存交易密码校验信息，请检查浏览器存储权限')
-  }
-}
+/** 账号是否已设置交易密码（仅内存缓存；未加载时先 refreshMe） */
+export const hasTradePassword = (accountId: string): boolean => getCachedTradeVerifier(accountId) !== null
 
 // ---------------------------------------------------------------------------
 // 对话框 actions（UI 与工具共用）
@@ -609,6 +588,36 @@ const upsertOrderState = (order: LocalOrderRecord) => {
   })
 }
 
+/**
+ * 从 Hive 账号属性读取 trade_password verifier：
+ * 200 → 校验 shape/salt 后缓存并 keyRegistered=true；404 → 未设置；其它错误 → keyRegistered=false + 可读错误
+ * （不静默把 5xx 当未设置吞掉）。
+ */
+const loadAccountTradeVerifier = async (
+  accountId: string
+): Promise<{ verifier: TradeVerifier | null; error?: string }> => {
+  try {
+    const remote = await fetchTradePasswordVerifier()
+    const usable =
+      remote &&
+      remote.v === 1 &&
+      typeof remote.hash === 'string' &&
+      remote.hash.length > 0 &&
+      typeof remote.salt === 'string' &&
+      remote.salt === `fde2e-trade-verifier-v1:${accountId}`
+        ? remote
+        : null
+    cachedVerifier = usable ? { accountId, verifier: { ...usable } } : null
+    return { verifier: usable }
+  } catch (error) {
+    cachedVerifier = null
+    if (error instanceof HiveAuthError) {
+      return { verifier: null, error: error.message }
+    }
+    return { verifier: null, error: tradeErrorMessage(error, '读取交易密码设置失败，请稍后重试') }
+  }
+}
+
 const refreshLocalTradeData = async (accountId: string | null) => {
   const [products, orders] = await Promise.all([localListProducts(), localListOrders()])
   const myProducts = accountId ? products.filter((item) => item.sellerAccountId === accountId) : []
@@ -629,11 +638,12 @@ export const refreshTrade = async (): Promise<{ ok: boolean; error?: string }> =
   try {
     const me = await fetchTradeMe()
     syncTradeAccount(me.account.id)
-    const verifier = getLocalTradeVerifier(me.account.id)
+    const verifierState = await loadAccountTradeVerifier(me.account.id)
     setTrade({
       account: me.account,
       points: me.points,
-      trade: { keyRegistered: verifier !== null, keyFingerprint: null },
+      trade: { keyRegistered: verifierState.verifier !== null, keyFingerprint: null },
+      ...(verifierState.error ? { lastError: verifierState.error } : {}),
     })
     if (unlockedKek && unlockedKek.accountId !== me.account.id) {
       setUnlockedKek(null)
@@ -671,11 +681,12 @@ export const refreshMe = async (): Promise<TradeMeResponse | null> => {
   try {
     const me = await fetchTradeMe()
     syncTradeAccount(me.account.id)
-    const verifier = getLocalTradeVerifier(me.account.id)
+    const verifierState = await loadAccountTradeVerifier(me.account.id)
     setTrade({
       account: me.account,
       points: me.points,
-      trade: { keyRegistered: verifier !== null, keyFingerprint: null },
+      trade: { keyRegistered: verifierState.verifier !== null, keyFingerprint: null },
+      ...(verifierState.error ? { lastError: verifierState.error } : {}),
     })
     return me
   } catch (error) {
@@ -685,7 +696,7 @@ export const refreshMe = async (): Promise<TradeMeResponse | null> => {
 }
 
 // ---------------------------------------------------------------------------
-// 交易密码：设置 / 解锁 / 确认 / 修改（本地 verifier + KEK，无服务端注册/无签名）
+// 交易密码：设置 / 解锁 / 确认 / 修改（服务端账号属性 verifier + 本地 KEK；无签名）
 // ---------------------------------------------------------------------------
 
 /** 校验交易密码强度：至少 6 位（符合常见支付密码习惯；上限 128 防滥用） */
@@ -705,8 +716,9 @@ export type PasswordActionOptions = {
 }
 
 /**
- * 设置交易密码：本地生成 verifier（PBKDF2-HMAC-SHA256，存 localStorage `chat-demo:trade-verifier`）
- * 与 KEK（PBKDF2 600k，仅内存）→ 解锁。无服务端请求、无密钥注册。
+ * 设置交易密码：本地生成 verifier（PBKDF2-HMAC-SHA256）→ PUT 到 Hive 账号属性 trade_password →
+ * 成功后缓存 verifier + 本地派生 KEK（仅内存）解锁；PUT 失败不本地保存、返回可读错误。
+ * 已有 verifier 时按原逻辑：用旧密码 verify 成功则解锁（不 PUT 新 verifier）。
  */
 export const setTradePassword = async (
   password: string,
@@ -720,9 +732,17 @@ export const setTradePassword = async (
   if (!accountId) {
     return { ok: false, error: TRADE_ERROR_MESSAGES.UNAUTHENTICATED }
   }
-  const existing = getLocalTradeVerifier(accountId)
+  let existing = getCachedTradeVerifier(accountId)
+  if (!existing) {
+    // 缓存未加载（如首次直接进入设置）：先向服务端确认是否已设置
+    const remote = await loadAccountTradeVerifier(accountId)
+    if (remote.error) {
+      return { ok: false, error: remote.error }
+    }
+    existing = remote.verifier
+  }
   if (existing) {
-    // 已有本地密码：设置模式不允许覆盖（用修改交易密码轮换）；但若尚未解锁，先校验旧密码
+    // 已有密码：设置模式不允许覆盖（用修改交易密码轮换）；但若尚未解锁，先校验旧密码
     const verified = await verifyTradeVerifier(accountId, password, existing)
     if (verified) {
       const kek = await deriveLocalVaultKek(accountId, password)
@@ -737,7 +757,8 @@ export const setTradePassword = async (
   }
   try {
     const verifier = await createTradeVerifier(accountId, password)
-    writeLocalTradeVerifier(accountId, verifier)
+    await putTradePasswordVerifier(verifier)
+    cachedVerifier = { accountId, verifier: { ...verifier } }
     const kek = await deriveLocalVaultKek(accountId, password)
     setUnlockedKek({ accountId, kek })
     // 首次解锁后，若商家尚未生成 goods 密钥对，惰性生成（上架商品时也会生成）
@@ -748,12 +769,13 @@ export const setTradePassword = async (
     })
     return { ok: true }
   } catch (error) {
-    return { ok: false, error: tradeErrorMessage(error) }
+    return { ok: false, error: tradeErrorMessage(error, '保存交易密码失败，请稍后重试') }
   }
 }
 
 /**
- * 解锁交易密码：校验本地 verifier → 派生 KEK（仅内存）→ 解锁。
+ * 解锁交易密码：用服务端账号属性缓存的 verifier（无缓存时先 refreshMe 读取）校验 → 派生 KEK（仅内存）→ 解锁。
+ * 无 verifier → E_TRADE_KEY_NOT_SET。
  */
 export const unlockTrade = async (
   password: string,
@@ -770,7 +792,14 @@ export const unlockTrade = async (
   if (!accountId) {
     return { ok: false, error: TRADE_ERROR_MESSAGES.UNAUTHENTICATED }
   }
-  const verifier = getLocalTradeVerifier(accountId)
+  let verifier = getCachedTradeVerifier(accountId)
+  if (!verifier) {
+    const remote = await loadAccountTradeVerifier(accountId)
+    if (remote.error) {
+      return { ok: false, error: remote.error }
+    }
+    verifier = remote.verifier
+  }
   if (!verifier) {
     return { ok: false, error: TRADE_ERROR_MESSAGES.E_TRADE_KEY_NOT_SET }
   }
@@ -792,8 +821,9 @@ export const unlockTrade = async (
 }
 
 /**
- * 修改交易密码（本地轮换）：校验旧密码 verifier → 写新 verifier → 以旧 KEK 解包/以新 KEK 重新包裹
- * 所有本地包裹私钥（联系人配对私钥、商户口令私钥、订单临时私钥）。
+ * 修改交易密码（服务端属性轮换）：旧 verifier（缓存/服务端）校验旧密码 → 生成新 verifier 且先 PUT 到服务端
+ * （失败即中止、本地不变）→ 成功后以旧 KEK 解包/新 KEK 重新包裹所有本地包裹私钥 → 缓存新 verifier + 解锁。
+ * 若 rewrap 失败：尝试 PUT 回旧 verifier（best-effort）并返回可读错误。
  */
 export const rotateTradePassword = async (
   oldPassword: string,
@@ -815,7 +845,14 @@ export const rotateTradePassword = async (
   if (!accountId) {
     return { ok: false, error: TRADE_ERROR_MESSAGES.UNAUTHENTICATED }
   }
-  const verifier = getLocalTradeVerifier(accountId)
+  let verifier = getCachedTradeVerifier(accountId)
+  if (!verifier) {
+    const remote = await loadAccountTradeVerifier(accountId)
+    if (remote.error) {
+      return { ok: false, error: remote.error }
+    }
+    verifier = remote.verifier
+  }
   if (!verifier) {
     return { ok: false, error: TRADE_ERROR_MESSAGES.E_TRADE_KEY_NOT_SET }
   }
@@ -826,9 +863,21 @@ export const rotateTradePassword = async (
     }
     const oldKek = await deriveLocalVaultKek(accountId, oldPassword)
     const newKek = await deriveLocalVaultKek(accountId, newPassword)
-    await rewrapLocalSecrets(accountId, oldKek, newKek)
     const newVerifier = await createTradeVerifier(accountId, newPassword)
-    writeLocalTradeVerifier(accountId, newVerifier)
+    // 先 PUT 新 verifier：失败则中止，本地 KEK/包裹私钥/缓存都不变
+    try {
+      await putTradePasswordVerifier(newVerifier)
+    } catch (error) {
+      return { ok: false, error: tradeErrorMessage(error, '保存新交易密码失败，请稍后重试') }
+    }
+    try {
+      await rewrapLocalSecrets(accountId, oldKek, newKek)
+    } catch (error) {
+      // 回滚服务端 verifier（best-effort），本地保持旧 KEK/旧包裹不变
+      await putTradePasswordVerifier(verifier).catch(() => {})
+      return { ok: false, error: tradeErrorMessage(error, '修改交易密码失败，请稍后重试') }
+    }
+    cachedVerifier = { accountId, verifier: { ...newVerifier } }
     setUnlockedKek({ accountId, kek: newKek })
     setTrade({
       trade: { keyRegistered: true, keyFingerprint: null },
@@ -913,7 +962,7 @@ const rewrapLocalSecrets = async (
   }
 }
 
-/** 校验输入的交易密码（本地 verifier）；错误返回可读错误 */
+/** 校验输入的交易密码（服务端账号属性缓存 verifier）；错误返回可读错误 */
 export const verifyTradePassword = async (password: string): Promise<{ ok: boolean; error?: string }> => {
   let accountId = getTrade().account?.id ?? null
   if (!accountId) {
@@ -922,7 +971,14 @@ export const verifyTradePassword = async (password: string): Promise<{ ok: boole
   if (!accountId) {
     return { ok: false, error: TRADE_ERROR_MESSAGES.UNAUTHENTICATED }
   }
-  const verifier = getLocalTradeVerifier(accountId)
+  let verifier = getCachedTradeVerifier(accountId)
+  if (!verifier) {
+    const remote = await loadAccountTradeVerifier(accountId)
+    if (remote.error) {
+      return { ok: false, error: remote.error }
+    }
+    verifier = remote.verifier
+  }
   if (!verifier) {
     return { ok: false, error: TRADE_ERROR_MESSAGES.E_TRADE_KEY_NOT_SET }
   }
@@ -955,7 +1011,7 @@ export const getUser = async (q: string): Promise<TradeLookupItem | null> => {
 }
 
 // ---------------------------------------------------------------------------
-// 发起 / 确认 / 取消（新 points API，无钥匙/无签名；确认输入本地交易密码校验 verifier）
+// 发起 / 确认 / 取消（新 points API，无钥匙/无签名；确认输入交易密码校验缓存 verifier）
 // ---------------------------------------------------------------------------
 
 export const createIdempotencyKey = (): string => {
@@ -1056,7 +1112,7 @@ export type ConfirmIntentResult = {
 /**
  * 确认一笔 pending 意图：
  * - 未解锁且未给密码 → 打开解锁/确认密码对话框返回 TRADE_LOCKED；
- * - 密码校验本地 verifier → POST /api/chat/points/transfers/{id}/confirm（无签名）；
+ * - 密码校验缓存 verifier（服务端账号属性 trade_password）→ POST /api/chat/points/transfers/{id}/confirm（无签名）；
  * - 支付意图（kind=payment, refId=orderId）确认成功后经 relay 发 `order.paid` 给卖家并标记本地订单 paid。
  */
 export const confirmIntent = async (
@@ -1081,7 +1137,7 @@ export const confirmIntent = async (
       }
       return { ok: false, error: 'TRADE_LOCKED', locked: true }
     }
-    // 校验本地 verifier 并用该密码解锁（派生 KEK）
+    // 校验缓存 verifier 并用该密码解锁（派生 KEK）
     const unlocked = await unlockTrade(password, { closeDialog: true })
     if (!unlocked.ok) {
       return { ok: false, error: unlocked.error ?? '交易密码不正确', locked: true }

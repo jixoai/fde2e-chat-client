@@ -215,6 +215,9 @@ const currentClientAccount = () => {
   if (client === 'C') return C_ACCOUNT
   return A_ACCOUNT
 }
+// 模拟 Hive 账号属性 trade_password（按账号隔离；服务端只存 verifier，不存明文密码/KEK）
+const remoteTradeVerifiers = new Map() // accountId -> verifier
+const tradePasswordRequests = [] // {method, accountId, value?}
 // 模拟账本内存：intents / confirmed payments（按 refId 生成买家/卖家流水）
 const intentsMap = new Map()
 const confirmedPayments = new Map()
@@ -291,6 +294,40 @@ globalThis.fetch = async (url, init = {}) => {
   const method = (init.method ?? 'GET').toUpperCase()
   seenFetches.push({ url: u, method })
   const currentAccount = currentClientAccount()
+  if (u.includes('/api/me/attributes/trade_password')) {
+    const currentClient = globalThis.__LS_CLIENT__
+    // 鉴权：Bearer token 决定账号（不是 __LS_CLIENT__，模拟真实服务端按 token 识别）
+    const authHeader = new Headers(init.headers ?? {}).get('authorization') ?? ''
+    const token = authHeader.replace(/^Bearer\s+/i, '')
+    const account = ACCOUNT_BY_TOKEN[token]
+    if (!account) {
+      return jsonResponse(401, { code: 'E_UNAUTHENTICATED', message: '请先登录' })
+    }
+    if (method === 'GET') {
+      const verifier = remoteTradeVerifiers.get(account.id)
+      if (!verifier) {
+        return jsonResponse(404, { code: 'E_NOT_FOUND', message: '未设置交易密码' })
+      }
+      return jsonResponse(200, { key: 'trade_password', value: verifier, updatedAt: new Date().toISOString() })
+    }
+    if (method === 'PUT') {
+      const body = JSON.parse(init.body ?? '{}')
+      const value = body?.value
+      const shapeOk = value && value.v === 1 && value.alg === 'PBKDF2-HMAC-SHA256' && typeof value.hash === 'string' && value.hash.length > 0 && value.salt === `fde2e-trade-verifier-v1:${account.id}`
+      if (!shapeOk) {
+        return jsonResponse(400, { code: 'E_VALIDATION', message: 'verifier 形状或 salt 不合法' })
+      }
+      remoteTradeVerifiers.set(account.id, value)
+      tradePasswordRequests.push({ method, accountId: account.id, value })
+      return jsonResponse(200, { key: 'trade_password', value, updatedAt: new Date().toISOString() })
+    }
+    if (method === 'DELETE') {
+      const deleted = remoteTradeVerifiers.delete(account.id)
+      tradePasswordRequests.push({ method, accountId: account.id })
+      return jsonResponse(200, { ok: true, deleted })
+    }
+    return jsonResponse(405, { code: 'E_METHOD_NOT_ALLOWED', message: 'method not allowed' })
+  }
   if (u.includes('/api/chat/points/me')) {
     const delta = -[...confirmedPayments.values()].filter((p) => p.buyerId === currentAccount.id).reduce((s, p) => s + p.amountCents, 0)
       + [...confirmedPayments.values()].filter((p) => p.sellerId === currentAccount.id).reduce((s, p) => s + p.amountCents, 0)
@@ -616,10 +653,27 @@ const A_PASSWORD = 'alice-pass-123456'
 const B_PASSWORD = 'bob-pass-123456'
 const setPwA = await tradeStore.setTradePassword(A_PASSWORD)
 assert.equal(setPwA.ok, true, 'A setTradePassword ok')
-assert.equal(tradeStore.getLocalTradeVerifier(A_ID)?.v, 1, 'local verifier stored')
+assert.equal(tradeStore.getCachedTradeVerifier(A_ID)?.v, 1, 'A cached verifier in memory from server attribute')
 assert.equal(tradeStore.useTradeStore.getState().unlocked, true, 'A unlocked with KEK')
-assert.equal(JSON.parse(globalThis.localStorage.getItem('chat-demo:trade-verifier'))[A_ID].alg, 'PBKDF2-HMAC-SHA256')
-assert.ok(!JSON.stringify(JSON.parse(globalThis.localStorage.getItem('chat-demo:trade-verifier'))).includes(A_PASSWORD), 'password not stored')
+// Alpha 零兼容：verifier 不再写 localStorage；只在服务端账号属性 mock（按 A 账号）与内存缓存
+assert.equal(remoteTradeVerifiers.get(A_ID)?.alg, 'PBKDF2-HMAC-SHA256', 'A verifier stored on server account attribute')
+assert.equal(remoteTradeVerifiers.get(A_ID)?.salt, `fde2e-trade-verifier-v1:${A_ID}`)
+for (const store of Object.values(lsStore)) {
+  for (const key of store.keys()) {
+    assert.equal(key.includes('trade-verifier'), false, 'Alpha zero-compat: localStorage has no trade-verifier key')
+  }
+}
+assert.equal(globalThis.localStorage.getItem('chat-demo:trade-verifier'), null, 'localStorage trade-verifier removed')
+for (const verifier of remoteTradeVerifiers.values()) {
+  assert.ok(!JSON.stringify(verifier).includes(A_PASSWORD), 'password not stored on server attribute')
+}
+assert.ok(tradePasswordRequests.some((r) => r.method === 'PUT' && r.accountId === A_ID), 'setTradePassword PUT trade_password')
+// localStorage 全量不含明文密码（任何客户端）
+for (const store of Object.values(lsStore)) {
+  for (const [, value] of store) {
+    assert.equal(String(value).includes(A_PASSWORD), false, 'plaintext password not stored in localStorage')
+  }
+}
 
 // 3a. 离线：B 不在线 → E_CONNECT_OFFLINE（提示文案）+ pending handshake 清理（P1-3）
 {
@@ -670,9 +724,32 @@ assert.equal(e2ee.verifyCanonicalSignature(helloFrame.signPub, helloCanonical, h
 
 // B 上下文：hello 经真实 relay listener 入站（只处理一次）；锁定态 accept 拒绝发送
 asClient('B', B_ACCOUNT, TOKEN_B)
-assert.equal(tradeStore.getLocalTradeVerifier(B_ID), null, 'B verifier isolated from A')
+// 跨账号隔离：B 尚未设置（服务端无 B 的 verifier）→ refreshMe 404 → keyRegistered=false
+{
+  await tradeStore.refreshMe()
+  assert.equal(tradeStore.useTradeStore.getState().trade?.keyRegistered, false, 'B has no trade password (404 → keyRegistered=false)')
+  assert.equal(tradeStore.getCachedTradeVerifier(B_ID), null, 'B cached verifier isolated from A (none yet)')
+}
 const setPwB = await tradeStore.setTradePassword(B_PASSWORD)
 assert.equal(setPwB.ok, true, 'B set password: ' + JSON.stringify(setPwB))
+// B 的 verifier 存在服务端账号属性 mock（按 B）；A 的仍只在 A 名下
+assert.equal(remoteTradeVerifiers.get(B_ID)?.alg, 'PBKDF2-HMAC-SHA256', 'B verifier stored on server attribute')
+assert.equal(remoteTradeVerifiers.get(B_ID)?.salt, `fde2e-trade-verifier-v1:${B_ID}`)
+assert.notEqual(remoteTradeVerifiers.get(B_ID)?.hash, remoteTradeVerifiers.get(A_ID)?.hash, 'B/A verifier hashes distinct (per-account salt)')
+assert.equal(tradeStore.useTradeStore.getState().trade?.keyRegistered, true, 'B keyRegistered=true after set')
+// 跨设备：清空 B 的 localStorage + 重置 trade store（模拟新设备/重新打开），refreshMe 从服务端取回 verifier
+{
+  tradeStore.lockTrade()
+  tradeStore.resetTradeStore()
+  const prevLsKeys = [...lsStore.B.keys()]
+  lsStore.B.clear()
+  await tradeStore.refreshMe()
+  assert.equal(tradeStore.useTradeStore.getState().trade?.keyRegistered, true, 'cross-device: B keyRegistered=true after refreshMe')
+  assert.equal(tradeStore.getCachedTradeVerifier(B_ID)?.alg, 'PBKDF2-HMAC-SHA256', 'cross-device: verifier fetched from server attribute after localStorage wipe')
+  const unlockedDev = await tradeStore.unlockTrade(B_PASSWORD)
+  assert.equal(unlockedDev.ok, true, 'cross-device: unlock with fetched verifier ok')
+  void prevLsKeys
+}
 await comm.startComm()
 assert.equal(comm.isCommOnline(), true, 'B comm online')
 await injectRelay(A_ID, helloFrame)

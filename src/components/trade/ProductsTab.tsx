@@ -284,7 +284,7 @@ const CreateProductForm = () => {
     if (!keyRegistered) {
       setError(trade?.keyRegistered === false ? '尚未设置交易密码，请先设置交易密码后上架商品' : '交易密码未解锁，请先输入交易密码解锁后上架商品')
       if (trade?.keyRegistered === false) {
-        openSetPassword('上架商品需要先设置交易密码（本地校验口令 + 商户口令密钥）')
+        openSetPassword('上架商品需要先设置交易密码（账号属性同步 verifier + 商户口令密钥）')
       } else {
         openUnlock({ reason: '上架商品需要先输入交易密码解锁（生成商户口令密钥）' })
       }
@@ -343,7 +343,7 @@ const CreateProductForm = () => {
         <div className={styles.errorBox}>
           <p className={styles.error}>
             {trade?.keyRegistered === false
-              ? '尚未设置交易密码，请先设置交易密码（本地校验口令，无需服务端注册）。'
+              ? '尚未设置交易密码，请先设置交易密码（设置后 verifier 随账号同步，仅存校验值不存明文）。'
               : '交易密码未解锁，上架商品前请输入交易密码解锁。'}
           </p>
           <Button

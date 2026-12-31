@@ -7,7 +7,7 @@
  *   `openConfirm` 打开全局确认图层（返回 `{needsConfirmation:true, intentId, summary}`），不完成确认；
  * - `trade_request_set_password` 只打开设置密码对话框（`{dialogOpened:true}`），不发起请求；
  * - `trade_unlock` 打开解锁对话框或若已解锁返回 `{unlocked:true}`；
- * - 不存在直接确认工具（确认只经全局图层 + 本地交易密码 verifier 校验）；
+ * - 不存在直接确认工具（确认只经全局图层 + 账号属性 trade_password 的 verifier 本地校验）；
  * - 商品/订单/交付全部本地（IndexedDB `chat-demo`）；转账/支付/意图/流水走 `/api/chat/points/*`；
  * - 旧的 trade key 工具（trade_register_key / trade_rotate_key）与事件工具（trade_subscribe /
  *   trade_query_subscriptions / trade_unsubscribe / trade_publish）已删除（事件工具面保留 someevents_* 本地总线）。
@@ -102,7 +102,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
       name: 'trade_get_me',
       source: 'trade',
       description:
-        '读取当前登录账号的积分信息（GET /api/chat/points/me）：account、积分 points（balanceCents）以及本地交易密码是否已设置/已解锁。无服务端密钥字段。',
+        '读取当前登录账号的积分信息（GET /api/chat/points/me）：account、积分 points（balanceCents）以及交易密码是否已设置（账号属性 trade_password）/已解锁。无服务端密钥字段。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true },
       execute: async () => {
@@ -174,7 +174,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
       name: 'trade_unlock',
       source: 'trade',
       description:
-        '确保交易密码已解锁（本地 verifier 校验，仅内存保留 KEK）。已解锁返回 {unlocked:true}；未解锁时打开解锁对话框并返回 {unlocked:false, dialogOpened:true}。',
+        '确保交易密码已解锁（服务端账号属性 trade_password 下发的 verifier 本地校验，仅内存保留 KEK）。已解锁返回 {unlocked:true}；未解锁时打开解锁对话框并返回 {unlocked:false, dialogOpened:true}。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true },
       execute: async () => {

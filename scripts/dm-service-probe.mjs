@@ -114,11 +114,45 @@ const jsonResponse = (status, body) => new Response(JSON.stringify(body), {
   status,
   headers: { 'Content-Type': 'application/json' },
 })
+// 模拟 Hive 账号属性 trade_password（按 token 账号隔离；服务端只存 verifier）
+const remoteTradeVerifiers = new Map()
+const TOKEN_BY_ACCOUNT = new Map([[A_ID, TOKEN_A], [B_ID, TOKEN_B]])
+const ACCOUNT_BY_TOKEN = new Map([[TOKEN_A, A_ACCOUNT], [TOKEN_B, B_ACCOUNT]])
 const seenFetches = []
 globalThis.fetch = async (url, init = {}) => {
   const u = String(url)
   const method = (init.method ?? 'GET').toUpperCase()
   seenFetches.push({ url: u, method })
+  if (u.includes('/api/me/attributes/trade_password')) {
+    const auth = new Headers(init.headers ?? {}).get('authorization') ?? ''
+    const token = auth.replace(/^Bearer\s+/i, '')
+    const account = ACCOUNT_BY_TOKEN.get(token)
+    if (!account) {
+      return jsonResponse(401, { code: 'E_UNAUTHENTICATED', message: '请先登录' })
+    }
+    if (method === 'GET') {
+      const verifier = remoteTradeVerifiers.get(account.id)
+      if (!verifier) {
+        return jsonResponse(404, { code: 'E_NOT_FOUND', message: '未设置交易密码' })
+      }
+      return jsonResponse(200, { key: 'trade_password', value: verifier, updatedAt: new Date().toISOString() })
+    }
+    if (method === 'PUT') {
+      const body = JSON.parse(init.body ?? '{}')
+      const value = body?.value
+      const shapeOk = value && value.v === 1 && value.alg === 'PBKDF2-HMAC-SHA256' && typeof value.hash === 'string' && value.hash.length > 0 && value.salt === `fde2e-trade-verifier-v1:${account.id}`
+      if (!shapeOk) {
+        return jsonResponse(400, { code: 'E_VALIDATION', message: 'verifier 形状或 salt 不合法' })
+      }
+      remoteTradeVerifiers.set(account.id, value)
+      return jsonResponse(200, { key: 'trade_password', value, updatedAt: new Date().toISOString() })
+    }
+    if (method === 'DELETE') {
+      const deleted = remoteTradeVerifiers.delete(account.id)
+      return jsonResponse(200, { ok: true, deleted })
+    }
+    return jsonResponse(405, { code: 'E_METHOD_NOT_ALLOWED', message: 'method not allowed' })
+  }
   if (u.includes('/api/chat/users')) {
     const q = (new URL(u).searchParams.get('q') ?? '').toLowerCase()
     const items = [A_ACCOUNT, B_ACCOUNT]

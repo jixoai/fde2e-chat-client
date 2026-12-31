@@ -205,7 +205,7 @@ const ConfirmLayer = () => {
             </div>
             {summary ? <p className={styles.confirmNotice}>{summary}</p> : null}
             <p className={styles.confirmNotice}>
-              交易密码仅在本机校验，不会发送到服务器。
+              交易密码由本地校验（服务端只保存不可逆校验值，不保存明文密码）。
             </p>
           </>
         ) : (
@@ -276,7 +276,7 @@ const ConfirmLayer = () => {
             </div>
 
             <p className={styles.confirmNotice}>
-              交易密码仅在本机校验，不会发送到服务器；请核对收款方与金额后再确认。
+              交易密码由本地校验（服务端只保存不可逆校验值，不保存明文密码）；请核对收款方与金额后再确认。
             </p>
           </>
         )}
@@ -612,7 +612,7 @@ const PasswordDialog = () => {
         {mode === 'set' ? (
           <>
             <p className={styles.notice}>
-              交易密码只在本机保存校验信息并用于包裹本地私钥，不会发送到服务器；忘记只能清除本地数据后重设。密码至少 6 位。
+              交易密码设置后校验值随账号同步（跨设备可用），仅存不可逆校验值、不存明文密码；本地私钥仍由密码在设备上派生的密钥包裹。密码至少 6 位。
             </p>
             <label className={styles.field}>
               <span className={styles.fieldLabel}>交易密码（至少 6 位）</span>
@@ -697,7 +697,7 @@ const PasswordDialog = () => {
 
         {mode === 'unlock' || mode === 'confirm' ? (
           <>
-            <p className={styles.notice}>交易密码仅在本机校验并用于解锁本地私钥，不会发送到服务器。</p>
+            <p className={styles.notice}>交易密码由本地校验（服务端只保存不可逆校验值），用于解锁本地私钥。</p>
             <label className={styles.field}>
               <span className={styles.fieldLabel}>交易密码</span>
               <input

@@ -337,3 +337,55 @@ export const listTradeLedger = (
     { method: 'GET' },
     options
   )
+
+// ---------------------------------------------------------------------------
+// 账号属性 trade_password（Hive 账号域 /api/me/attributes/trade_password）
+// ---------------------------------------------------------------------------
+
+export type TradeVerifierValue = {
+  v: 1
+  alg: 'PBKDF2-HMAC-SHA256'
+  iterations: number
+  salt: string
+  hash: string
+}
+
+export type AccountAttributeResponse = {
+  key: string
+  value: unknown
+  updatedAt: string
+}
+
+const TRADE_PASSWORD_ATTR_PATH = '/api/me/attributes/trade_password'
+
+/** GET 账号属性 trade_password：404（未设置）返回 null；其他错误抛出（由调用方映射可读错误）。 */
+export const fetchTradePasswordVerifier = async (
+  options?: TradeRequestOptions
+): Promise<TradeVerifierValue | null> => {
+  try {
+    const res = await tradeRequest<AccountAttributeResponse>(TRADE_PASSWORD_ATTR_PATH, { method: 'GET' }, options)
+    return (res?.value ?? null) as TradeVerifierValue | null
+  } catch (error) {
+    if (error instanceof TradeApiError && error.status === 404) {
+      return null
+    }
+    throw error
+  }
+}
+
+/** PUT 账号属性 trade_password：服务端校验 shape 后返回 {key,value,updatedAt}。 */
+export const putTradePasswordVerifier = async (
+  verifier: TradeVerifierValue,
+  options?: TradeRequestOptions
+): Promise<AccountAttributeResponse> =>
+  tradeRequest<AccountAttributeResponse>(
+    TRADE_PASSWORD_ATTR_PATH,
+    { method: 'PUT', body: JSON.stringify({ value: verifier }) },
+    options
+  )
+
+/** DELETE 账号属性 trade_password（幂等）：失败时抛 TradeApiError。 */
+export const deleteTradePasswordVerifier = async (
+  options?: TradeRequestOptions
+): Promise<{ ok: boolean; deleted: boolean }> =>
+  tradeRequest<{ ok: boolean; deleted: boolean }>(TRADE_PASSWORD_ATTR_PATH, { method: 'DELETE' }, options)

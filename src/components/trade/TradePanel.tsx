@@ -62,7 +62,7 @@ const KeyCard = () => {
       {registered ? (
         <>
           <span className={styles.summaryValue} data-testid="trade-key-fingerprint">
-            本地交易密码已设置
+            交易密码已设置
           </span>
           <div className={styles.summaryActions}>
             {unlocked ? (
