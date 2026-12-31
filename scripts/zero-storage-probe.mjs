@@ -1980,8 +1980,8 @@ console.log('OK 10: account-attributes P2 hardening probes (500 preserve, genera
   const hostRoutes = mod.commHostRoutes
   const runtime = mod.commChannelRuntime
   const commDb = mod.comm
-  // 注：下面所有「账号切换」场景不设 __IDB_CLIENT__/__LS_CLIENT__ 之外的假隔离：
-  // 真实浏览器中账号共享同一 chat-demo 库，隔离靠记录 accountId + 运行时 scope；这里通过 asClient 切换同一 client 验证。
+  // 注：asClient 会切 __IDB_CLIENT__/__LS_CLIENT__（IDB mock 按 client 分库 = 独立 browser profile）。
+  // 真实浏览器“同库切账号”不换 __IDB_CLIENT__ 的隔离由 11.16d 单独验证（固定 client 仅切登录态）。
   asClient('A', A_ACCOUNT, TOKEN_A)
   await tradeStore.unlockTrade(A_PASSWORD)
   await comm.startComm()
@@ -2274,7 +2274,7 @@ console.log('OK 10: account-attributes P2 hardening probes (500 preserve, genera
   await flush(120)
   const recentA = JSON.parse((await registry.executeTool('channel_recent', { channel: chanId, limit: 1 })).text)
   assert.ok(recentA.total > 0, 'A recent non-empty before switch: ' + JSON.stringify(recentA).slice(0, 200))
-  // 切到 B（真实账号切换：asClient 会 stopComm 清运行时状态；同一 chat-demo 库、不换 __IDB_CLIENT__）
+  // 切到 B（asClient 模拟独立 browser profile：stopComm 清运行时状态 + 切 __IDB_CLIENT__ 分库；同库语义见 11.16d）
   asClient('B', B_ACCOUNT, TOKEN_B)
   await tradeStore.unlockTrade(B_PASSWORD)
   await comm.startComm()
@@ -2302,7 +2302,7 @@ console.log('OK 10: account-attributes P2 hardening probes (500 preserve, genera
   // B 建频道
   const createdB = JSON.parse((await registry.executeTool('channel_create', { label: 'bob-chan' })).text)
   assert.ok(createdB.channelId && createdB.channelId !== chanId, 'B channel distinct from A')
-  // 切回 A：从库按账号恢复（同库、无 __IDB_CLIENT__ 变化）
+  // 切回 A：从库按账号恢复（asClient 切 profile；同库隔离见 11.16d）
   asClient('A', A_ACCOUNT, TOKEN_A)
   await tradeStore.unlockTrade(A_PASSWORD)
   await comm.startComm()
@@ -2552,6 +2552,211 @@ console.log('OK 10: account-attributes P2 hardening probes (500 preserve, genera
   assert.equal(iframeCall2.error, 'FORBIDDEN', 'iframe host_route_set → FORBIDDEN')
   const forIframe = registry.getToolSummaries({ forIframe: true })
   assert.equal(forIframe.some((t) => t.source === 'comm' || t.name.startsWith('channel_') || t.name.startsWith('host_')), false, 'iframe listTools excludes comm tools')
+
+  // ---- 11.16 R2-1 复核补强断言（5 条，反向突变自证不得假绿）----
+  // a) m4 settings (signPubKey, seq) 去重先于应用；b) m6 host 分发按 ctx.accountId（真实 handleHostRequest 路径）；
+  // c) m8 startCommBridge token 变化清订阅与运行时；d) m9 同库切账号 DB 隔离（固定 __IDB_CLIENT__，不分库）；
+  // e) m10 ensureChannelStateLoaded 首帧前必须加载完（startComm 不 await + 立即注帧 fail-closed）。
+  {
+    const waitOnline = async (timeoutMs = 1500) => {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        if (comm.isCommOnline()) return true
+        await flush(25)
+      }
+      return comm.isCommOnline()
+    }
+    asClient('A', A_ACCOUNT, TOKEN_A)
+    await tradeStore.unlockTrade(A_PASSWORD)
+    await comm.startComm()
+    assert.equal(await waitOnline(), true, '11.16: A online for R2-1 assertions')
+
+    // (a) m4：同 (signPubKey, seq) settings 重放被去重拦截（先于应用/通知）
+    {
+      const pairM4 = e2ee.generateKeyPair()
+      const chM4 = commChannel.channelIdFromSignPub(pairM4.publicKeySign)
+      await comm.subscribeChannel(chM4)
+      const gotM4 = []
+      const offM4 = comm.addChannelListener(chM4, (f) => gotM4.push(f))
+      const strangerM4 = e2ee.generateKeyPair().publicKeySign
+      // 首帧：payload.ts 超窗 → TS_OUT_OF_WINDOW 拒绝，但 (signPubKey, seq) 已被 markChannelFrameSeen 记录
+      const badTsM4 = commChannel.buildChannelFrame({
+        payload: { type: 'channel.settings', allow: [strangerM4], ts: Date.now() - 6 * 60 * 1000 },
+        signPubKey: pairM4.publicKeySign, signSecretKey: pairM4.signSecretKey, seq: 700, ts: Date.now(),
+      })
+      comm.__injectChannelFrameForTest(badTsM4)
+      await flush(80)
+      assert.equal(runtime.getChannelAllow(chM4), null, '11.16a: bad-ts settings rejected (allow unchanged)')
+      assert.equal(runtime.getChannelLastSettingsSeq(chM4), 0, '11.16a: bad-ts settings does not advance lastSettingsSeq')
+      // 同 (signPubKey, seq=700) 的合法 settings 重放 → 去重先于应用：不应用、不通知（删去重则会被接受）
+      const sameSeqM4 = commChannel.buildChannelFrame({
+        payload: { type: 'channel.settings', allow: [strangerM4], ts: Date.now() },
+        signPubKey: pairM4.publicKeySign, signSecretKey: pairM4.signSecretKey, seq: 700, ts: Date.now(),
+      })
+      comm.__injectChannelFrameForTest(sameSeqM4)
+      await flush(80)
+      assert.equal(runtime.getChannelAllow(chM4), null, '11.16a: same (signPubKey,seq) settings replay deduped before apply (allow unchanged)')
+      assert.equal(runtime.getChannelLastSettingsSeq(chM4), 0, '11.16a: deduped settings replay does not advance lastSettingsSeq')
+      assert.equal(gotM4.filter((f) => f.seq === 700).length, 0, '11.16a: deduped settings replay not dispatched/notified')
+      // 新 seq（701）合法 settings → 正常接受并通知一次
+      const okSettingsM4 = commChannel.buildChannelFrame({
+        payload: { type: 'channel.settings', allow: [strangerM4], ts: Date.now() },
+        signPubKey: pairM4.publicKeySign, signSecretKey: pairM4.signSecretKey, seq: 701, ts: Date.now(),
+      })
+      comm.__injectChannelFrameForTest(okSettingsM4)
+      await flush(80)
+      assert.deepEqual(runtime.getChannelAllow(chM4), [strangerM4], '11.16a: fresh seq settings applied')
+      assert.equal(runtime.getChannelLastSettingsSeq(chM4), 701, '11.16a: lastSettingsSeq advanced to 701')
+      assert.equal(gotM4.filter((f) => f.seq === 701).length, 1, '11.16a: accepted settings dispatched once')
+      // 重放已接受的同一 settings 帧 → 不重复应用、不二次通知
+      comm.__injectChannelFrameForTest(okSettingsM4)
+      await flush(80)
+      assert.deepEqual(runtime.getChannelAllow(chM4), [strangerM4], '11.16a: replayed accepted settings does not re-apply')
+      assert.equal(runtime.getChannelLastSettingsSeq(chM4), 701, '11.16a: replayed accepted settings keeps lastSettingsSeq')
+      assert.equal(gotM4.filter((f) => f.seq === 701).length, 1, '11.16a: replayed accepted settings not notified twice')
+      const recentM4 = JSON.parse((await registry.executeTool('channel_recent', { channel: chM4, limit: 10 })).text)
+      assert.equal(recentM4.items.filter((f) => f.seq === 701).length, 1, '11.16a: recent holds accepted settings once')
+      offM4()
+      await comm.unsubscribeChannel(chM4)
+    }
+
+    // (b) m6：host 分发按 ctx.accountId（走真实 handleHostRequest → ctx.accountId = useCommStore.accountId）
+    {
+      const routeM6 = JSON.parse((await registry.executeTool('host_route_set', { method: 'GET', path: '/ctx-gate', body: { owner: 'alice' } })).text)
+      assert.equal(routeM6.ok, true, '11.16b: A route set')
+      const ownCtx = await comm.__dispatchHostRequestForTest({ method: 'GET', path: '/ctx-gate' })
+      assert.equal(ownCtx.status, 200, '11.16b: dispatch with ctx.accountId=A serves own route (got ' + ownCtx.status + ')')
+      // ctx.accountId（hello.ok 账号）为 B、本机登录态/DB 仍为 A：必须按 ctx.accountId 拒绝（不能退化为环境账号）
+      comm.useCommStore.setState({ accountId: B_ID })
+      const foreignCtx = await comm.__dispatchHostRequestForTest({ method: 'GET', path: '/ctx-gate' })
+      assert.equal(foreignCtx.status, 404, '11.16b: dispatch with ctx.accountId=B must not serve A route (got ' + foreignCtx.status + ')')
+      comm.useCommStore.setState({ accountId: A_ID })
+      const restoredCtx = await comm.__dispatchHostRequestForTest({ method: 'GET', path: '/ctx-gate' })
+      assert.equal(restoredCtx.status, 200, '11.16b: dispatch restored ctx.accountId=A serves own route')
+      await registry.executeTool('host_route_delete', { method: 'GET', path: '/ctx-gate' })
+    }
+
+    // (d) m9：同库切账号 DB 隔离（__IDB_CLIENT__ 固定不换库，仅切账号/token；真实浏览器语义）
+    // 放在 (c) 之前：这里只验证“同一 chat-demo 库内仅按记录 accountId 过滤”，不依赖任何跨账号状态清理。
+    {
+      const sameDbSwitch = async (account, token) => {
+        comm.stopComm()
+        globalThis.__IDB_CLIENT__ = 'COMM-R2-SAME-DB' // 固定：真实浏览器同一 chat-demo 库
+        globalThis.__LS_CLIENT__ = account === A_ACCOUNT ? 'A' : 'B'
+        globalThis.localStorage.setItem('chat-demo:hive-token', token)
+        hive.useHiveSession.setState({ token, account })
+        tradeStore.resetTradeStore()
+        tradeStore.useTradeStore.setState({ account })
+        const unlocked = await tradeStore.unlockTrade(account === A_ACCOUNT ? A_PASSWORD : B_PASSWORD)
+        assert.equal(unlocked.ok, true, '11.16d: same-db unlock ' + account.username)
+        await comm.startComm()
+        assert.equal(await waitOnline(), true, '11.16d: same-db online ' + account.username)
+      }
+      await sameDbSwitch(A_ACCOUNT, TOKEN_A)
+      const createdM9 = JSON.parse((await registry.executeTool('channel_create', { label: 'same-db-iso' })).text)
+      assert.ok(createdM9.channelId, '11.16d: A channel created in shared DB')
+      const routeM9 = JSON.parse((await registry.executeTool('host_route_set', { method: 'GET', path: '/same-db-a-route', body: { who: 'a' } })).text)
+      assert.equal(routeM9.ok, true, '11.16d: A route created in shared DB')
+      assert.ok((await channelMod.listLocalChannels()).some((r) => r.channelId === createdM9.channelId), '11.16d: A sees own channel')
+      await sameDbSwitch(B_ACCOUNT, TOKEN_B)
+      assert.equal(commDb.commAccountId(), B_ID, '11.16d: account B after same-db switch')
+      const bChannelsRaw = await channelMod.listLocalChannels()
+      const bRoutesRaw = await hostRoutes.listHostRoutes()
+      // 证明仍是同一库：以 A_ID 读可见 A 的频道记录（只被 accountId 过滤隐藏，而不是分库）
+      const aRecordsVisibleFromB = await commDb.localListAllChannelRecords(A_ID)
+      assert.ok(aRecordsVisibleFromB.some((r) => r.channelId === createdM9.channelId), '11.16d: shared DB holds A channel (same __IDB_CLIENT__, not per-profile DB)')
+      assert.equal(bChannelsRaw.some((r) => r.channelId === createdM9.channelId), false, '11.16d: B listLocalChannels hides A channel')
+      assert.equal(bChannelsRaw.filter((r) => r.accountId !== B_ID).length, 0, '11.16d: B channel list has no foreign account records')
+      assert.equal(bRoutesRaw.some((r) => r.path === '/same-db-a-route'), false, '11.16d: B listHostRoutes hides A route')
+      assert.equal(bRoutesRaw.filter((r) => r.accountId !== B_ID).length, 0, '11.16d: B route list has no foreign account records')
+      // B 的 host 分发（真实 ctx = useCommStore.accountId=B）不能服务 A 路由
+      const bDispatch = await comm.__dispatchHostRequestForTest({ method: 'GET', path: '/same-db-a-route' })
+      assert.equal(bDispatch.status, 404, '11.16d: B dispatch does not serve A route (got ' + bDispatch.status + ')')
+      // 回到 A 后清掉本段在“共享库”里的记录，避免残留带到后续段落（A 的频道保留供后续可用）
+      await sameDbSwitch(A_ACCOUNT, TOKEN_A)
+      assert.ok((await channelMod.listLocalChannels()).some((r) => r.channelId === createdM9.channelId), '11.16d: A channel visible after switching back')
+      assert.ok((await hostRoutes.listHostRoutes()).some((r) => r.path === '/same-db-a-route'), '11.16d: A route visible after switching back')
+      await registry.executeTool('host_route_delete', { method: 'GET', path: '/same-db-a-route' })
+    }
+
+    // (c) m8：startCommBridge token 变化（账号切换）清空上一账号订阅与频道运行时（不走 stopComm/asClient）
+    {
+      comm.stopComm()
+      globalThis.__IDB_CLIENT__ = 'COMM-R2-BRIDGE'
+      globalThis.__LS_CLIENT__ = 'A'
+      globalThis.localStorage.setItem('chat-demo:hive-token', TOKEN_A)
+      hive.useHiveSession.setState({ token: TOKEN_A, account: A_ACCOUNT })
+      tradeStore.resetTradeStore()
+      tradeStore.useTradeStore.setState({ account: A_ACCOUNT })
+      await tradeStore.unlockTrade(A_PASSWORD)
+      await comm.startComm()
+      const stopBridge = comm.startCommBridge()
+      assert.equal(await waitOnline(), true, '11.16c: A online via bridge')
+      const pairM8 = e2ee.generateKeyPair()
+      const chM8 = commChannel.channelIdFromSignPub(pairM8.publicKeySign)
+      await comm.subscribeChannel(chM8)
+      assert.ok(comm.getSubscribedChannels().includes(chM8), '11.16c: A subscribed channel registered before switch')
+      const strangerM8 = e2ee.generateKeyPair().publicKeySign
+      comm.__injectChannelFrameForTest(commChannel.buildChannelFrame({
+        payload: { type: 'channel.settings', allow: [strangerM8], ts: Date.now() },
+        signPubKey: pairM8.publicKeySign, signSecretKey: pairM8.signSecretKey, seq: 10, ts: Date.now(),
+      }))
+      await flush(80)
+      assert.deepEqual(runtime.getChannelAllow(chM8), [strangerM8], '11.16c: A runtime allow set before switch')
+      // 切到 B（仅改登录态）：bridge sync 走 token 变化路径
+      globalThis.__LS_CLIENT__ = 'B'
+      globalThis.localStorage.setItem('chat-demo:hive-token', TOKEN_B)
+      hive.useHiveSession.setState({ token: TOKEN_B, account: B_ACCOUNT })
+      tradeStore.resetTradeStore()
+      tradeStore.useTradeStore.setState({ account: B_ACCOUNT })
+      assert.equal(await waitOnline(), true, '11.16c: B online via bridge token change')
+      assert.equal(comm.useCommStore.getState().accountId, B_ID, '11.16c: comm account scoped to B after bridge switch')
+      assert.equal(comm.getSubscribedChannels().length, 0, '11.16c: A subscriptions cleared on bridge account switch (got ' + JSON.stringify(comm.getSubscribedChannels()) + ')')
+      assert.equal(runtime.getChannelAllow(chM8), null, '11.16c: A channel runtime allow cleared on bridge account switch')
+      stopBridge()
+    }
+
+    // (e) m10：ensureChannelStateLoaded 必须 await（startComm 不 await + 立即注帧 → fail-closed 不分发）
+    {
+      asClient('A', A_ACCOUNT, TOKEN_A)
+      await tradeStore.unlockTrade(A_PASSWORD)
+      await comm.startComm()
+      assert.equal(await waitOnline(), true, '11.16e: A online before race')
+      const pairM10 = e2ee.generateKeyPair()
+      const chM10 = commChannel.channelIdFromSignPub(pairM10.publicKeySign)
+      await comm.subscribeChannel(chM10)
+      const strangerM10 = e2ee.generateKeyPair().publicKeySign
+      comm.__injectChannelFrameForTest(commChannel.buildChannelFrame({
+        payload: { type: 'channel.settings', allow: [strangerM10], ts: Date.now() },
+        signPubKey: pairM10.publicKeySign, signSecretKey: pairM10.signSecretKey, seq: 80, ts: Date.now(),
+      }))
+      await flush(80)
+      const persistedM10 = await comm.localGetChannel(chM10)
+      assert.equal(persistedM10?.allow?.[0], strangerM10, '11.16e: allow persisted before reload')
+      const gotM10 = []
+      const offM10 = comm.addChannelListener(null, (f) => { if (f.channel === chM10) gotM10.push(f) })
+      comm.stopComm()
+      const startPromise = comm.startComm() // 不 await：hello.ok 的异步 load 尚未完成
+      // 立即注入普通帧（早于 hello.ok / channelStateLoad 完成）→ fail-closed：不得分发/入 recent
+      comm.__injectChannelFrameForTest(commChannel.buildChannelFrame({
+        payload: { type: 'msg', n: 'm10-race' },
+        signPubKey: pairM10.publicKeySign, signSecretKey: pairM10.signSecretKey, seq: 81, ts: Date.now(),
+      }))
+      await flush(250)
+      assert.equal(gotM10.filter((f) => f.seq === 81).length, 0, '11.16e: plain frame immediately after startComm (before async allow load) fail-closed')
+      assert.equal(runtime.getChannelRecent(chM10).some((f) => f.seq === 81), false, '11.16e: raced frame not recorded in recent')
+      await startPromise.catch(() => {})
+      offM10()
+      await comm.unsubscribeChannel(chM10)
+    }
+    // 收尾恢复 A 在线（后续收尾 stopComm 依赖正常状态）
+    asClient('A', A_ACCOUNT, TOKEN_A)
+    await tradeStore.unlockTrade(A_PASSWORD)
+    await comm.startComm()
+    assert.equal(await waitOnline(), true, '11.16: final A online')
+    console.log('OK 11.16: R2-1 assertions (settings dedupe-before-apply, ctx.accountId host gate, bridge switch clears subscriptions/runtime, same-DB account isolation, ensureChannelStateLoaded fail-closed)')
+  }
+
   console.log('OK 11: channel identity/listener-allowlist/replay-dedupe/recent + channel_* & host_* 12 tools (TRADE_LOCKED, validation, host_invoke, rotation rewrap, account isolation, iframe FORBIDDEN)')
 }
 
