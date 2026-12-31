@@ -23,9 +23,15 @@ import {
   clearAllDrafts,
   clearDraft,
   clearSentDraft,
+  flushDrafts,
   getDraft,
+  installDraftFlushHandlers,
   prepareDraftMessage,
+  setDraftText,
 } from './drafts.js'
+import { readActiveSessionId, writeActiveSessionId } from './activeSession.js'
+import { showToast } from '../../components/base/toastState.js'
+import { translate } from '../../i18n/index.js'
 import {
   applyEvent,
   canContinueReply,
@@ -516,9 +522,10 @@ export const retrySaveSessions = () => {
   }
 }
 
-/** 离开前先合并尚未绘制的增量；隐藏期间浏览器可能暂停动画帧。 */
+/** 离开前先合并尚未绘制的增量；隐藏期间浏览器可能暂停动画帧。草稿一并 flush。 */
 export const bindChatPersistence = () => {
   const save = () => {
+    void flushDrafts()
     if (get().importingHistory) {
       return
     }
@@ -539,6 +546,8 @@ export const bindChatPersistence = () => {
   }
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('pagehide', save)
+  // 壳启动时已安装的草稿兜底 flush 处理器与之幂等共存（installDraftFlushHandlers 内部去重）。
+  installDraftFlushHandlers()
   return () => {
     document.removeEventListener('visibilitychange', onVisibilityChange)
     window.removeEventListener('pagehide', save)
@@ -601,6 +610,11 @@ export const initChat = (): Promise<void> => {
       const summaries = await db.loadSessionSummaries()
       if (epoch === historyEpoch) {
         set({ ready: true, sessions: sortSessions(summaries) })
+        // 持久化的活跃会话已不存在（被删除/清空历史）时清掉，避免内核/壳恢复出悬空 id。
+        const storedActiveId = readActiveSessionId()
+        if (storedActiveId !== null && !summaries.some((session) => session.id === storedActiveId)) {
+          writeActiveSessionId(null)
+        }
       }
     } catch (error) {
       if (epoch === historyEpoch) {
@@ -740,6 +754,7 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
       sessionErrors: {},
       waitingInputSessions: {},
     })
+    writeActiveSessionId(null)
     return summaries.length
   } finally {
     set({ importingHistory: false })
@@ -869,6 +884,7 @@ export { MAX_WINDOW_CHUNKS }
 export const newChat = () => {
   if (!get().importingHistory) {
     set({ activeId: null })
+    writeActiveSessionId(null)
     trimSessionCache()
   }
 }
@@ -912,6 +928,7 @@ export const ensureActiveSession = async (titleHint?: string): Promise<string | 
     sessionCache: { ...state.sessionCache, [session.id]: session },
     activeId: session.id,
   }))
+  writeActiveSessionId(session.id)
   persist(session.id)
   return session.id
 }
@@ -924,6 +941,7 @@ export const selectSession = (id: string) => {
       // 选中会话即视为已读
       unreadSessions: omitSessionKey(state.unreadSessions, id),
     }))
+    writeActiveSessionId(id)
     void ensureSessionLoaded(id)
     trimSessionCache()
   }
@@ -1019,6 +1037,9 @@ const removeSessionData = async (id: string): Promise<boolean> => {
       waitingInputSessions: omitSessionKey(state.waitingInputSessions, id),
       activeId: state.activeId === id ? null : state.activeId,
     }))
+    if (get().activeId === null) {
+      writeActiveSessionId(null)
+    }
     return true
   } catch (error) {
     db.reportStorageError('delete session')(error)
@@ -1053,12 +1074,39 @@ export const sendMessage = (targetSessionId: string | null) => {
   if (!prepared) {
     return false
   }
+  const ok = submitPreparedMessage(targetSessionId, prepared)
+  if (ok) {
+    clearSentDraft(targetSessionId)
+  }
+  return ok
+}
+
+/** 已准备好的提交内容（文本 + 内联附件）；sendMessage 与 sendQueuedMessage 共用核心提交路径。 */
+export type PreparedMessage = {
+  text: string
+  files: (FileAttachment & { blob: Blob })[]
+}
+
+/**
+ * 核心提交路径：把已准备好的消息追加到目标会话（null 新建会话），落盘并开始流式回复。
+ * 不读取草稿、不清草稿（由调用方按语义处理）。失败返回 false（未追加任何消息）。
+ */
+export const submitPreparedMessage = (
+  targetSessionId: string | null,
+  prepared: PreparedMessage
+): boolean => {
+  if (get().importingHistory || !get().ready) {
+    return false
+  }
   const { text, files } = prepared
   const now = Date.now()
   let sessionId = targetSessionId
   if (
     sessionId !== null &&
-    (deletingSessions.has(sessionId) || getStreamController(sessionId) || !getSession(sessionId))
+    (deletingSessions.has(sessionId) ||
+      getStreamController(sessionId) ||
+      !getSession(sessionId) ||
+      !get().sessions.some((session) => session.id === sessionId))
   ) {
     return false
   }
@@ -1078,6 +1126,7 @@ export const sendMessage = (targetSessionId: string | null) => {
       sessionCache: { ...state.sessionCache, [session.id]: session },
       activeId: session.id,
     }))
+    writeActiveSessionId(session.id)
   }
   const current = getSession(sessionId)
   if (!current) {
@@ -1114,6 +1163,61 @@ export const sendMessage = (targetSessionId: string | null) => {
   noteSessionMessage(sessionId)
   clearSentDraft(targetSessionId)
   void streamReply(sessionId, reply, { history, question })
+  return true
+}
+
+export type QueuedMessageSnapshot = {
+  text: string
+  files?: (FileAttachment & { blob: Blob })[]
+}
+
+/**
+ * 队列补发（启动壳阶段回车排队、内核接管后 flush）：把文本快照按与 sendMessage 相同的核心路径提交。
+ * - targetSessionId 为 null：等价新对话（新建会话并发送）；
+ * - targetSessionId 非 null：目标会话必须存在且未在删除；未加载时先确保加载，加载失败/流式占用/
+ *   importingHistory 等任何失败：文本回填到对应草稿并 showToast(bootQueuedSendRestored)，返回 false。
+ */
+export const sendQueuedMessage = async (
+  targetSessionId: string | null,
+  snapshot: QueuedMessageSnapshot
+): Promise<boolean> => {
+  const text = snapshot.text.trim()
+  if (!text) {
+    return false
+  }
+  const fail = (restoreTarget: string | null): false => {
+    const existing = getDraft(restoreTarget).text
+    // 同一目标是同一会话的队列已先恢复部分文本时按到达顺序拼接，避免覆盖。
+    setDraftText(restoreTarget, existing ? `${existing}\n${text}` : text)
+    void flushDrafts()
+    showToast(translate('bootQueuedSendRestored'))
+    return false
+  }
+  if (get().importingHistory || !get().ready) {
+    return fail(targetSessionId)
+  }
+  if (targetSessionId !== null) {
+    const exists =
+      !deletingSessions.has(targetSessionId) &&
+      get().sessions.some((session) => session.id === targetSessionId)
+    if (!exists) {
+      return fail(targetSessionId)
+    }
+    if (getStreamController(targetSessionId)) {
+      return fail(targetSessionId)
+    }
+    if (!getSession(targetSessionId)) {
+      await ensureSessionLoaded(targetSessionId)
+    }
+    if (deletingSessions.has(targetSessionId) || getStreamController(targetSessionId)) {
+      return fail(targetSessionId)
+    }
+  }
+  const prepared: PreparedMessage = { text, files: snapshot.files ?? [] }
+  const ok = submitPreparedMessage(targetSessionId, prepared)
+  if (!ok) {
+    return fail(targetSessionId)
+  }
   return true
 }
 
@@ -2219,6 +2323,7 @@ export const pushChatFromMiniApp = (
         sessionCache: { ...state.sessionCache, [session.id]: session },
         activeId: session.id,
       }))
+      writeActiveSessionId(sessionId)
     }
     if (sessionId !== null && getStreamController(sessionId)) {
       return false
@@ -2418,6 +2523,7 @@ export const runHostChat = async (
       sessionCache: { ...state.sessionCache, [session.id]: session },
       activeId: session.id,
     }))
+    writeActiveSessionId(sessionId)
   }
   if (getStreamController(sessionId)) {
     return { ok: false, error: 'CHAT_BUSY', message: '当前会话正在生成回复，请稍后重试', sessionId }
@@ -2592,6 +2698,7 @@ export const runMiniAppNotice = async (
       sessionCache: { ...state.sessionCache, [session.id]: session },
       activeId: session.id,
     }))
+    writeActiveSessionId(sessionId)
   }
   if (getStreamController(sessionId)) {
     return { ok: false, error: 'CHAT_BUSY', message: '当前会话正在生成回复，请稍后重试', sessionId }

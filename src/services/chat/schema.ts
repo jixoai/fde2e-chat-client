@@ -8,8 +8,12 @@
 import type { DBSchema } from 'idb'
 
 export const CHAT_DEMO_DB_NAME = 'chat-demo'
-/** v14：分块消息/消息索引/压缩摘要 + 零存储本地交易 + 本地频道身份（channels）/本地子域路由（hostRoutes） */
-export const CHAT_DEMO_DB_VERSION = 14
+/**
+ * v13：分块消息/消息索引/压缩摘要（sessionChunks/messageIndex/sessionCompactions）+ 零存储本地交易（products/orders/deliveries/goodsKeys）
+ * v14：本地频道身份（channels：key=`${accountId}|${channelId}` 或监听记录）与本地子域路由（hostRoutes：key=`${accountId}|<METHOD> <path>`）
+ * v15：启动壳文本草稿（drafts：key=sessionId 或 '__new__'，值 {key,text,updatedAt}，仅文本）
+ */
+export const CHAT_DEMO_DB_VERSION = 15
 
 export type LocalProductRecord = {
   id: string
@@ -123,6 +127,13 @@ export type LocalHostRouteRecord = {
   updatedAt: string
 }
 
+/** 启动壳持久化的文本草稿；key = 会话 id 或新对话固定键 '__new__'。仅文本，不含附件二进制。 */
+export type LocalDraftRecord = {
+  key: string
+  text: string
+  updatedAt: number
+}
+
 export interface ChatDemoDB extends DBSchema {
   sessions: { key: string; value: unknown }
   sessionSummaries: {
@@ -139,6 +150,7 @@ export interface ChatDemoDB extends DBSchema {
   goodsKeys: { key: string; value: LocalGoodsKeyRecord }
   channels: { key: string; value: LocalChannelRecord }
   hostRoutes: { key: string; value: LocalHostRouteRecord }
+  drafts: { key: string; value: LocalDraftRecord }
 }
 
 /** 幂等建表（供两个 openDB 的 upgrade 共用） */
@@ -196,5 +208,9 @@ export const ensureChatDemoSchema = (
   }
   if (!db.objectStoreNames.contains('hostRoutes')) {
     db.createObjectStore('hostRoutes', { keyPath: 'key' })
+  }
+  // 启动壳文本草稿（v15）：keyPath 'key'（会话 id 或 '__new__'）
+  if (!db.objectStoreNames.contains('drafts')) {
+    db.createObjectStore('drafts', { keyPath: 'key' })
   }
 }

@@ -57,7 +57,7 @@ import styles from './App.module.css'
  * 再初始化/重载运行时配置，确保回跳时登录态已保存、首次配置按登录者解析。
  */
 let runtimeBootstrapTask: Promise<HiveOidcCallbackResult> | undefined
-const bootstrapRuntime = (): Promise<HiveOidcCallbackResult> => {
+export const bootstrapRuntime = (): Promise<HiveOidcCallbackResult> => {
   if (!runtimeBootstrapTask) {
     runtimeBootstrapTask = (async () => {
       const result = await completeHiveOidcCallbackIfPresent()
@@ -109,6 +109,11 @@ export const App = () => {
   usePreventPageScroll(isMobile)
   // 有流式回复或运行中小程序时 beforeunload 原生离开确认；无运行内容不拦截
   useBeforeUnloadGuard()
+
+  // 内核 App 真正挂载后标记内核阶段（启动壳的 data-boot-phase='shell' 由壳入口设置）。
+  useEffect(() => {
+    document.documentElement.dataset.bootPhase = 'kernel'
+  }, [])
 
   useEffect(() => {
     document.documentElement.lang = locale
@@ -201,7 +206,7 @@ export const App = () => {
 
   return (
     <>
-      <div ref={frameRef} className={styles.frame}>
+      <div ref={frameRef} className={styles.frame} data-boot-app="1">
         {isMobile ? (
           <MobileSider />
         ) : isTablet ? (

@@ -535,4 +535,10 @@ export const zh = {
   miniAppIconDesignerSaving: '保存中...',
   miniAppIconDesignerPathInvalid: 'path 数据无效：{message}',
   miniAppIconDesignerSvgInvalid: 'SVG 解析失败：{message}',
+  bootShellRestoring: '正在恢复会话与草稿…',
+  bootKernelLoading: '正在载入会话…',
+  bootKernelLoadFailed: '对话内核加载失败：{message}',
+  bootKernelRetrying: '正在重试…',
+  bootQueuedStatus: '内核加载中，已排队 {count} 条，加载完成后自动发送',
+  bootQueuedSendRestored: '排队消息未发送，已恢复到输入框草稿',
 } as const
