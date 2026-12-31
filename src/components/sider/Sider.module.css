@@ -231,6 +231,16 @@
   position: absolute;
   inset: 0;
   z-index: 799;
+  background-color: rgba(0, 0, 0, 0.28);
+
+  [data-ds-dark-theme] & {
+    background-color: rgba(0, 0, 0, 0.5);
+  }
+}
+
+/* 中屏抽屉浮层阴影 */
+.tabletDrawer {
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
 }
 
 .mobile {

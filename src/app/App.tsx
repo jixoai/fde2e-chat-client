@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { translate, useTranslate } from '../i18n/index.js'
 import { useSettings } from '../services/settings.js'
-import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
+import { useLayoutBreakpoint, useMobileViewport, usePreventPageScroll } from './viewport.js'
 import {
   bindChatPersistence,
   bindMiniAppPushChat,
@@ -48,7 +48,7 @@ import { Tooltip } from '../components/base/Tooltip.js'
 import { Button } from '../components/base/Button.js'
 import { CollapsedSider } from '../components/sider/CollapsedSider.js'
 import { closeMobileSider } from '../components/sider/mobileSiderState.js'
-import { MobileSider, Sider } from '../components/sider/Sider.js'
+import { MobileSider, Sider, TabletSider } from '../components/sider/Sider.js'
 import styles from './App.module.css'
 
 /**
@@ -70,10 +70,12 @@ const bootstrapRuntime = (): Promise<HiveOidcCallbackResult> => {
 
 export const App = () => {
   const t = useTranslate()
-  const isMobile = useIsMobile()
+  const breakpoint = useLayoutBreakpoint()
+  const isMobile = breakpoint === 'mobile'
+  const isTablet = breakpoint === 'tablet'
   const locale = useSettings((state) => state.locale)
-  // 移动端侧边栏以独立抽屉管理开合状态
-  const siderCollapsed = useSettings((state) => state.siderCollapsed) && !isMobile
+  // siderCollapsed 设置仅 desktop 生效；mobile/tablet 侧边栏以抽屉管理开合状态（默认收起）
+  const siderCollapsed = useSettings((state) => state.siderCollapsed) && breakpoint === 'desktop'
   const ready = useChatStore((state) => state.ready)
   const initError = useChatStore((state) => state.initError)
   const saveError = useChatStore((state) => Object.values(state.sessionSaveErrors).some(Boolean))
@@ -122,8 +124,8 @@ export const App = () => {
       resetBackgroundSessions()
     }
   }, [showHiveGate])
-  // 移动端选中会话、切换布局后收起抽屉
-  useEffect(closeMobileSider, [activeId, isMobile])
+  // 选中会话、切换布局后收起抽屉（mobile/tablet 共用）
+  useEffect(closeMobileSider, [activeId, breakpoint])
 
   useEffect(() => {
     void initChat()
@@ -197,7 +199,13 @@ export const App = () => {
   return (
     <>
       <div ref={frameRef} className={styles.frame}>
-        {isMobile ? <MobileSider /> : siderCollapsed ? null : <Sider />}
+        {isMobile ? (
+          <MobileSider />
+        ) : isTablet ? (
+          <TabletSider />
+        ) : siderCollapsed ? null : (
+          <Sider />
+        )}
         <main className={styles.main}>
           {saveError ? (
             <div className={styles.saveError} role="alert">

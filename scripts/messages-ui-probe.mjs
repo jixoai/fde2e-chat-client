@@ -383,7 +383,8 @@ if (!existsSync(chromePath)) {
 }
 
 mkdirSync(shotDir, { recursive: true })
-const PORT = 13691
+const PORT = Number(process.env.MESSAGES_UI_PROBE_PORT ?? 13691)
+const CDP_PORT = Number(process.env.MESSAGES_UI_CDP_PORT ?? 9341)
 const ORIGIN = `http://127.0.0.1:${PORT}`
 const distDir = path.join(root, 'dist')
 execFileSync(path.join(root, 'node_modules', '.bin', 'rspack'), ['build', '-c', 'rspack.config.ts'], {
@@ -536,7 +537,7 @@ const chrome = spawn(
   chromePath,
   [
     '--headless=new',
-    '--remote-debugging-port=9341',
+    `--remote-debugging-port=${CDP_PORT}`,
     `--user-data-dir=${chromeUserDir}`,
     '--no-first-run',
     '--no-default-browser-check',
@@ -710,7 +711,7 @@ try {
   for (let i = 0; i < 80; i += 1) {
     await sleep(150)
     try {
-      const list = await (await fetch('http://127.0.0.1:9341/json/list')).json()
+      const list = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json()
       const page = list.find((item) => item.type === 'page')
       if (page?.webSocketDebuggerUrl) {
         wsUrl = page.webSocketDebuggerUrl

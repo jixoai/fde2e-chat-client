@@ -1,14 +1,67 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 
-/** 窄于 768px 按移动端布局 */
-const query = window.matchMedia('not all and (min-width: 768px)')
+/**
+ * 三档视口断点（Owner 2026-12-31 需求 10）：
+ * - mobile：宽 < 768；
+ * - tablet：768 ≤ 宽 < 1024，或竖屏 pad（宽 < 1200 且高 > 宽，如 1024×1366 竖屏）；
+ * - desktop：其余（1024×768 横屏、1440×900 等）。
+ * 纯函数，SSR/Node 探针安全。
+ */
+export type LayoutBreakpoint = 'mobile' | 'tablet' | 'desktop'
 
-const subscribe = (onChange: () => void) => {
-  query.addEventListener('change', onChange)
-  return () => query.removeEventListener('change', onChange)
+const FALLBACK_WIDTH = 1280
+const FALLBACK_HEIGHT = 900
+
+export const classifyViewport = (width: number, height: number): LayoutBreakpoint => {
+  const w =
+    typeof width === 'number' && Number.isFinite(width) && width > 0 ? width : FALLBACK_WIDTH
+  const h =
+    typeof height === 'number' && Number.isFinite(height) && height > 0 ? height : FALLBACK_HEIGHT
+  if (w < 768) {
+    return 'mobile'
+  }
+  if (w < 1024 || (w < 1200 && h > w)) {
+    return 'tablet'
+  }
+  return 'desktop'
 }
 
-export const useIsMobile = () => useSyncExternalStore(subscribe, () => query.matches)
+const readViewport = (): { width: number; height: number } => {
+  if (typeof window === 'undefined') {
+    return { width: FALLBACK_WIDTH, height: FALLBACK_HEIGHT }
+  }
+  return { width: window.innerWidth, height: window.innerHeight }
+}
+
+const subscribeBreakpoint = (onChange: () => void) => {
+  if (typeof window === 'undefined') {
+    return () => {}
+  }
+  window.addEventListener('resize', onChange)
+  window.addEventListener('orientationchange', onChange)
+  return () => {
+    window.removeEventListener('resize', onChange)
+    window.removeEventListener('orientationchange', onChange)
+  }
+}
+
+const getBreakpointSnapshot = (): LayoutBreakpoint => {
+  const { width, height } = readViewport()
+  return classifyViewport(width, height)
+}
+
+const getServerBreakpointSnapshot = (): LayoutBreakpoint => 'desktop'
+
+/** 当前布局断点（resize / orientationchange 订阅；SSR/测试安全，默认 desktop） */
+export const useLayoutBreakpoint = (): LayoutBreakpoint =>
+  useSyncExternalStore(
+    subscribeBreakpoint,
+    getBreakpointSnapshot,
+    getServerBreakpointSnapshot
+  )
+
+/** 窄于 768px 按移动端布局（等价于 useLayoutBreakpoint() === 'mobile'） */
+export const useIsMobile = () => useLayoutBreakpoint() === 'mobile'
 
 const preventPageScroll = (event: TouchEvent) => {
   if (event.touches.length !== 1) {

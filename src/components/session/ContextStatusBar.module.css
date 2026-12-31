@@ -1,0 +1,178 @@
+/* 状态栏：左侧 AI 提示、右侧上下文占用；不抬高输入框高度（紧凑单行） */
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 24px;
+  padding: 4px 2px;
+  user-select: none;
+}
+
+.caveat {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 4px;
+  height: 22px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 100px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+  outline: none;
+  transition: background-color var(--ds-transition-duration, 0.15s) var(--ds-ease-in-out, ease);
+
+  &:hover {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-secondary);
+  }
+
+  &:focus-visible {
+    box-shadow: 0 0 0 2px var(--dsw-alias-button-primary-fill);
+  }
+}
+
+.ring {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.ringTrack {
+  stroke: var(--dsw-alias-border-l2);
+}
+
+.ringValue {
+  stroke: var(--dsw-alias-brand-primary);
+  transition: stroke-dasharray var(--ds-transition-duration, 0.15s) var(--ds-ease-in-out, ease);
+}
+
+.compact {
+  font-variant-numeric: tabular-nums;
+}
+
+.full {
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* 窄屏只保留环+百分比 */
+@media (max-width: 560px) {
+  .full {
+    display: none;
+  }
+
+  .caveat {
+    font-size: 10px;
+  }
+}
+
+@media (min-width: 561px) {
+  .compact {
+    display: none;
+  }
+}
+
+.popover {
+  position: fixed;
+  z-index: 900;
+  box-sizing: border-box;
+  width: 280px;
+  max-width: calc(100vw - 16px);
+  padding: 12px 14px;
+  overflow-y: auto;
+  border-radius: 14px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background-color: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  line-height: 18px;
+  box-shadow:
+    inset 0 0 0 1px var(--dsw-alias-border-inverted),
+    0 8px 24px rgba(0, 0, 0, 0.12);
+}
+
+.popoverTitle {
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.progress {
+  height: 6px;
+  margin-bottom: 10px;
+  overflow: hidden;
+  border-radius: 100px;
+  background-color: var(--dsw-alias-bg-skeleton);
+}
+
+.progressBar {
+  height: 100%;
+  border-radius: 100px;
+  background-color: var(--dsw-alias-brand-primary);
+  transition: width var(--ds-transition-duration, 0.15s) var(--ds-ease-in-out, ease);
+}
+
+.rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rowLabel {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.rowValue {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-primary);
+}
+
+.usageSection {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+
+.usageTitle {
+  margin-bottom: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.estimateNote {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+}

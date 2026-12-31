@@ -47,14 +47,16 @@ import styles from './MiniAppPanel.module.css'
 import {
   adjustPanelWidthByKey,
   clampPanelWidth,
-  clearStoredPanelWidth,
-  defaultPanelWidth,
+  clearStoredPanelRatio,
+  defaultPanelRatio,
+  panelWidthForHeight,
   panelWidthForPointer,
-  readRawStoredPanelWidth,
+  ratioFromWidth,
+  readStoredPanelRatio,
   readStoredSplit,
   resolvePanelBounds,
   splitColumnCount,
-  writeStoredPanelWidth,
+  writeStoredPanelRatio,
   writeStoredSplit,
 } from './panelLayout.js'
 
@@ -65,19 +67,54 @@ type PanelLayoutMetrics = {
   /** 面板父容器（.content）宽度：左侧栏 + 聊天列 + 面板可用总宽 */
   availableWidth: number
   viewportWidth: number
+  /** 面板容器高度（.content 高度）：面板宽度 = round(height × ratio)，高度变化等比缩放 */
+  height: number
 }
+
+const DEFAULT_VIEWPORT_WIDTH = 1280
+const DEFAULT_PANEL_HEIGHT = 900
 
 const readPanelLayoutMetrics = (panel: HTMLElement | null): PanelLayoutMetrics => {
   const rawViewport = typeof window !== 'undefined' ? window.innerWidth : 0
-  const viewportWidth = rawViewport > 0 ? rawViewport : 1280
-  const parentWidth =
+  const viewportWidth = rawViewport > 0 ? rawViewport : DEFAULT_VIEWPORT_WIDTH
+  const rect =
     panel?.parentElement && typeof panel.parentElement.getBoundingClientRect === 'function'
-      ? panel.parentElement.getBoundingClientRect().width
-      : 0
+      ? panel.parentElement.getBoundingClientRect()
+      : null
+  const height =
+    rect && rect.height > 0
+      ? Math.round(rect.height)
+      : typeof window !== 'undefined' && window.innerHeight > 0
+        ? window.innerHeight
+        : DEFAULT_PANEL_HEIGHT
   return {
     viewportWidth,
-    availableWidth: parentWidth > 0 ? Math.round(parentWidth) : viewportWidth,
+    availableWidth: rect && rect.width > 0 ? Math.round(rect.width) : viewportWidth,
+    height,
   }
+}
+
+/** 由（可选）比例 + 当前高度/可用宽度计算面板宽度（已在 bounds 内 clamp） */
+const panelWidthForMetrics = (ratio: number | null, metrics: PanelLayoutMetrics): number => {
+  const effectiveRatio = ratio ?? defaultPanelRatio()
+  return clampPanelWidth(
+    panelWidthForHeight(metrics.height, effectiveRatio),
+    metrics.availableWidth,
+    metrics.viewportWidth,
+    metrics.height
+  )
+}
+
+const initialPanelMetrics = (): PanelLayoutMetrics => {
+  const viewportWidth =
+    typeof window !== 'undefined' && window.innerWidth > 0
+      ? window.innerWidth
+      : DEFAULT_VIEWPORT_WIDTH
+  const height =
+    typeof window !== 'undefined' && window.innerHeight > 0
+      ? window.innerHeight
+      : DEFAULT_PANEL_HEIGHT
+  return { viewportWidth, availableWidth: viewportWidth, height }
 }
 
 /** 运行失败错误码 → 可读文案（上限错误读 i18n，其余用 host 返回的 message） */
@@ -119,17 +156,7 @@ export const MiniAppPanel = () => {
   const [sessionPickerAnchor, setSessionPickerAnchor] = useState<{ top: number; left: number; width: number } | null>(null)
   const [splitView, setSplitView] = useState(() => readStoredSplit())
   const [resizing, setResizing] = useState(false)
-  const [layoutMetrics, setLayoutMetrics] = useState<PanelLayoutMetrics>(() => ({
-    availableWidth: typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280,
-    viewportWidth: typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280,
-  }))
-  const [panelWidth, setPanelWidth] = useState(() => {
-    const raw = readRawStoredPanelWidth()
-    const viewport = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280
-    return raw !== null
-      ? clampPanelWidth(raw, viewport, viewport)
-      : defaultPanelWidth(viewport, viewport)
-  })
+  const [layoutMetrics, setLayoutMetrics] = useState<PanelLayoutMetrics>(initialPanelMetrics)
   const dragRef = useRef<{
     pointerId: number
     startX: number
@@ -142,10 +169,14 @@ export const MiniAppPanel = () => {
   const headerRef = useRef<HTMLDivElement>(null)
   const showSessionPicker = sessionPickerAnchor !== null
 
-  // 用户最终选择的宽度（null=跟随默认 min(480px,42vw)）；窗口/侧栏宽度变化时按此偏好重新 clamp
-  const preferredWidthRef = useRef<number | null>(readRawStoredPanelWidth())
+  // 用户选择的持久化比例（null=跟随默认手机比例 390/844）；高度/宽度变化时按此比例重新计算宽度
+  // 比例持久化：旧像素键一次性迁移基于真实容器高度（挂载后在 layout effect 补齐）
+  const [preferredRatio, setPreferredRatio] = useState<number | null>(() => readStoredPanelRatio())
+  // 面板宽度由比例与容器高度推导（高度变化等比缩放，宽度/侧栏变化只影响 clamp 上下限）
+  const panelWidth = panelWidthForMetrics(preferredRatio, layoutMetrics)
+  const effectiveRatio = preferredRatio ?? defaultPanelRatio()
 
-  // 面板父容器（.content）宽度变化（窗口 resize / 左侧栏展开收起）时更新可用宽度并重新 clamp 面板宽度
+  // 面板父容器（.content）尺寸变化（窗口 resize / 高度变化 / 左侧栏展开收起）时更新 metrics
   useLayoutEffect(() => {
     const panel = panelRef.current
     if (!panel) {
@@ -154,14 +185,12 @@ export const MiniAppPanel = () => {
     const update = () => {
       const metrics = readPanelLayoutMetrics(panel)
       setLayoutMetrics(metrics)
-      setPanelWidth(() => {
-        const preferred =
-          preferredWidthRef.current ??
-          defaultPanelWidth(metrics.viewportWidth, metrics.availableWidth)
-        return clampPanelWidth(preferred, metrics.availableWidth, metrics.viewportWidth)
-      })
     }
     update()
+    // 首次挂载后若比例尚未恢复，再用真实容器高度做一次旧键迁移（已有 ratio 键时为空操作）
+    setPreferredRatio((current) =>
+      current ?? readStoredPanelRatio(readPanelLayoutMetrics(panel).height)
+    )
     let observer: ResizeObserver | null = null
     if (typeof ResizeObserver !== 'undefined' && panel.parentElement) {
       observer = new ResizeObserver(update)
@@ -183,26 +212,42 @@ export const MiniAppPanel = () => {
   }, [panelWidth, panelOpen, isMobile])
 
   const applyPanelWidth = (width: number, persist: boolean) => {
-    const clamped = clampPanelWidth(width, layoutMetrics.availableWidth, layoutMetrics.viewportWidth)
-    preferredWidthRef.current = clamped
-    setPanelWidth(clamped)
+    const clamped = clampPanelWidth(
+      width,
+      layoutMetrics.availableWidth,
+      layoutMetrics.viewportWidth,
+      layoutMetrics.height
+    )
+    const ratio = ratioFromWidth(clamped, layoutMetrics.height)
+    setPreferredRatio(ratio)
     if (persist) {
-      writeStoredPanelWidth(clamped)
+      writeStoredPanelRatio(ratio)
     }
   }
 
   const resetPanelWidth = () => {
-    preferredWidthRef.current = null
-    const fallback = defaultPanelWidth(layoutMetrics.viewportWidth, layoutMetrics.availableWidth)
-    setPanelWidth(fallback)
-    clearStoredPanelWidth()
+    setPreferredRatio(null)
+    clearStoredPanelRatio()
   }
 
   const isSplitActive = !isMobile && splitView && instances.length >= 2
   const splitColumns = isSplitActive
     ? splitColumnCount(instances.length, panelWidth, isMobile)
     : 1
-  const widthBounds = resolvePanelBounds(layoutMetrics.availableWidth)
+  const baseBounds = resolvePanelBounds(layoutMetrics.availableWidth)
+  const widthBounds = {
+    min: baseBounds.min,
+    // effective max = min(可用宽 bounds, 高度 × MAX_RATIO)
+    max: Math.max(
+      baseBounds.min,
+      clampPanelWidth(
+        Number.POSITIVE_INFINITY,
+        layoutMetrics.availableWidth,
+        layoutMetrics.viewportWidth,
+        layoutMetrics.height
+      )
+    ),
+  }
 
   const toggleSplitView = () => {
     const next = !splitView
@@ -254,10 +299,11 @@ export const MiniAppPanel = () => {
         active.startWidth,
         active.startX,
         active.latestX,
-        layoutMetrics.availableWidth
+        layoutMetrics.availableWidth,
+        layoutMetrics.height
       )
-      preferredWidthRef.current = width
-      setPanelWidth(width)
+      const ratio = ratioFromWidth(width, layoutMetrics.height)
+      setPreferredRatio(ratio)
     }
     drag.rafId = requestAnimationFrame(flush)
   }
@@ -275,7 +321,8 @@ export const MiniAppPanel = () => {
       drag.startWidth,
       drag.startX,
       drag.latestX,
-      layoutMetrics.availableWidth
+      layoutMetrics.availableWidth,
+      layoutMetrics.height
     )
     dragRef.current = null
     setResizing(false)
@@ -287,15 +334,22 @@ export const MiniAppPanel = () => {
     if (!drag.moved) {
       return
     }
-    preferredWidthRef.current = width
-    setPanelWidth(clampPanelWidth(width, layoutMetrics.availableWidth, layoutMetrics.viewportWidth))
-    writeStoredPanelWidth(width)
+    const clamped = clampPanelWidth(
+      width,
+      layoutMetrics.availableWidth,
+      layoutMetrics.viewportWidth,
+      layoutMetrics.height
+    )
+    const ratio = ratioFromWidth(clamped, layoutMetrics.height)
+    setPreferredRatio(ratio)
+    writeStoredPanelRatio(ratio)
   }
 
   const onResizerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const next = adjustPanelWidthByKey(panelWidth, event.key, {
       availableWidth: layoutMetrics.availableWidth,
       shift: event.shiftKey,
+      height: layoutMetrics.height,
     })
     if (next === null) {
       return
@@ -450,6 +504,7 @@ export const MiniAppPanel = () => {
       data-mobile={isMobile ? '1' : '0'}
       data-active-session={activeSessionId ?? ''}
       data-width={isMobile ? '' : String(panelWidth)}
+      data-ratio={isMobile ? '' : effectiveRatio.toFixed(4)}
       data-split={isSplitActive ? '1' : '0'}
       data-split-columns={String(splitColumns)}
       data-show-list={showList ? '1' : '0'}

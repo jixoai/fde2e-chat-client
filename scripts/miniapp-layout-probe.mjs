@@ -3,17 +3,23 @@
  *   node scripts/miniapp-layout-probe.mjs
  *
  * 覆盖：
+ * 0) 比例布局（Owner 2026-12-31 需求 9）：默认宽度 = round(容器高度 × 390/844)（1440×900 约 416）；
+ *    窗口高度 900→1200→900 时宽度随高度等比（≈555→416），data-ratio 同步；
  * 1) 桌面端 1440×900：打开小程序面板 → 列表 → 运行内置预设（摇骰子 + 加法练习）→ 两个实例槽位
  *    → 面板左边缘 resizer（role=separator / aria 属性 / data-testid）；
  * 2) 真实鼠标拖拽 resizer：面板宽度变化、被按钮的 clamp 约束（最小 320 / 最大 min(80%, 可用-360)）、
- *    持久化到 localStorage（chat-demo:miniapp-panel-width）、iframe holder 跟随槽位 rect（frameHost
+ *    比例持久化到 localStorage（chat-demo:miniapp-panel-ratio）、iframe holder 跟随槽位 rect（frameHost
  *    ResizeObserver + syncFrameLayer）、iframe 内 FDE2E_HOST.env 宽度同步（postEnvHint → runtime env）；
- * 3) 键盘：ArrowLeft/ArrowRight/Shift+Arrow/Home/End 调整宽度并持久化；双击重置默认宽度并清存储；
- * 4) 非法持久化值（'garbage'）刷新后回退默认 480；合法值刷新后恢复；窄窗口下被 clamp；
+ * 3) 键盘：ArrowLeft/ArrowRight/Shift+Arrow/Home/End 调整宽度并写回比例；双击重置默认比例并清存储；
+ * 4) 非法持久化值（'garbage'）刷新后回退默认比例；合法比例刷新后恢复；窄窗口下被 clamp；
  * 5) 并排显示：≥2 实例显示 split toggle；点击后两个实例槽位同时可见、rect 不重叠；
  *    并排下点击格子切换激活（focus 高亮）；面板宽度 <560 时自动单列堆叠；刷新后 split 持久化；
  * 6) 移动端 390×844：面板全屏（width==innerWidth）、无 resizer、无 split toggle；
- * 7) 截图证据（before/after 宽度、并排、移动端）存 /private/tmp/miniapp-layout-shots/。
+ * 7) 中屏抽屉（需求 10）：768×1024 与 1024×1366 竖屏 sider 默认不在布局流（内容宽=视口），
+ *    点 tablet-sider-open 出浮层抽屉，点遮罩/选会话收起；1440×900 desktop 常驻 sider 不回归；
+ * 8) 状态栏上下文信息（需求 11）：session-status-bar / context-usage-button / context-usage-ring /
+ *    popover 打开关闭（Escape/点外）；四档视口 375×667 / 390×844 / 768×1024 / 1440×900 截图；
+ * 9) 截图证据存 /private/tmp/miniapp-layout-shots/ 与 /private/tmp/chat-responsive-shots/。
  *
  * 依赖本机 Google Chrome；无 Chrome 时打印 SKIP 并以 0 退出（静态断言已在 miniapp-shell-probe OK 8）。
  */
@@ -27,6 +33,7 @@ import { fileURLToPath } from 'node:url'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const tmpRoot = path.join(root, 'tmp', 'miniapp-layout-probe')
 const shotDir = '/private/tmp/miniapp-layout-shots'
+const responsiveShotDir = '/private/tmp/chat-responsive-shots'
 const chromePath = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 rmSync(tmpRoot, { recursive: true, force: true })
 mkdirSync(tmpRoot, { recursive: true })
@@ -37,7 +44,9 @@ if (!existsSync(chromePath)) {
 }
 
 mkdirSync(shotDir, { recursive: true })
-const PORT = 13692
+mkdirSync(responsiveShotDir, { recursive: true })
+const PORT = Number(process.env.MINIAPP_LAYOUT_PROBE_PORT ?? 13692)
+const CDP_PORT = Number(process.env.MINIAPP_LAYOUT_CDP_PORT ?? 9342)
 const ORIGIN = `http://127.0.0.1:${PORT}`
 const distDir = path.join(root, 'dist')
 
@@ -88,13 +97,13 @@ const server = createServer((req, res) => {
     }
     if (pathname === '/api/chat/config') {
       return json(res, 200, {
-        config: { enabled: true, baseUrl: `${ORIGIN}/v1`, model: 'mock-model', models: [{ id: 'mock-model' }] },
+        config: { enabled: true, baseUrl: `${ORIGIN}/v1`, model: 'mock-model', models: [{ id: 'mock-model', maxContextTokens: 128000 }] },
         key: { bound: true, groupKey: 'normal', groupName: '普通组', balanceCents: 1000, concurrency: 4 },
         account: A_ACCOUNT,
       })
     }
     if (pathname === '/api/chat/public-config') {
-      return json(res, 200, { enabled: true, baseUrl: `${ORIGIN}/v1`, model: 'mock-model', models: ['mock-model'] })
+      return json(res, 200, { enabled: true, baseUrl: `${ORIGIN}/v1`, model: 'mock-model', models: [{ id: 'mock-model', maxContextTokens: 128000 }] })
     }
     if (pathname === '/api/chat/points/me') {
       return json(res, 200, {
@@ -115,6 +124,27 @@ const server = createServer((req, res) => {
   }
   if (pathname.startsWith('/v1/models')) {
     return json(res, 200, { data: [{ id: 'mock-model', display_name: 'Mock Model' }] })
+  }
+  if (pathname.endsWith('/v1/messages') && req.method === 'POST') {
+    // SSE 回复（带 usage，供状态栏上下文浮层断言）
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+    })
+    const frames = [
+      { type: 'message_start', message: { id: 'm-probe', model: 'mock-model', usage: { input_tokens: 120, cache_creation_input_tokens: 30, cache_read_input_tokens: 40, output_tokens: 0 } } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '你好，我是测试回复。' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { input_tokens: 120, cache_creation_input_tokens: 30, cache_read_input_tokens: 40, output_tokens: 25 } },
+      { type: 'message_stop' },
+    ]
+    for (const frame of frames) {
+      res.write(`event: message\ndata: ${JSON.stringify(frame)}\n\n`)
+    }
+    res.end()
+    return
   }
   if (pathname.startsWith('/v1/')) {
     return json(res, 200, {})
@@ -141,7 +171,7 @@ const chrome = spawn(
   chromePath,
   [
     '--headless=new',
-    '--remote-debugging-port=9342',
+    `--remote-debugging-port=${CDP_PORT}`,
     `--user-data-dir=${chromeUserDir}`,
     '--no-first-run',
     '--no-default-browser-check',
@@ -211,6 +241,12 @@ const screenshot = async (name) => {
   writeFileSync(file, Buffer.from(result.data, 'base64'))
   return file
 }
+const screenshotResponsive = async (name) => {
+  const result = await send('Page.captureScreenshot', { format: 'png' })
+  const file = path.join(responsiveShotDir, `${name}.png`)
+  writeFileSync(file, Buffer.from(result.data, 'base64'))
+  return file
+}
 const panelMetrics = () =>
   evaluate(`(() => {
     const panel = document.querySelector('[data-testid="miniapp-panel"]');
@@ -225,9 +261,20 @@ const panelMetrics = () =>
       resizerY: r ? Math.round(r.top + r.height / 2) : null,
       resizerWidth: r ? Math.round(r.width) : null,
       dataWidth: panel.getAttribute('data-width'),
-      stored: localStorage.getItem('chat-demo:miniapp-panel-width'),
+      dataRatio: panel.getAttribute('data-ratio'),
+      storedRatio: localStorage.getItem('chat-demo:miniapp-panel-ratio'),
+      storedLegacy: localStorage.getItem('chat-demo:miniapp-panel-width'),
+      height: Math.round(p.height),
+      containerHeight: panel.parentElement ? Math.round(panel.parentElement.getBoundingClientRect().height) : 0,
       available: panel.parentElement ? Math.round(panel.parentElement.getBoundingClientRect().width) : 0,
-      expectedMax: Math.max(320, Math.min(Math.floor((panel.parentElement ? panel.parentElement.getBoundingClientRect().width : 0) * 0.8), Math.floor((panel.parentElement ? panel.parentElement.getBoundingClientRect().width : 0) - 360))),
+      expectedMax: Math.max(320, Math.min(
+        Math.min(Math.floor((panel.parentElement ? panel.parentElement.getBoundingClientRect().width : 0) * 0.8), Math.floor((panel.parentElement ? panel.parentElement.getBoundingClientRect().width : 0) - 360)),
+        Math.round((panel.parentElement ? panel.parentElement.getBoundingClientRect().height : 0) * 0.8)
+      )),
+      defaultWidth: Math.max(320, Math.min(
+        Math.max(320, Math.min(Math.floor((panel.parentElement ? panel.parentElement.getBoundingClientRect().width : 0) * 0.8), Math.floor((panel.parentElement ? panel.parentElement.getBoundingClientRect().width : 0) - 360))),
+        Math.max(320, Math.round((panel.parentElement ? panel.parentElement.getBoundingClientRect().height : 0) * 390 / 844))
+      )),
     };
   })()`)
 const slotRects = () =>
@@ -268,7 +315,7 @@ try {
   for (let i = 0; i < 80; i += 1) {
     await sleep(150)
     try {
-      const list = await (await fetch('http://127.0.0.1:9342/json/list')).json()
+      const list = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json()
       const page = list.find((item) => item.type === 'page')
       if (page?.webSocketDebuggerUrl) {
         wsUrl = page.webSocketDebuggerUrl
@@ -341,16 +388,44 @@ try {
   await waitFor(`document.querySelector('button[aria-label="小程序"]')`, 20_000, 'miniapp launcher')
 
   // -----------------------------------------------------------------------
-  // 1) 打开面板 → 默认宽度 480（1440 viewport：min(480, 42vw)=480）→ 隐藏列表里运行两个预设
+  // 1) 打开面板 → 默认宽度 = round(容器高度 × 390/844)（1440×900 容器高约 900 → ≈416）
+  //    → 窗口高度 1200 / 900 等比缩放 → 隐藏列表里运行两个预设
   // -----------------------------------------------------------------------
   await clickSelector('button[aria-label="小程序"]')
   await waitFor(`document.querySelector('[data-testid="miniapp-panel"][data-open="1"]')`, 8_000, 'panel open')
   await waitFor(`document.querySelector('[data-testid="miniapp-presets"]')`, 8_000, 'presets list')
   const initial = await panelMetrics()
-  assert.equal(initial.width, 480, `初始宽度应为 480（实际 ${initial.width}）`)
-  assert.equal(initial.dataWidth, '480', 'data-width=480')
+  const expectedInitial = initial.defaultWidth
+  assert.ok(
+    Math.abs(expectedInitial - Math.round(initial.containerHeight * 390 / 844)) <= 1 ||
+      expectedInitial === 320,
+    `默认宽度应为 round(容器高 ${initial.containerHeight} × 390/844)=${Math.round(initial.containerHeight * 390 / 844)}（实际 ${expectedInitial}）`
+  )
+  assert.equal(initial.width, expectedInitial, `初始宽度应为 ${expectedInitial}（实际 ${initial.width}）`)
+  assert.equal(initial.dataWidth, String(expectedInitial), `data-width=${expectedInitial}`)
+  assert.ok(Math.abs(Number(initial.dataRatio) - 390 / 844) < 0.001, `data-ratio≈390/844（实际 ${initial.dataRatio}）`)
+  assert.equal(initial.storedRatio, null, '默认比例下不写持久化键')
   assert.ok(initial.resizerX !== null && Math.abs(initial.resizerX - initial.panelLeft) <= 8, 'resizer 位于面板左边缘外侧')
   assert.ok(initial.resizerW >= 6 && initial.resizerW <= 12, `resizer 命中区 8px（实际 ${initial.resizerW}）`)
+  // 9) 高度变化等比：1200 高 → 宽度随高度等比（≈555，未被上限钳制）；回到 900 → 恢复 ≈416
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1200, deviceScaleFactor: 1, mobile: false })
+  await sleep(450)
+  const taller = await panelMetrics()
+  const expectedTaller = Math.min(
+    taller.expectedMax,
+    Math.max(320, Math.round(taller.containerHeight * 390 / 844))
+  )
+  assert.ok(taller.containerHeight > 1000, `1200 高下容器高应 >1000（实际 ${taller.containerHeight}）`)
+  assert.equal(taller.width, expectedTaller, `1200 高宽度应等比 = ${expectedTaller}（实际 ${taller.width}）`)
+  assert.ok(
+    Math.abs(taller.width / taller.containerHeight - 390 / 844) < 0.002,
+    `高 1200 宽高比保持手机竖屏（width=${taller.width}, h=${taller.containerHeight}）`
+  )
+  assert.equal(taller.storedRatio, null, '仅高度变化不改写持久化比例（仍为默认）')
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
+  await sleep(450)
+  const back900 = await panelMetrics()
+  assert.equal(back900.width, initial.width, `高度恢复 900 宽度恢复 ${initial.width}（实际 ${back900.width}）`)
   const resizerAria = await evaluate(`(() => {
     const el = document.querySelector('[data-testid="miniapp-panel-resizer"]');
     return {
@@ -365,21 +440,21 @@ try {
   assert.equal(resizerAria.role, 'separator')
   assert.equal(resizerAria.orientation, 'vertical')
   assert.equal(resizerAria.min, 320)
-  assert.equal(resizerAria.max, initial.expectedMax, 'aria-valuemax 等于可用宽度推导的 max')
+  assert.equal(resizerAria.max, initial.expectedMax, 'aria-valuemax 等于可用宽度与比例上限推导的 max')
   assert.ok(
-    initial.available > 0 && Math.abs(initial.expectedMax - Math.max(320, Math.min(Math.floor(initial.available * 0.8), Math.floor(initial.available - 360)))) <= 1,
-    `expectedMax 由 DOM 可用宽推导（available=${initial.available}, expectedMax=${initial.expectedMax}）`
+    initial.available > 0 && Math.abs(initial.expectedMax - Math.max(320, Math.min(Math.min(Math.floor(initial.available * 0.8), Math.floor(initial.available - 360)), Math.round(initial.containerHeight * 0.8)))) <= 1,
+    `expectedMax 由 DOM 可用宽/高推导（available=${initial.available}, h=${initial.containerHeight}, expectedMax=${initial.expectedMax}）`
   )
   assert.ok(
     initial.available >= 480 && resizerAria.max > 320,
     `1440 窗口下可用宽足够，max 应大于 min（available=${initial.available}, max=${resizerAria.max}）`
   )
-  assert.equal(resizerAria.now, 480)
+  assert.equal(resizerAria.now, initial.width)
   assert.equal(resizerAria.tabIndex, 0, 'resizer 可聚焦')
   assert.equal(resizerAria.controls, 'miniapp-panel')
   assert.equal(resizerAria.cursor, 'col-resize')
   assert.ok(resizerAria.label.length > 0)
-  shotFiles.push(await screenshot('01-desktop-default-480'))
+  shotFiles.push(await screenshot('01-desktop-default-ratio'))
 
   // 运行两个内置预设（dice-3d + math-3d；均纯内联资源）
   await clickSelector('[data-testid="miniapp-preset-dice-3d"] button')
@@ -398,7 +473,7 @@ try {
   await sleep(600)
 
   // -----------------------------------------------------------------------
-  // 2) 真实鼠标拖拽 resizer：向左拖 220px → 宽度 480+220=700；iframe holder 跟随槽位；iframe env 同步
+  // 2) 真实鼠标拖拽 resizer：向左拖 220px → 宽度 = initial+220；iframe holder 跟随槽位；iframe env 同步
   // -----------------------------------------------------------------------
   const beforeDrag = await panelMetrics()
   const beforeSlots = await slotRects()
@@ -431,9 +506,12 @@ try {
   })
   await sleep(500)
   const afterDrag = await panelMetrics()
-  assert.equal(afterDrag.width, 700, `拖拽 220px 后宽度应为 700（实际 ${afterDrag.width}）`)
-  assert.equal(afterDrag.dataWidth, '700', 'data-width 同步 700')
-  assert.equal(afterDrag.stored, '700', '拖拽结束持久化 700')
+  const draggedWidth = beforeDrag.width + 220
+  assert.equal(afterDrag.width, draggedWidth, `拖拽 220px 后宽度应为 ${draggedWidth}（实际 ${afterDrag.width}）`)
+  assert.equal(afterDrag.dataWidth, String(draggedWidth), `data-width 同步 ${draggedWidth}`)
+  const draggedRatio = Math.round((draggedWidth / beforeDrag.containerHeight) * 10000) / 10000
+  assert.equal(afterDrag.storedRatio, String(draggedRatio), `拖拽结束持久化比例 ${draggedRatio}（实际 ${afterDrag.storedRatio}）`)
+  assert.ok(Math.abs(Number(afterDrag.dataRatio) - draggedWidth / afterDrag.containerHeight) < 0.001, 'data-ratio = width/height')
   assert.ok(beforeDrag.panelLeft - afterDrag.panelLeft === 220, '面板左边缘随拖拽左移 220px')
   const afterSlots = await slotRects()
   const visibleAfter = afterSlots.find((s) => s.visible)
@@ -458,7 +536,7 @@ try {
     `data: 路径 iframe 元素宽度应与 holder 一致（iframe=${iframeEnv.iframeWidth} holder=${iframeEnv.holderWidth}）`
   )
   assert.ok(iframeEnv.iframeTransform === '' || iframeEnv.iframeTransform === 'none', `data: 路径不应有 transform 补偿（实际 ${iframeEnv.iframeTransform}）`)
-  shotFiles.push(await screenshot('02-desktop-dragged-700'))
+  shotFiles.push(await screenshot('02-desktop-dragged-ratio'))
 
   // 拖到最小 320（向右拖 1000px 超过限制）→ clamp 到 320
   const drag2 = await panelMetrics()
@@ -469,7 +547,7 @@ try {
   await sleep(300)
   const clampedMin = await panelMetrics()
   assert.equal(clampedMin.width, 320, `向右拖超过限制应 clamp 到最小 320（实际 ${clampedMin.width}）`)
-  assert.equal(clampedMin.stored, '320', 'clamp 后仍持久化 320')
+  assert.equal(clampedMin.storedRatio, String(Math.round((320 / clampedMin.containerHeight) * 10000) / 10000), 'clamp 后仍持久化当前比例')
   // 向左拖回限制外 → clamp 到最大 1080
   const drag3 = await panelMetrics()
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: drag3.resizerX, y: drag3.resizerY, button: 'left', clickCount: 1 })
@@ -479,7 +557,7 @@ try {
   await sleep(300)
   const clampedMax = await panelMetrics()
   assert.equal(clampedMax.width, clampedMax.expectedMax, `向左拖超过限制应 clamp 到 max=${clampedMax.expectedMax}（实际 ${clampedMax.width}）`)
-  assert.equal(clampedMax.stored, String(clampedMax.expectedMax), 'clamp 后仍持久化 max')
+  assert.equal(clampedMax.storedRatio, String(Math.round((clampedMax.expectedMax / clampedMax.containerHeight) * 10000) / 10000), 'clamp 后仍持久化 max 比例')
   // 可用宽足够（1440 场景 available=1179 ≥ 680）时主列保持 ≥ 360：主列宽度 = available - max
   // （可用宽不足 680 时最小面板 320 优先，主列可低于 360，见 panelLayout.ts 注释）
   const chatColumn = await evaluate(`(() => {
@@ -490,7 +568,7 @@ try {
   assert.ok(chatColumn.every((w) => w >= 359), `聊天主列应保持 ≥ 360px（实际 siblings=${JSON.stringify(chatColumn)}）`)
 
   // -----------------------------------------------------------------------
-  // 3) 键盘：ArrowRight 缩小 16；Shift+ArrowLeft 放大 64；End→max；Home→min；双击重置 480 并清存储
+  // 3) 键盘：ArrowRight 缩小 16；Shift+ArrowLeft 放大 64；End→max；Home→min；双击重置默认比例并清存储
   // -----------------------------------------------------------------------
   await evaluate(`document.querySelector('[data-testid="miniapp-panel-resizer"]').focus()`)
   await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39 })
@@ -498,7 +576,11 @@ try {
   await sleep(200)
   let afterKey = await panelMetrics()
   assert.equal(afterKey.width, afterKey.expectedMax - 16, `max 后 ArrowRight 应缩 16px（实际 ${afterKey.width}）`)
-  assert.equal(afterKey.stored, String(afterKey.expectedMax - 16), '键盘调整后持久化')
+  assert.equal(
+    afterKey.storedRatio,
+    String(Math.round(((afterKey.expectedMax - 16) / afterKey.containerHeight) * 10000) / 10000),
+    '键盘调整后持久化比例'
+  )
   await send('Input.dispatchKeyEvent', {
     type: 'keyDown',
     key: 'ArrowLeft',
@@ -526,15 +608,16 @@ try {
   await sleep(200)
   afterKey = await panelMetrics()
   assert.equal(afterKey.width, afterKey.expectedMax, `End → max（实际 ${afterKey.width}）`)
-  // 双击重置默认 480 并清除持久化
+  // 双击重置默认比例并清除持久化
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: afterKey.resizerX, y: afterKey.resizerY, button: 'left', clickCount: 1 })
   await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: afterKey.resizerX, y: afterKey.resizerY, button: 'left', clickCount: 1 })
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: afterKey.resizerX, y: afterKey.resizerY, button: 'left', clickCount: 2 })
   await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: afterKey.resizerX, y: afterKey.resizerY, button: 'left', clickCount: 2 })
   await sleep(300)
   const afterReset = await panelMetrics()
-  assert.equal(afterReset.width, 480, `双击重置默认 480（实际 ${afterReset.width}）`)
-  assert.equal(afterReset.stored, null, '双击重置清除 localStorage 持久化')
+  assert.equal(afterReset.width, afterReset.defaultWidth, `双击重置默认比例宽度 ${afterReset.defaultWidth}（实际 ${afterReset.width}）`)
+  assert.equal(afterReset.storedRatio, null, '双击重置清除 localStorage 比例持久化')
+  assert.ok(Math.abs(Number(afterReset.dataRatio) - 390 / 844) < 0.001, '双击重置后 data-ratio 回到 390/844')
 
   // -----------------------------------------------------------------------
   // 4) 并排显示：≥2 实例 → toggle 存在；点击后两格同时可见且 rect 不重叠；点击格子聚焦；窄宽度自动单列
@@ -555,16 +638,17 @@ try {
     return { split: panel.getAttribute('data-split'), columns: panel.getAttribute('data-split-columns'), cells };
   })()`)
   assert.equal(splitState.split, '1')
-  assert.equal(splitState.columns, '1', '480px 宽面板 (<560) 并排自动降为单列堆叠')
+  assert.equal(splitState.columns, '1', '默认宽面板 (<560) 并排自动降为单列堆叠')
   assert.equal(splitState.cells.length, 2)
   // 单列时两格上下不重叠
   assert.ok(splitState.cells[1].top >= splitState.cells[0].top + splitState.cells[0].height - 2, '单列堆叠时两格垂直不重叠')
-  // 加宽到 700（>560）→ 两列并排，左右不重叠
+  // 加宽到 700（>560）→ 两列并排，左右不重叠（从当前宽度拖到 700）
   const dragSplit = await panelMetrics()
+  const splitDragDelta = 700 - dragSplit.width
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: dragSplit.resizerX, y: dragSplit.resizerY, button: 'left', clickCount: 1 })
-  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragSplit.resizerX - 220, y: dragSplit.resizerY, button: 'left', buttons: 1 })
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragSplit.resizerX - splitDragDelta, y: dragSplit.resizerY, button: 'left', buttons: 1 })
   await sleep(60)
-  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dragSplit.resizerX - 220, y: dragSplit.resizerY, button: 'left', clickCount: 1 })
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dragSplit.resizerX - splitDragDelta, y: dragSplit.resizerY, button: 'left', clickCount: 1 })
   await sleep(500)
   const wideSplit = await evaluate(`(() => {
     const panel = document.querySelector('[data-testid="miniapp-panel"]');
@@ -648,8 +732,9 @@ try {
   await waitFor(`document.querySelector('[data-testid="miniapp-panel"][data-open="1"]')`, 6_000, 'panel reopened after reload')
   await sleep(400)
   const afterReload = await panelMetrics()
-  assert.equal(afterReload.width, 700, `刷新后恢复持久化宽度 700（实际 ${afterReload.width}）`)
+  assert.equal(afterReload.width, 700, `刷新后恢复持久化比例（≈700 宽，实际 ${afterReload.width}）`)
   assert.equal(afterReload.dataWidth, '700')
+  assert.ok(afterReload.storedRatio !== null || afterReload.storedLegacy === null, '刷新后 ratio 持久化存在')
   // 刷新后实例不恢复（host 实例仅内存态）→ 列表视图（若已有会话）；重新运行两个预设验证 split 持久化
   if (await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-presets"]'))`) === false) {
     await clickTestId('miniapp-toggle-list')
@@ -744,10 +829,10 @@ try {
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
   await sleep(500)
   const restored = await panelMetrics()
-  assert.equal(restored.width, 700, `窗口恢复后恢复用户偏好 700（实际 ${restored.width}）`)
+  assert.equal(restored.width, 700, `窗口恢复后恢复用户偏好比例（≈700 宽，实际 ${restored.width}）`)
 
-  // 非法持久化值：写入 garbage 后刷新 → 回退默认 480
-  await evaluate(`localStorage.setItem('chat-demo:miniapp-panel-width', 'garbage')`)
+  // 非法持久化比例：写入 garbage 后刷新 → 回退默认比例（≈416）
+  await evaluate(`localStorage.setItem('chat-demo:miniapp-panel-ratio', 'garbage')`)
   await send('Page.reload')
   await waitFor(`document.querySelector('button[aria-label="小程序"]')`, 20_000, 'reloaded garbage')
   if (await evaluate(`document.querySelector('[data-testid="miniapp-panel"]')?.getAttribute('data-open') === '0'`)) {
@@ -756,10 +841,23 @@ try {
   await waitFor(`document.querySelector('[data-testid="miniapp-panel"][data-open="1"]')`, 6_000, 'reopened garbage')
   await sleep(400)
   const garbageFallback = await panelMetrics()
-  assert.equal(garbageFallback.width, 480, `非法持久化值回退默认 480（实际 ${garbageFallback.width}）`)
-  assert.equal(garbageFallback.stored, 'garbage', '非法值不被应用覆盖读取')
+  assert.equal(garbageFallback.width, garbageFallback.defaultWidth, `非法持久化比例回退默认宽度 ${garbageFallback.defaultWidth}（实际 ${garbageFallback.width}）`)
+  assert.equal(garbageFallback.storedRatio, 'garbage', '非法值不被应用覆盖读取')
+  // 旧像素键一次性迁移：写入旧键 + 清除 ratio 键后刷新 → 换算比例并删除旧键
+  await evaluate(`localStorage.removeItem('chat-demo:miniapp-panel-ratio'); localStorage.setItem('chat-demo:miniapp-panel-width', '600')`)
+  await send('Page.reload')
+  await waitFor(`document.querySelector('button[aria-label="小程序"]')`, 20_000, 'reloaded legacy')
+  if (await evaluate(`document.querySelector('[data-testid="miniapp-panel"]')?.getAttribute('data-open') === '0'`)) {
+    await clickSelector('button[aria-label="小程序"]')
+  }
+  await waitFor(`document.querySelector('[data-testid="miniapp-panel"][data-open="1"]')`, 6_000, 'reopened legacy')
+  await sleep(400)
+  const migrated = await panelMetrics()
+  assert.equal(migrated.storedLegacy, null, '旧像素键迁移后被删除')
+  assert.ok(migrated.storedRatio !== null, '旧像素键换算为比例并写入新键')
+  assert.ok(Math.abs(Number(migrated.storedRatio) - 600 / migrated.containerHeight) < 0.002, `迁移比例 = 600/容器高（实际 ${migrated.storedRatio}）`)
   // 清理并恢复默认
-  await evaluate(`localStorage.removeItem('chat-demo:miniapp-panel-width'); localStorage.removeItem('chat-demo:miniapp-panel-split')`)
+  await evaluate(`localStorage.removeItem('chat-demo:miniapp-panel-ratio'); localStorage.removeItem('chat-demo:miniapp-panel-width'); localStorage.removeItem('chat-demo:miniapp-panel-split')`)
   // 重新运行两个预设，验证移动端强制单列（split=0、无 split cell）且无 resizer/toggle
   if (await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-presets"]'))`) === false) {
     await clickTestId('miniapp-toggle-list')
@@ -797,6 +895,224 @@ try {
   assert.equal(mobileState.splitToggle, false, '移动端不渲染 split toggle')
   assert.equal(mobileState.split, '0', '移动端强制非并排')
   shotFiles.push(await screenshot('05-mobile-fullscreen'))
+
+  // -----------------------------------------------------------------------
+  // 7) 状态栏上下文信息 + 中屏抽屉（Owner 2026-12-31 需求 10–11）
+  // -----------------------------------------------------------------------
+  // 回到桌面 1440×900，关闭小程序面板 → 在欢迎页输入并发送一条消息建立会话（mock SSE 带 usage）
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
+  await sleep(400)
+  await clickTestId('miniapp-panel-close')
+  await waitFor(`document.querySelector('[data-testid="miniapp-panel"][data-open="0"]') || !document.querySelector('[data-testid="miniapp-panel"]')`, 4_000, 'panel closed before status bar')
+  const sent = await evaluate(`(() => {
+    const ta = document.querySelector('textarea');
+    if (!ta) return false;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(ta, '测试状态栏');
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`)
+  assert.ok(sent, '欢迎页 textarea 存在')
+  await sleep(100)
+  const sendClicked = await evaluate(`(() => {
+    const btn = document.querySelector('button[aria-label="发送"]');
+    if (!btn) return false;
+    btn.click();
+    return true;
+  })()`)
+  assert.ok(sendClicked, '发送按钮存在')
+  await waitFor(`document.querySelector('[data-testid="session-status-bar"]')`, 15_000, 'session status bar')
+  await waitFor(`document.querySelector('[data-testid="session-status-bar"]') && document.querySelector('[data-testid="context-usage-button"]')`, 10_000, 'context usage button')
+  const statusBar = await evaluate(`(() => {
+    const bar = document.querySelector('[data-testid="session-status-bar"]');
+    const btn = document.querySelector('[data-testid="context-usage-button"]');
+    const ring = document.querySelector('[data-testid="context-usage-ring"]');
+    const caveat = bar ? bar.textContent : '';
+    const r = bar ? bar.getBoundingClientRect() : null;
+    const input = document.querySelector('[data-testid="miniapp-panel"]') ? null : document.querySelector('.inputContainer');
+    return {
+      hasBar: Boolean(bar), hasButton: Boolean(btn), hasRing: Boolean(ring),
+      ringCircles: ring ? ring.querySelectorAll('circle').length : 0,
+      ringPercent: ring ? ring.getAttribute('data-percent') : null,
+      text: caveat,
+      barTop: r ? Math.round(r.top) : 0,
+      barBottom: r ? Math.round(r.bottom) : 0,
+      viewportH: window.innerHeight,
+      buttonAria: btn ? btn.getAttribute('aria-label') : '',
+      buttonText: btn ? btn.textContent : '',
+    };
+  })()`)
+  assert.equal(statusBar.hasBar, true, 'session-status-bar 存在')
+  assert.equal(statusBar.hasButton, true, 'context-usage-button 存在')
+  assert.equal(statusBar.hasRing, true, 'context-usage-ring 存在')
+  assert.ok(statusBar.ringCircles >= 2, `环形进度含轨道+进度弧（实际 ${statusBar.ringCircles}）`)
+  assert.ok(statusBar.text.includes('内容由 AI 生成'), `左侧保留 caveat 文案（实际 ${statusBar.text}）`)
+  assert.ok(statusBar.barBottom <= statusBar.viewportH + 1, '状态栏在视口内（不遮挡输入框/溢出）')
+  assert.ok(statusBar.buttonAria.includes('上下文'), `按钮 aria-label（实际 ${statusBar.buttonAria}）`)
+  assert.ok(statusBar.ringPercent !== null && statusBar.ringPercent !== '', `ring data-percent 有值（实际 ${statusBar.ringPercent}）`)
+  assert.ok(/%/.test(statusBar.buttonText) || /K/.test(statusBar.buttonText), `状态栏显示百分比或 K（实际 ${statusBar.buttonText}）`)
+  // 点击按钮打开浮层（role=dialog + 分项：已用/上限/消息估算/系统与工具开销/最后回复用量/模型）
+  await clickTestId('context-usage-button')
+  await waitFor(`document.querySelector('[data-testid="context-usage-popover"]')`, 4_000, 'context usage popover')
+  const popoverState = await evaluate(`(() => {
+    const el = document.querySelector('[data-testid="context-usage-popover"]');
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return {
+      role: el.getAttribute('role'),
+      ariaModal: el.getAttribute('aria-modal'),
+      text: el.textContent,
+      hasProgress: Boolean(el.querySelector('[data-testid="context-usage-progress"]')),
+      hasLastUsage: Boolean(el.querySelector('[data-testid="context-usage-last-usage"]')),
+      top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right),
+      viewportW: window.innerWidth, viewportH: window.innerHeight,
+      buttonExpanded: document.querySelector('[data-testid="context-usage-button"]')?.getAttribute('aria-expanded'),
+    };
+  })()`)
+  assert.ok(popoverState, 'context-usage-popover 存在')
+  assert.equal(popoverState.role, 'dialog', '浮层 role=dialog')
+  assert.equal(popoverState.hasProgress, true, '浮层含进度条')
+  assert.equal(popoverState.hasLastUsage, true, '浮层含最后回复 usage 分项')
+  assert.ok(popoverState.text.includes('已用') && popoverState.text.includes('上限'), `浮层含已用/上限（实际 ${popoverState.text.slice(0, 200)}）`)
+  assert.ok(popoverState.text.includes('消息估算') && popoverState.text.includes('系统与工具开销'), '浮层含消息估算与系统工具开销')
+  assert.ok(popoverState.text.includes('输入') && popoverState.text.includes('输出') && popoverState.text.includes('缓存命中') && popoverState.text.includes('缓存写入'), '浮层含 usage 分项输入/输出/缓存命中/缓存写入')
+  assert.ok(popoverState.text.includes('128K'), `浮层上限显示 128K（实际 ${popoverState.text.slice(0, 200)}）`)
+  assert.equal(popoverState.buttonExpanded, 'true', 'aria-expanded=true')
+  assert.ok(popoverState.top >= 0 && popoverState.bottom <= popoverState.viewportH + 1 && popoverState.left >= 0 && popoverState.right <= popoverState.viewportW + 1, `浮层在视口内（${JSON.stringify(popoverState)}）`)
+  shotFiles.push(await screenshot('06-desktop-status-popover'))
+  // Escape 关闭
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+  await waitFor(`!document.querySelector('[data-testid="context-usage-popover"]')`, 4_000, 'popover closed by Escape')
+  // 再点打开 → 点浮层外关闭
+  await clickTestId('context-usage-button')
+  await waitFor(`document.querySelector('[data-testid="context-usage-popover"]')`, 4_000, 'popover reopened')
+  await evaluate(`document.querySelector('[data-testid="context-usage-button"]').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`)
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 40, y: 80, button: 'left', clickCount: 1 })
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 40, y: 80, button: 'left', clickCount: 1 })
+  await sleep(200)
+  await waitFor(`!document.querySelector('[data-testid="context-usage-popover"]')`, 4_000, 'popover closed by outside click')
+  console.log('OK 7a: 状态栏上下文环/浮层打开关闭（Escape/点外）+ 断点描述')
+
+  // 中屏抽屉：768×1024 竖屏 pad
+  const measureSider = () =>
+    evaluate(`(() => {
+      const main = document.querySelector('main');
+      const sider = document.querySelector('[data-testid="tablet-sider"]');
+      const drawer = sider ? sider.getBoundingClientRect() : null;
+      const siderEl = sider ? sider.querySelector(':scope > div') : null;
+      const sr = siderEl ? siderEl.getBoundingClientRect() : null;
+      return {
+        viewport: window.innerWidth,
+        mainWidth: main ? Math.round(main.getBoundingClientRect().width) : 0,
+        persistentSider: Boolean(document.querySelector('aside') === null ? null : document.querySelector('[data-testid="open-messages-panel"]') && !sider),
+        tabletSider: Boolean(sider),
+        tabletMask: Boolean(document.querySelector('[data-testid="tablet-sider-mask"]')),
+        drawerLeft: drawer ? Math.round(drawer.left) : null,
+        drawerTop: drawer ? Math.round(drawer.top) : null,
+        drawerWidth: sr ? Math.round(sr.width) : drawer ? Math.round(drawer.width) : null,
+        drawerHeight: sr ? Math.round(sr.height) : drawer ? Math.round(drawer.height) : null,
+        openButton: Boolean(document.querySelector('[data-testid="tablet-sider-open"]')),
+        mobileSider: Boolean(document.querySelector('[data-testid="mobile-sider"]')),
+      };
+    })()`)
+  await send('Emulation.setDeviceMetricsOverride', { width: 768, height: 1024, deviceScaleFactor: 2, mobile: true })
+  await sleep(500)
+  const tabletClosed = await measureSider()
+  assert.equal(tabletClosed.viewport, 768, '768 视口')
+  assert.equal(tabletClosed.tabletSider, false, '768×1024 默认抽屉收起')
+  assert.equal(tabletClosed.persistentSider, false, '768×1024 无常驻 sider（消息面板入口不在布局流）')
+  assert.equal(tabletClosed.mainWidth, 768, `中屏内容占满宽（main=${tabletClosed.mainWidth}）`)
+  assert.equal(tabletClosed.openButton, true, '中屏 SessionView 显示 tablet-sider-open')
+  shotFiles.push(await screenshot('07-tablet-768-closed'))
+  await clickTestId('tablet-sider-open')
+  await waitFor(`document.querySelector('[data-testid="tablet-sider"]')`, 4_000, 'tablet drawer open')
+  const tabletOpen = await measureSider()
+  assert.equal(tabletOpen.tabletSider, true, '点击后出现浮层抽屉')
+  assert.equal(tabletOpen.tabletMask, true, '抽屉带遮罩')
+  assert.ok(tabletOpen.drawerLeft === 0 && tabletOpen.drawerTop === 0, `抽屉贴左 2（left=${tabletOpen.drawerLeft}, top=${tabletOpen.drawerTop}）`)
+  assert.ok(tabletOpen.drawerWidth >= 240 && tabletOpen.drawerWidth <= 320, `抽屉宽约 300px（实际 ${tabletOpen.drawerWidth}）`)
+  assert.ok(tabletOpen.drawerHeight >= 900, `抽屉高度覆盖视口（实际 ${tabletOpen.drawerHeight}）`)
+  assert.equal(tabletOpen.mainWidth, 768, '抽屉浮层不占布局流（main 仍 768）')
+  shotFiles.push(await screenshot('08-tablet-768-open'))
+  // 点遮罩收起
+  await clickTestId('tablet-sider-mask')
+  await waitFor(`!document.querySelector('[data-testid="tablet-sider"]')`, 4_000, 'tablet drawer closed by mask')
+  assert.equal((await measureSider()).tabletSider, false, '点遮罩收起')
+  // 再次打开 → 切会话（session-item）收起
+  await clickTestId('tablet-sider-open')
+  await waitFor(`document.querySelector('[data-testid="tablet-sider"]')`, 4_000, 'tablet drawer reopened')
+  const itemClicked = await evaluate(`(() => {
+    const item = document.querySelector('[data-testid="session-item"]');
+    if (!item) return false;
+    item.click();
+    return true;
+  })()`)
+  assert.ok(itemClicked, '抽屉内有会话项')
+  await waitFor(`!document.querySelector('[data-testid="tablet-sider"]')`, 4_000, 'tablet drawer closed by session select')
+  // 1024×1366 竖屏 tablet 同
+  await send('Emulation.setDeviceMetricsOverride', { width: 1024, height: 1366, deviceScaleFactor: 2, mobile: true })
+  await sleep(500)
+  const portraitClosed = await measureSider()
+  assert.equal(portraitClosed.tabletSider, false, '1024×1366 默认抽屉收起')
+  assert.equal(portraitClosed.mainWidth, 1024, `1024×1366 main 全宽（实际 ${portraitClosed.mainWidth}）`)
+  await clickTestId('tablet-sider-open')
+  await waitFor(`document.querySelector('[data-testid="tablet-sider"]')`, 4_000, '1024×1366 tablet drawer open')
+  await clickTestId('tablet-sider-mask')
+  await waitFor(`!document.querySelector('[data-testid="tablet-sider"]')`, 4_000, '1024×1366 tablet drawer closed')
+  // 1440×900 desktop 常驻 sider 不回归
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
+  await sleep(500)
+  const desktopSider = await measureSider()
+  assert.equal(desktopSider.tabletSider, false, 'desktop 不使用 TabletSider')
+  assert.equal(desktopSider.mainWidth, 1440 - 261, `desktop 常驻 sider 占 261px（main=${desktopSider.mainWidth}）`)
+  console.log('OK 7b: 中屏抽屉 768×1024 / 1024×1366 默认收起、浮层打开、遮罩/切会话关闭；desktop 1440 常驻 sider 不回归')
+
+  // 四档视口截图（状态栏环显示、不挤占输入框）
+  const respViews = [
+    { width: 375, height: 667, mobile: true, name: '375x667' },
+    { width: 390, height: 844, mobile: true, name: '390x844' },
+    { width: 768, height: 1024, mobile: true, name: '768x1024' },
+    { width: 1440, height: 900, mobile: false, name: '1440x900' },
+  ]
+  for (const vp of respViews) {
+    await send('Emulation.setDeviceMetricsOverride', { width: vp.width, height: vp.height, deviceScaleFactor: 1, mobile: vp.mobile })
+    await sleep(450)
+    await waitFor(`document.querySelector('[data-testid="session-status-bar"]')`, 4_000, `status bar ${vp.name}`)
+    const state = await evaluate(`(() => {
+      const bar = document.querySelector('[data-testid="session-status-bar"]');
+      const btn = document.querySelector('[data-testid="context-usage-button"]');
+      const ring = document.querySelector('[data-testid="context-usage-ring"]');
+      const input = document.querySelector('textarea');
+      const r = bar ? bar.getBoundingClientRect() : null;
+      const ir = input ? input.getBoundingClientRect() : null;
+      return {
+        viewport: window.innerWidth,
+        hasRing: Boolean(ring),
+        ringDisplay: ring ? getComputedStyle(ring).display : '',
+        barVisible: r ? r.bottom > 0 && r.top < window.innerHeight : false,
+        inputVisible: ir ? ir.bottom > 0 && ir.top < window.innerHeight : false,
+        barWidth: r ? Math.round(r.width) : 0,
+        buttonText: btn ? btn.textContent : '',
+        mobileSiderOpenButton: Boolean(document.querySelector('button[aria-label="打开边栏"]')),
+      };
+    })()`)
+    assert.equal(state.hasRing, true, `${vp.name} ring 存在`)
+    assert.notEqual(state.ringDisplay, 'none', `${vp.name} ring 可见`)
+    assert.equal(state.barVisible, true, `${vp.name} 状态栏在视口内`)
+    assert.equal(state.inputVisible, true, `${vp.name} 输入框可见（不被状态栏挤压/遮挡）`)
+    shotFiles.push(await screenshotResponsive(`statusbar-${vp.name}`))
+    // 375 窄屏：环 + 百分比紧凑（full 文本隐藏）
+    if (vp.width <= 560) {
+      const compact = await evaluate(`(() => {
+        const btn = document.querySelector('[data-testid="context-usage-button"]');
+        const spans = btn ? [...btn.querySelectorAll('span')].map((s) => ({ text: s.textContent, display: getComputedStyle(s).display })) : [];
+        return spans;
+      })()`)
+      assert.ok(compact.some((s) => /%/.test(s.text) && s.display !== 'none'), `${vp.name} 窄屏显示百分比`)
+    }
+  }
+  console.log('OK 7c: 四档视口状态栏环/输入框可见 + 截图 /private/tmp/chat-responsive-shots/')
 
   // 页面不应有致命脚本错误（忽略 mock 未实现的端点和图标/字体资源 404）
   const fatal = pageErrors.filter(

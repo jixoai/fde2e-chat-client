@@ -51,6 +51,8 @@ export * as dbMock from '${root}/scripts/__hostchat-db-mock.ts'
 export * as idbMock from '${root}/scripts/__idb-mock.ts'
 export * as frameHost from '${root}/src/services/miniapp/frameHost.ts'
 export * as panelLayout from '${root}/src/components/miniapp/panelLayout.ts'
+export * as viewport from '${root}/src/app/viewport.ts'
+export * as contextUsage from '${root}/src/services/chat/contextUsage.ts'
 `
 )
 
@@ -120,7 +122,7 @@ globalThis.__API_ORIGIN__ = 'https://fde2e.test'
 globalThis.__CHAT_CONFIG_URL__ = ''
 
 const mod = requireProbe(path.join(outDir, 'probe.cjs'))
-const { chatStore, host, registry, runtime, bridge, miniappTools, manager, lintBridge, storage, config, hive, idbMock, frameHost, panelLayout } = mod
+const { chatStore, host, registry, runtime, bridge, miniappTools, manager, lintBridge, storage, config, hive, idbMock, frameHost, panelLayout, viewport, contextUsage } = mod
 void bridge
 void miniappTools
 void storage
@@ -1289,77 +1291,115 @@ const HTML_EDIT = `<!doctype html>
   console.log('OK 8: 截屏临时显示被隐藏的实例（默认/上次槽位尺寸、恢复隐藏、可见实例不动、ref-count 并发、失败恢复）')
 }
 
-// 9. 右侧面板布局：宽度 clamp/持久化/拖拽与键盘纯函数 + 并排列数 + 源码静态断言
+// 9. 右侧面板布局：比例驱动（ratio = 宽/高，默认手机竖屏 390/844）、持久化/迁移/拖拽键盘纯函数 + 源码静态断言
 // ===========================================================================
 {
-  // 8a. 默认宽度 min(480px, 42vw)，按可用宽度 clamp
-  assert.equal(panelLayout.defaultPanelWidth(1440, 1440), 480, '1440 viewport → 480')
-  assert.equal(panelLayout.defaultPanelWidth(1000, 1000), 420, '1000 viewport → 42vw=420')
-  assert.equal(panelLayout.defaultPanelWidth(1000, 700), 340, 'available 700 → max=min(560,340)=340')
-  // bounds：min 固定 320；max = min(80% 可用, 可用-360)
+  const { defaultPanelRatio, panelWidthForHeight, ratioFromWidth, clampPanelRatio, parseStoredPanelRatio, readStoredPanelRatio, writeStoredPanelRatio, clearStoredPanelRatio, PHONE_ASPECT, MINIAPP_PANEL_RATIO_KEY, MINIAPP_PANEL_WIDTH_KEY } = panelLayout
+  assert.ok(Math.abs(PHONE_ASPECT - 390 / 844) < 1e-12, 'PHONE_ASPECT = 390/844')
+  assert.ok(Math.abs(defaultPanelRatio() - 390 / 844) < 1e-12, 'defaultPanelRatio = 390/844')
+  // 9a. 默认宽度 = round(height × 390/844)，随高度等比（1440×900 内容高约 900）
+  assert.equal(panelLayout.defaultPanelWidth(1440, 1440, 900), 416, '900 高 → round(900*390/844)=416')
+  assert.equal(panelLayout.defaultPanelWidth(1440, 1440, 1200), 555, '1200 高 → round(1200*390/844)=555')
+  assert.equal(panelLayout.defaultPanelWidth(1440, 1440, 1800), 832, '1800 高 → round(1800*390/844)=832')
+  assert.equal(panelLayout.defaultPanelWidth(1440, 1440, 700), 323, '700 高 → round(700*390/844)=323 (≥320)')
+  assert.equal(panelLayout.defaultPanelWidth(1440, 1440, 600), 320, '600 高 → 277 被 min 320 钳制')
+  assert.equal(panelLayout.defaultPanelWidth(1440, 1440), 416, '缺省高度 900 → 416')
+  // 2 倍高度 → 2 倍宽度（比例恒定，取整误差 ≤1px）
+  const w900 = panelLayout.defaultPanelWidth(1440, 1440, 900)
+  const w1800 = panelLayout.defaultPanelWidth(1440, 1440, 1800)
+  assert.ok(Math.abs(w1800 - w900 * 2) <= 1, '2 倍高度 → 2 倍宽度（比例恒定）')
+  assert.equal(panelLayout.panelWidthForHeight(900, defaultPanelRatio()), 416)
+  assert.equal(panelLayout.defaultPanelWidth(1000, 700, 1000), 340, 'available 700 → 462 被 max=min(560,340)=340 钳制')
+  // bounds：min 固定 320；max = min(80% 可用, 可用-360)（口径不变）
   assert.deepEqual(panelLayout.resolvePanelBounds(1440), { min: 320, max: 1080 })
   assert.deepEqual(panelLayout.resolvePanelBounds(900), { min: 320, max: 540 })
   assert.deepEqual(panelLayout.resolvePanelBounds(700), { min: 320, max: 340 })
   assert.deepEqual(panelLayout.resolvePanelBounds(500), { min: 320, max: 320 }, 'narrow → max==min')
   assert.deepEqual(panelLayout.resolvePanelBounds(NaN), { min: 320, max: 320 }, 'invalid → fallback available 680 (min+main)')
-  // 口径（复核 P2-5）：可用宽 ≥ 680 时保证主列 ≥ 360（680 恰为边界：max=320 → main=360）；
-  // 可用宽不足 680 时最小面板 320 优先，主列可低于 360（539 → 主列约 219）
   assert.deepEqual(panelLayout.resolvePanelBounds(680), { min: 320, max: 320 }, 'available 680 boundary → max=320, main=360')
   assert.deepEqual(panelLayout.resolvePanelBounds(960), { min: 320, max: 600 }, 'available 960 → max=min(768,600)=600, main=360')
   assert.deepEqual(panelLayout.resolvePanelBounds(539), { min: 320, max: 320 }, 'available 539 (<680) → 320 min priority, main ~219 (<360)')
-  // clamp：低于最小 → 320；高于最大 → max；非有限 → 默认；±Infinity → min/max
-  assert.equal(panelLayout.clampPanelWidth(100, 1440, 1440), 320, 'below min clamps to 320')
-  assert.equal(panelLayout.clampPanelWidth(2000, 1440, 1440), 1080, 'above max clamps to 1080')
-  assert.equal(panelLayout.clampPanelWidth(640.4, 1440, 1440), 640, 'rounds to integer')
-  assert.equal(panelLayout.clampPanelWidth(NaN, 1440, 1440), 480, 'NaN → default 480')
-  assert.equal(panelLayout.clampPanelWidth(Number.POSITIVE_INFINITY, 1440, 1440), 1080, '+Inf → max')
-  assert.equal(panelLayout.clampPanelWidth(Number.NEGATIVE_INFINITY, 1440, 1440), 320, '-Inf → min')
-  // 8b. 持久化解析：合法值 clamp；空/非法/超大开销回退+clamp
-  assert.equal(panelLayout.parseStoredPanelWidth('600', 1440, 1440), 600)
-  assert.equal(panelLayout.parseStoredPanelWidth(' 600 ', 1440, 1440), 600, 'whitespace trimmed')
-  assert.equal(panelLayout.parseStoredPanelWidth('10', 1440, 1440), 320, 'too small clamps to 320')
-  assert.equal(panelLayout.parseStoredPanelWidth('99999', 1440, 1440), 1080, 'too large clamps to max')
-  assert.equal(panelLayout.parseStoredPanelWidth('abc', 1440, 1440), 480, 'garbage → default')
-  assert.equal(panelLayout.parseStoredPanelWidth('', 1440, 1440), 480, 'empty → default')
-  assert.equal(panelLayout.parseStoredPanelWidth(null, 1440, 1440), 480, 'missing → default')
-  assert.equal(panelLayout.parseStoredPanelWidth(undefined, 1440, 1440), 480, 'undefined → default')
-  assert.equal(panelLayout.parseStoredPanelWidth('NaN', 1440, 1440), 480, 'NaN string → default')
-  assert.equal(panelLayout.parseStoredPanelWidth('Infinity', 1440, 1440), 480, 'Infinity string → default')
-  // 8c. 读写 localStorage（探针 localStorage 垫片）
-  assert.equal(panelLayout.readStoredPanelWidth(1440, 1440), 480, 'unset → default')
-  panelLayout.writeStoredPanelWidth(720)
-  assert.equal(localStorage.getItem(panelLayout.MINIAPP_PANEL_WIDTH_KEY), '720', 'write persists string width')
-  assert.equal(panelLayout.readStoredPanelWidth(1440, 1440), 720, 'read returns persisted width')
-  assert.equal(panelLayout.readRawStoredPanelWidth(), 720, 'raw read returns persisted width')
-  localStorage.setItem(panelLayout.MINIAPP_PANEL_WIDTH_KEY, 'not-a-number')
-  assert.equal(panelLayout.readRawStoredPanelWidth(), null, 'raw read drops garbage (null)')
-  assert.equal(panelLayout.readStoredPanelWidth(1440, 1440), 480, 'garbage falls back to default 480')
-  localStorage.setItem(panelLayout.MINIAPP_PANEL_WIDTH_KEY, '50')
-  assert.equal(panelLayout.readRawStoredPanelWidth(), 320, 'raw read keeps min floor 320')
-  assert.equal(panelLayout.readStoredPanelWidth(1440, 1440), 320, 'stored below min clamps to 320')
-  panelLayout.clearStoredPanelWidth()
-  assert.equal(localStorage.getItem(panelLayout.MINIAPP_PANEL_WIDTH_KEY), null, 'clear removes key')
-  // 8d. 拖拽/键盘
-  // 面板在右侧，左边缘向左拖（clientX 减小）变宽
-  assert.equal(panelLayout.panelWidthForPointer(480, 1000, 900, 1440), 580, 'drag left 100 → +100')
-  assert.equal(panelLayout.panelWidthForPointer(480, 1000, 1100, 1440), 380, 'drag right 100 → -100')
-  assert.equal(panelLayout.panelWidthForPointer(480, 1000, 5000, 1440), 320, 'drag far right clamps to 320')
-  assert.equal(panelLayout.panelWidthForPointer(480, 1000, -5000, 1440), 1080, 'drag far left clamps to 1080')
-  assert.equal(panelLayout.adjustPanelWidthByKey(480, 'ArrowLeft', { availableWidth: 1440 }), 496)
-  assert.equal(panelLayout.adjustPanelWidthByKey(480, 'ArrowRight', { availableWidth: 1440 }), 464)
-  assert.equal(panelLayout.adjustPanelWidthByKey(480, 'ArrowLeft', { availableWidth: 1440, shift: true }), 544)
-  assert.equal(panelLayout.adjustPanelWidthByKey(320, 'ArrowRight', { availableWidth: 1440 }), 320, 'keyboard clamps min')
-  assert.equal(panelLayout.adjustPanelWidthByKey(1080, 'ArrowLeft', { availableWidth: 1440 }), 1080, 'keyboard clamps max')
-  assert.equal(panelLayout.adjustPanelWidthByKey(480, 'Home', { availableWidth: 1440 }), 320)
-  assert.equal(panelLayout.adjustPanelWidthByKey(480, 'End', { availableWidth: 1440 }), 1080)
-  assert.equal(panelLayout.adjustPanelWidthByKey(480, 'Enter', { availableWidth: 1440 }), null, 'unhandled key → null')
-  // 8e. 并排列数：移动端/单实例/窄面板 → 1；桌面 ≥2 且 ≥560 → 2
+  // 9b. clamp：低于最小 → 320；高于最大 → max；非有限 → 默认（416 @ 900 高）；±Infinity → min/max
+  assert.equal(panelLayout.clampPanelWidth(100, 1440, 1440, 900), 320, 'below min clamps to 320')
+  assert.equal(panelLayout.clampPanelWidth(2000, 1440, 1440, 900), 720, 'above ratio max (0.8×900=720) clamps to 720')
+  assert.equal(panelLayout.clampPanelWidth(2000, 1440, 1440, 1200), 960, 'height 1200 → ratio max 0.8×1200=960 (< bounds 1080)')
+  assert.equal(panelLayout.clampPanelWidth(640.4, 1440, 1440, 900), 640, 'rounds to integer')
+  assert.equal(panelLayout.clampPanelWidth(NaN, 1440, 1440, 900), 416, 'NaN → default 416 @900')
+  assert.equal(panelLayout.clampPanelWidth(Number.POSITIVE_INFINITY, 1440, 1440, 900), 720, '+Inf → max (ratio capped)')
+  assert.equal(panelLayout.clampPanelWidth(Number.NEGATIVE_INFINITY, 1440, 1440, 900), 320, '-Inf → min')
+  // 9c. ratio 换算与 clamp
+  assert.ok(Math.abs(ratioFromWidth(416, 900) - 416 / 900) < 1e-12, 'ratioFromWidth = width/height')
+  assert.equal(ratioFromWidth(NaN, 900), defaultPanelRatio(), 'invalid width → default ratio')
+  assert.equal(ratioFromWidth(600, 0), defaultPanelRatio(), 'invalid height → default ratio')
+  assert.ok(Math.abs(clampPanelRatio(1.2, 1440, 900) - 0.8) < 1e-12, 'ratio above 80% caps at 0.8 (720px)')
+  assert.ok(Math.abs(clampPanelRatio(0.1, 1440, 900) - 320 / 900) < 1e-12, 'tiny ratio clamps to min width 320')
+  assert.equal(clampPanelRatio(NaN, 1440, 900), defaultPanelRatio(), 'garbage ratio → default')
+  assert.ok(Math.abs(clampPanelRatio(0.7, 1440, 900) - 0.7) < 1e-12, 'in-range ratio keeps value')
+  // 9d. parseStoredPanelRatio：合法值保留（上限 0.8）；空/非法回退默认
+  assert.equal(parseStoredPanelRatio('0.6'), 0.6)
+  assert.equal(parseStoredPanelRatio(' 0.5 '), 0.5, 'whitespace trimmed')
+  assert.equal(parseStoredPanelRatio('0.9'), 0.8, 'above 80% caps')
+  assert.equal(parseStoredPanelRatio('abc'), defaultPanelRatio(), 'garbage → default')
+  assert.equal(parseStoredPanelRatio(''), defaultPanelRatio(), 'empty → default')
+  assert.equal(parseStoredPanelRatio(null), defaultPanelRatio(), 'missing → default')
+  assert.equal(parseStoredPanelRatio(undefined), defaultPanelRatio(), 'undefined → default')
+  assert.equal(parseStoredPanelRatio('NaN'), defaultPanelRatio(), 'NaN string → default')
+  assert.equal(parseStoredPanelRatio('Infinity'), defaultPanelRatio(), 'Infinity string → default')
+  assert.equal(parseStoredPanelRatio('-0.5'), defaultPanelRatio(), 'negative → default')
+  assert.equal(parseStoredPanelRatio('0'), defaultPanelRatio(), 'zero → default')
+  // 9e. 读写 localStorage（比例键）
+  localStorage.clear()
+  assert.equal(readStoredPanelRatio(900), null, 'unset → null (caller uses default)')
+  writeStoredPanelRatio(416 / 900)
+  assert.equal(localStorage.getItem(MINIAPP_PANEL_RATIO_KEY), '0.4622', 'write persists ratio rounded to 4 decimals')
+  assert.ok(Math.abs(readStoredPanelRatio(900) - 0.4622) < 1e-12, 'read returns persisted ratio')
+  writeStoredPanelRatio(0.77777)
+  assert.equal(localStorage.getItem(MINIAPP_PANEL_RATIO_KEY), '0.7778', 'ratio persisted 4 decimals')
+  writeStoredPanelRatio(5)
+  assert.equal(localStorage.getItem(MINIAPP_PANEL_RATIO_KEY), '0.8', 'write caps at 80%')
+  writeStoredPanelRatio(NaN)
+  assert.equal(localStorage.getItem(MINIAPP_PANEL_RATIO_KEY), '0.8', 'invalid write ignored')
+  clearStoredPanelRatio()
+  assert.equal(localStorage.getItem(MINIAPP_PANEL_RATIO_KEY), null, 'clear removes ratio key')
+  // 9f. 旧像素键一次性迁移：换算 ratio(width/height) 写入并删除旧键
+  localStorage.clear()
+  localStorage.setItem(MINIAPP_PANEL_WIDTH_KEY, '600')
+  assert.equal(readStoredPanelRatio(900), 0.6667, 'legacy width 600 @900h → ratio 0.6667')
+  assert.equal(localStorage.getItem(MINIAPP_PANEL_RATIO_KEY), '0.6667', 'migrated ratio persisted')
+  assert.equal(localStorage.getItem(MINIAPP_PANEL_WIDTH_KEY), null, 'legacy key removed after migration')
+  assert.equal(readStoredPanelRatio(1200), 0.6667, 'subsequent read uses ratio key (not legacy)')
+  // 旧键非法 → 丢弃并清理
+  localStorage.clear()
+  localStorage.setItem(MINIAPP_PANEL_WIDTH_KEY, 'garbage')
+  assert.equal(readStoredPanelRatio(900), null, 'garbage legacy width → null')
+  assert.equal(localStorage.getItem(MINIAPP_PANEL_WIDTH_KEY), null, 'garbage legacy key cleaned')
+  // ratio 键优先（不读旧键）
+  localStorage.clear()
+  localStorage.setItem(MINIAPP_PANEL_RATIO_KEY, '0.5')
+  localStorage.setItem(MINIAPP_PANEL_WIDTH_KEY, '600')
+  assert.equal(readStoredPanelRatio(900), 0.5, 'ratio key takes precedence')
+  localStorage.clear()
+  // 9g. 拖拽/键盘（按当前高度 clamp）
+  assert.equal(panelLayout.panelWidthForPointer(416, 1000, 900, 1440, 900), 516, 'drag left 100 → +100')
+  assert.equal(panelLayout.panelWidthForPointer(416, 1000, 1100, 1440, 900), 320, 'drag right 100 → 316 clamps to 320')
+  assert.equal(panelLayout.panelWidthForPointer(416, 1000, 5000, 1440, 900), 320, 'drag far right clamps to 320')
+  assert.equal(panelLayout.panelWidthForPointer(416, 1000, -5000, 1440, 900), 720, 'drag far left clamps to ratio max 720')
+  assert.equal(panelLayout.adjustPanelWidthByKey(416, 'ArrowLeft', { availableWidth: 1440, height: 900 }), 432)
+  assert.equal(panelLayout.adjustPanelWidthByKey(416, 'ArrowRight', { availableWidth: 1440, height: 900 }), 400)
+  assert.equal(panelLayout.adjustPanelWidthByKey(416, 'ArrowLeft', { availableWidth: 1440, shift: true, height: 900 }), 480)
+  assert.equal(panelLayout.adjustPanelWidthByKey(320, 'ArrowRight', { availableWidth: 1440, height: 900 }), 320, 'keyboard clamps min')
+  assert.equal(panelLayout.adjustPanelWidthByKey(720, 'ArrowLeft', { availableWidth: 1440, height: 900 }), 720, 'keyboard clamps max')
+  assert.equal(panelLayout.adjustPanelWidthByKey(416, 'Home', { availableWidth: 1440, height: 900 }), 320)
+  assert.equal(panelLayout.adjustPanelWidthByKey(416, 'End', { availableWidth: 1440, height: 900 }), 720)
+  assert.equal(panelLayout.adjustPanelWidthByKey(416, 'Enter', { availableWidth: 1440, height: 900 }), null, 'unhandled key → null')
+  // 9h. 并排列数：移动端/单实例/窄面板 → 1；桌面 ≥2 且 ≥560 → 2
   assert.equal(panelLayout.splitColumnCount(2, 720, false), 2)
   assert.equal(panelLayout.splitColumnCount(4, 720, false), 2)
   assert.equal(panelLayout.splitColumnCount(2, 559, false), 1, 'below split threshold → single column')
   assert.equal(panelLayout.splitColumnCount(1, 720, false), 1, 'one instance → single column')
   assert.equal(panelLayout.splitColumnCount(2, 720, true), 1, 'mobile → single column')
   // split 持久化
+  localStorage.clear()
   assert.equal(panelLayout.readStoredSplit(), false, 'split default off')
   panelLayout.writeStoredSplit(true)
   assert.equal(localStorage.getItem(panelLayout.MINIAPP_PANEL_SPLIT_KEY), '1')
@@ -1368,7 +1408,7 @@ const HTML_EDIT = `<!doctype html>
   assert.equal(localStorage.getItem(panelLayout.MINIAPP_PANEL_SPLIT_KEY), null, 'split off removes key')
   assert.equal(panelLayout.readStoredSplit(), false)
 
-  // 8f. 源码静态断言：resizer / 并排 / 移动端不渲染 / 槽位跟随
+  // 9i. 源码静态断言：ratio 驱动 / resizer / 并排 / 移动端不渲染 / 槽位跟随
   const panel = readFileSync(path.join(root, 'src/components/miniapp/MiniAppPanel.tsx'), 'utf8')
   const panelCss = readFileSync(path.join(root, 'src/components/miniapp/MiniAppPanel.module.css'), 'utf8')
   for (const id of [
@@ -1387,12 +1427,14 @@ const HTML_EDIT = `<!doctype html>
   }
   assert.ok(panel.includes('!isMobile && panelOpen ? (') && panel.includes('data-testid="miniapp-panel-resizer"'), 'resizer only rendered on desktop when open')
   assert.ok(panel.includes('onPointerDown') && panel.includes('setPointerCapture') && panel.includes('requestAnimationFrame'), 'pointer drag with capture + rAF throttle')
-  assert.ok(panel.includes('onDoubleClick={resetPanelWidth}') && panel.includes('clearStoredPanelWidth'), 'double click resets width + clears storage')
+  assert.ok(panel.includes('onDoubleClick={resetPanelWidth}') && panel.includes('clearStoredPanelRatio'), 'double click resets ratio + clears storage')
   assert.ok(panel.includes('onKeyDown={onResizerKeyDown}') && panel.includes('adjustPanelWidthByKey'), 'keyboard accessible resize')
   assert.ok(panel.includes("style={\n        isMobile"), 'desktop width applied as inline style only when not mobile')
-  assert.ok(panel.includes('data-width=') && panel.includes('data-split=') && panel.includes('data-split-columns='), 'panel exposes width/split data attributes for probes')
+  assert.ok(panel.includes('data-width=') && panel.includes('data-ratio=') && panel.includes('data-split=') && panel.includes('data-split-columns='), 'panel exposes width/ratio/split data attributes for probes')
   assert.ok(panel.includes('scheduleFrameLayerSync()'), 'panel width change triggers frame layer sync fallback')
-  assert.ok(panel.includes('readRawStoredPanelWidth') && panel.includes('writeStoredPanelWidth'), 'width persistence wired into panel')
+  assert.ok(panel.includes('readStoredPanelRatio') && panel.includes('writeStoredPanelRatio'), 'ratio persistence wired into panel')
+  assert.ok(panel.includes('ratioFromWidth(') && panel.includes('panelWidthForHeight('), 'panel width derived from ratio × height')
+  assert.ok(panel.includes('height: number') && panel.includes('readPanelLayoutMetrics'), 'readPanelLayoutMetrics includes height')
   assert.ok(panel.includes('writeStoredSplit') && panel.includes('readStoredSplit'), 'split persistence wired into panel')
   assert.ok(panel.includes('splitColumnCount(') && panel.includes('MINIAPP_PANEL_SPLIT_MIN_WIDE') === false, 'split columns derived via pure helper')
   assert.ok(panel.includes('isMobile && styles.mobile'), 'mobile full-screen class kept')
@@ -1412,7 +1454,140 @@ const HTML_EDIT = `<!doctype html>
   for (const key of ['miniAppResizePanel', 'miniAppPanelWidthValue', 'miniAppSplitView', 'miniAppSingleView', 'miniAppFocus']) {
     assert.ok(zh.includes(`${key}:`) && en.includes(`${key}:`), `i18n key ${key} in zh+en`)
   }
-  console.log('OK 9: 面板 resize/并排（clamp/持久化/拖拽/键盘纯函数 + 源码静态断言）')
+  console.log('OK 9: 面板比例布局（默认 390/844 × 高度等比、bounds/clamp、ratio 持久化与旧键迁移、拖拽/键盘纯函数 + 源码静态断言）')
+}
+
+// ===========================================================================
+// 10. 断点纯函数 / 中屏抽屉源码 / 上下文占用纯函数（Owner 2026-12-31 需求 10–11）
+// ===========================================================================
+{
+  // 10a. classifyViewport：mobile <768；tablet 768..1023 / 竖屏 pad (w<1200 && h>w)；desktop 其余
+  const { classifyViewport } = viewport
+  assert.equal(classifyViewport(375, 667), 'mobile')
+  assert.equal(classifyViewport(390, 844), 'mobile')
+  assert.equal(classifyViewport(767, 1024), 'mobile', '767 → mobile')
+  assert.equal(classifyViewport(768, 1024), 'tablet', '768×1024 竖屏 pad → tablet')
+  assert.equal(classifyViewport(820, 1180), 'tablet', '820×1180 竖屏 pad → tablet')
+  assert.equal(classifyViewport(1024, 1366), 'tablet', '1024×1366 竖屏 pad → tablet')
+  assert.equal(classifyViewport(1024, 768), 'desktop', '1024×768 横屏 → desktop')
+  assert.equal(classifyViewport(1440, 900), 'desktop')
+  assert.equal(classifyViewport(768, 500), 'tablet', '768 宽横屏/矮仍 tablet（宽度档位优先，设计文档口径）')
+  assert.equal(classifyViewport(1199, 900), 'desktop', 'w<1200 但横屏 → desktop')
+  assert.equal(classifyViewport(1100, 1300), 'tablet', 'w<1200 竖屏 → tablet')
+  assert.equal(classifyViewport(1200, 1600), 'desktop', 'w≥1200 → desktop')
+  assert.equal(classifyViewport(NaN, NaN), 'desktop', 'invalid dims fallback desktop')
+  // 10b. 中屏抽屉源码断言：App 仅 desktop 常驻 Sider；tablet 走 TabletSider 抽屉；菜单按钮与遮罩
+  const appSrc = readFileSync(path.join(root, 'src/app/App.tsx'), 'utf8')
+  const siderSrc = readFileSync(path.join(root, 'src/components/sider/Sider.tsx'), 'utf8')
+  const sessionViewSrc = readFileSync(path.join(root, 'src/components/session/SessionView.tsx'), 'utf8')
+  const viewportSrc = readFileSync(path.join(root, 'src/app/viewport.ts'), 'utf8')
+  assert.ok(viewportSrc.includes('useLayoutBreakpoint') && viewportSrc.includes('classifyViewport'), 'viewport exposes useLayoutBreakpoint + classifyViewport')
+  assert.ok(appSrc.includes("from './viewport.js'") && appSrc.includes('useLayoutBreakpoint'), 'App uses layout breakpoint')
+  assert.ok(appSrc.includes('isTablet ? (') && appSrc.includes('<TabletSider />') && appSrc.includes('<MobileSider />'), 'App renders TabletSider/MobileSider drawers')
+  assert.ok(/isTablet \?[\s\S]*?TabletSider[\s\S]*?siderCollapsed \? null : \([\s\S]*?<Sider \/>/.test(appSrc), 'tablet does not render persistent Sider/CollapsedSider')
+  assert.ok(appSrc.includes("breakpoint === 'desktop'"), 'siderCollapsed only effective on desktop')
+  assert.ok(appSrc.includes('useMobileViewport(isMobile)') && appSrc.includes('usePreventPageScroll(isMobile)'), 'mobile viewport/prevent scroll only mobile')
+  assert.ok(siderSrc.includes('export const TabletSider') && siderSrc.includes('data-testid="tablet-sider"') && siderSrc.includes('data-testid="tablet-sider-mask"'), 'TabletSider drawer + mask testids')
+  assert.ok(siderSrc.includes('data-testid="mobile-sider"') && siderSrc.includes('data-testid="mobile-sider-mask"'), 'MobileSider testids kept')
+  assert.ok(sessionViewSrc.includes('data-testid="tablet-sider-open"') && sessionViewSrc.includes('openMobileSider'), 'SessionView tablet menu button opens drawer')
+  assert.ok(sessionViewSrc.includes('<ContextStatusBar session={session} />'), 'SessionView mounts ContextStatusBar')
+  assert.ok(sessionViewSrc.includes("breakpoint === 'desktop'"), 'withCollapsedSider only desktop')
+  assert.ok(sessionViewSrc.includes('isMobile ? (') && sessionViewSrc.includes('<MobileHeader title={title} />'), 'MobileHeader only in mobile branch')
+  // 10c. computeContextUsage 纯函数
+  const cu = contextUsage.computeContextUsage
+  const emptySession = { id: 'empty', title: '', createdAt: 0, updatedAt: 0, messages: [], rootMessageId: null }
+  const emptyNone = cu(emptySession)
+  assert.equal(emptyNone.usedTokens, 0)
+  assert.equal(emptyNone.messagesTokens, 0)
+  assert.equal(emptyNone.overheadTokens, 0)
+  assert.equal(emptyNone.maxTokens, null)
+  assert.equal(emptyNone.percent, null)
+  assert.equal(emptyNone.messageCount, 0)
+  assert.equal(emptyNone.lastUsage, undefined)
+  const emptyWithMax = cu(emptySession, { maxContextTokens: 128000, overheadTokens: 50 })
+  assert.equal(emptyWithMax.usedTokens, 50, 'overhead only')
+  assert.equal(emptyWithMax.maxTokens, 128000)
+  assert.equal(emptyWithMax.percent, 0, 'round(50/128000*100)=0')
+  assert.equal(emptyWithMax.messageCount, 0)
+  // 简单用户消息：4 字符 → 2 tokens（2 chars/token）
+  const simpleSession = { ...emptySession, messages: [{ id: 'u1', role: 'user', content: 'abcd', files: [], createdAt: 1 }] }
+  const simple = cu(simpleSession, { overheadTokens: 100, maxContextTokens: 1000 })
+  assert.equal(simple.messagesTokens, 2, 'user "abcd" → ceil(4/2)=2')
+  assert.equal(simple.usedTokens, 102, 'used = messages + overhead')
+  assert.equal(simple.percent, 10, 'round(102/1000*100)=10')
+  assert.equal(simple.messageCount, 1)
+  // 空会话 / 无 maxTokens：percent null（UI 降级显示估算）
+  const noMax = cu(simpleSession, { overheadTokens: 100 })
+  assert.equal(noMax.maxTokens, null)
+  assert.equal(noMax.percent, null)
+  assert.equal(noMax.usedTokens, 102)
+  // 有 usage：最后一条 assistant usage 透出；percent 上限 100
+  const usageVal = { input_tokens: 120, cache_creation_input_tokens: 30, cache_read_input_tokens: 40, output_tokens: 25 }
+  const richSession = {
+    ...emptySession,
+    // 线性消息列表（未分支）：getVisibleMessages 直接返回 messages
+    rootMessageId: undefined,
+    messages: [
+      { id: 'u1', role: 'user', content: 'hello', files: [], createdAt: 1 },
+      {
+        id: 'a1',
+        role: 'assistant',
+        createdAt: 2,
+        model: 'mock-model',
+        prefix: false,
+        status: 'done',
+        stopReason: 'end_turn',
+        usage: usageVal,
+        blocks: [
+          { type: 'thinking', thinking: 'thinking hidden in request but not sent' },
+          { type: 'text', text: 'hi!' },
+          {
+            type: 'tool_use',
+            id: 't1',
+            name: 'html_snapshot',
+            input: { selector: '#x' },
+            result: 'ok',
+            status: 'done',
+          },
+        ],
+      },
+      { id: 'u2', role: 'user', content: 'next', files: [{ id: 'f1', name: 'a.png', size: 3, isImage: true, mimeType: 'image/png' }], createdAt: 3 },
+    ],
+  }
+  const rich = cu(richSession, { maxContextTokens: 200, overheadTokens: 10 })
+  assert.deepEqual(rich.lastUsage, usageVal, 'lastUsage = last assistant usage')
+  assert.equal(rich.messageCount, 3)
+  assert.equal(rich.usedTokens, rich.messagesTokens + 10)
+  assert.ok(rich.messagesTokens > 1600, 'image attachment counted at fixed tokens')
+  assert.equal(rich.percent, 100, 'percent capped at 100')
+  assert.equal(cu(richSession, { maxContextTokens: null }).percent, null)
+  assert.equal(cu(richSession, { maxContextTokens: 0 }).maxTokens, null, '0 maxContextTokens → null')
+  assert.ok(cu(richSession, { maxContextTokens: 100000 }).percent < 100)
+  // 10d. 静态：ContextStatusBar testids / 环 / 浮层 / 关闭行为 / i18n keys
+  const statusSrc = readFileSync(path.join(root, 'src/components/session/ContextStatusBar.tsx'), 'utf8')
+  const statusCss = readFileSync(path.join(root, 'src/components/session/ContextStatusBar.module.css'), 'utf8')
+  for (const id of ['session-status-bar', 'context-usage-button', 'context-usage-ring', 'context-usage-popover']) {
+    assert.ok(statusSrc.includes(`"${id}"`), `ContextStatusBar missing data-testid ${id}`)
+  }
+  assert.ok(statusSrc.includes("role=\"dialog\"") || statusSrc.includes('role="dialog"'), 'popover role=dialog')
+  assert.ok(statusSrc.includes('createPortal') && statusSrc.includes('aria-haspopup="dialog"'), 'popover via portal with aria-haspopup')
+  const anchoredSrc = readFileSync(path.join(root, 'src/components/base/anchored.ts'), 'utf8')
+  assert.ok(statusSrc.includes('useDismiss') && anchoredSrc.includes("event.key !== 'Escape'"), 'Escape/outside dismiss handled via useDismiss')
+  assert.ok(statusSrc.includes("t('contentCaveat')"), 'caveat text preserved')
+  assert.ok(statusSrc.includes('strokeDasharray'), 'ring progress arc via stroke-dasharray')
+  // 参考 ai-elements Context（Progress 结构）：进度条 + 已用/上限/分项；无 max 时降级显示「未知」
+  assert.ok(statusSrc.includes("data-testid=\"context-usage-progress\"") || statusSrc.includes('data-testid="context-usage-progress"'), 'popover includes progress bar')
+  assert.ok(statusSrc.includes("t('contextUsageMax')") && statusSrc.includes("t('contextUsageUnknown')"), 'popover shows max or unknown when unconfigured')
+  assert.ok(statusSrc.includes('toFixed(2)') && statusSrc.includes('RING_CIRCUMFERENCE'), 'ring arc computed from circumference')
+  assert.ok(statusSrc.includes("t('contextUsageCacheRead')") && statusSrc.includes("t('contextUsageInput')") && statusSrc.includes("t('contextUsageUnknown')"), 'popover rows use i18n keys')
+  assert.ok(statusCss.includes('--dsw-alias-'), 'status bar CSS uses theme tokens')
+  assert.ok(statusCss.includes('@media (max-width: 560px)'), 'narrow viewport hides full text')
+  const zhSrc = readFileSync(path.join(root, 'src/i18n/zh.ts'), 'utf8')
+  const enSrc = readFileSync(path.join(root, 'src/i18n/en.ts'), 'utf8')
+  for (const key of ['contextUsageTitle', 'contextUsageUsed', 'contextUsageMax', 'contextUsageUnknown', 'contextUsageMessages', 'contextUsageOverhead', 'contextUsageInput', 'contextUsageOutput', 'contextUsageCacheRead', 'contextUsageCacheWrite', 'contextUsageModel', 'contextUsageEstimateNote']) {
+    assert.ok(zhSrc.includes(`${key}:`) && enSrc.includes(`${key}:`), `i18n key ${key} in zh+en`)
+  }
+  console.log('OK 10: 断点 classifyViewport / 中屏抽屉源码 / 上下文占用 computeContextUsage（空会话/有 usage/无 max/图片固定 token/percent 上限）+ 状态栏静态断言')
 }
 
 console.log('PROBE PASS: miniapp-shell（env/screenshot 协议 + 编辑工具 + lint 自动返回 + iframe 白名单 + 移动端 shell 静态 + 截屏临时显示 + 面板 resize/并排）全部通过')

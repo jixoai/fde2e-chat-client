@@ -234,8 +234,35 @@ export const MobileSider = () => {
   }
   return (
     <>
-      <div className={styles.drawerMask} onClick={closeMobileSider} />
-      <div className={styles.drawer}>
+      <div
+        className={styles.drawerMask}
+        data-testid="mobile-sider-mask"
+        onClick={closeMobileSider}
+      />
+      <div className={styles.drawer} data-testid="mobile-sider">
+        <Sider mobile />
+      </div>
+    </>
+  )
+}
+
+/**
+ * 中屏（竖屏 pad）抽屉：复用 mobileSider 开合状态，默认收起；浮在内容之上不占布局流，
+ * 菜单按钮打开、点遮罩/切换会话/新对话收起。
+ */
+export const TabletSider = () => {
+  const open = useMobileSider((state) => state.open)
+  if (!open) {
+    return null
+  }
+  return (
+    <>
+      <div
+        className={styles.drawerMask}
+        data-testid="tablet-sider-mask"
+        onClick={closeMobileSider}
+      />
+      <div className={clsx(styles.drawer, styles.tabletDrawer)} data-testid="tablet-sider">
         <Sider mobile />
       </div>
     </>

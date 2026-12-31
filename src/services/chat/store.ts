@@ -37,7 +37,12 @@ import {
   type InlineFilePart,
 } from './reply.js'
 import { getFileViewType, isAcceptedExt, isImage, resolveMimeType } from '../attachments.js'
-import { buildTemperatureField, buildThinkingFields, trimMessagesForContext } from './context.js'
+import {
+  buildTemperatureField,
+  buildThinkingFields,
+  estimateTextTokens,
+  trimMessagesForContext,
+} from './context.js'
 import {
   loadCompactionConfig,
   markJobFailed,
@@ -2650,6 +2655,23 @@ export const runMiniAppNotice = async (
     return { ok: false, error: mapped.error, message: mapped.message, sessionId }
   }
   return { ok: true, sessionId, toolsCalled }
+}
+
+/**
+ * 上下文状态栏固定开销估算（系统提示词 + 当前工具定义 JSON，2 字符/token）：
+ * 供 SessionView/ContextStatusBar 计算 usedTokens 的 overheadTokens；不触发网络请求。
+ */
+export const estimateContextOverheadTokens = (sessionId?: string, search = false): number => {
+  initToolRegistry()
+  const config = getGatewayConfig()
+  const systemParts = [DEFAULT_SYSTEM_PROMPT]
+  if (config?.systemPrompt) {systemParts.push(config.systemPrompt)}
+  const miniAppContext = miniAppSystemContext(sessionId)
+  if (miniAppContext) {systemParts.push(miniAppContext)}
+  const system = systemParts.join('\n\n')
+  const tools = buildTools(search, sessionId)
+  const toolChars = tools.length > 0 ? JSON.stringify(tools).length : 0
+  return estimateTextTokens(system) + estimateTextTokens('x'.repeat(toolChars))
 }
 
 export { useRuntimeConfig, displayToolName }

@@ -66,3 +66,10 @@
     user-select: none;
   }
 }
+
+.tabletHeader {
+  position: absolute;
+  top: 12px;
+  left: 10px;
+  z-index: 15;
+}
