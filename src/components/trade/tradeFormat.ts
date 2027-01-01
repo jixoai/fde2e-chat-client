@@ -1,6 +1,7 @@
 /**
- * 交易 UI 展示辅助：状态/来源中文标签、时间格式化、商品 inputSchema 解析、
- * 订单输入/交付结果的人话摘要。所有金额统一按整数积分展示（文案「积分」）。
+ * 交易 UI 展示辅助：状态/来源中文标签、时间格式化、商品 inputSchema 解析与
+ * 数值对识别。所有金额统一按整数积分展示（文案「积分」）。
+ * 订单输入/发货结果的结构化展示见 orderDataModel/OrderDataView。
  */
 import type {
   TradeIntentKind,
@@ -170,26 +171,6 @@ export const formatJson = (data: unknown): string => {
   } catch {
     return String(data)
   }
-}
-
-/** 订单输入/交付结果的人话摘要（含「结果：x」便于 E2E 断言） */
-export const describeOrderData = (data: unknown): string => {
-  if (isRecord(data) && data.result !== undefined) {
-    const pair = readNumericPair(data)
-    const resultText =
-      typeof data.result === 'object' && data.result !== null
-        ? JSON.stringify(data.result)
-        : String(data.result)
-    if (pair) {
-      return `${resultText}（a=${pair.a}，b=${pair.b}，a+b=${pair.sum}）`
-    }
-    return resultText
-  }
-  const pair = readNumericPair(data)
-  if (pair) {
-    return `a=${pair.a}，b=${pair.b}，结果：${pair.sum}`
-  }
-  return formatJson(data)
 }
 
 export const orderCounterparty = (order: TradeOrderDTO, meId: string | null): string => {
