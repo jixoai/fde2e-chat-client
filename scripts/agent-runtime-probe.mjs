@@ -1938,7 +1938,7 @@ module.exports = {
 }
 
 // ---------------------------------------------------------------------------
-// 24. 每轮对话结束（done/stopped/error）后刷新已使用用量（POST /api/chat/points/refresh，2s 节流，失败静默）
+// 24. 每轮对话结束（done/stopped/error）后刷新余额与已使用（POST /api/chat/points/refresh，2s 节流，失败静默）
 // ---------------------------------------------------------------------------
 {
   // 预置已绑定 key（含 apiKey）与积分刷新 mock 计数
@@ -1971,7 +1971,7 @@ module.exports = {
   assert.equal(refreshCalls[0].method, 'POST', '刷新应为 POST')
   assert.equal(refreshCalls[0].auth, 'Bearer probe-token', '刷新应带 Bearer')
   const keyAfterDone = hive.useHiveSession.getState().key
-  assert.equal(keyAfterDone.balanceCents, 967, 'done 后 key 余额保持 967（refresh 只刷新已用）')
+  assert.equal(keyAfterDone.balanceCents, 967, 'done 后 key 余额按 refresh 返回回写（mock 为 967）')
   assert.equal(keyAfterDone.usedCents, 40, 'done 后 key 已用更新为 40')
   assert.equal(keyAfterDone.apiKey, 'probe-gateway-key', '刷新保留内存 apiKey')
   assert.equal(hive.availablePoints(keyAfterDone), 967, 'availablePoints 返回积分余额 967')
@@ -2031,7 +2031,7 @@ module.exports = {
   assert.equal(hive.getHiveToken(), 'probe-token', '刷新失败不改会话令牌')
   assert.equal(chat.getState().streaming[doneAgain.sessionId], undefined, '刷新失败不残留 streaming 状态')
   globalThis.fetch = prevFetch
-  console.log('OK 24: 每轮对话结束（done/stopped/error）触发节流刷新已使用 + 失败静默保留现值')
+  console.log('OK 24: 每轮对话结束（done/stopped/error）触发节流刷新余额/已使用 + 失败静默保留现值')
 }
 
 globalThis.fetch = baseFetch

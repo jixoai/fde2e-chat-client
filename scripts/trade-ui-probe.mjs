@@ -664,7 +664,7 @@ const assertEq = (actual, expected, label) => {
     assert.equal(refreshRequests[0].method, 'POST', '刷新应走 POST')
     assert.equal(refreshRequests[0].auth, 'Bearer tok-r1', '刷新必须带 Bearer')
     assert.equal(refreshed?.usedCents, 40, '返回 points 结构含 usedCents')
-    assert.equal(refreshed?.balanceCents, 967, '刷新返回余额（余额只由写路径改，refresh 仅刷新已用）')
+    assert.equal(refreshed?.balanceCents, 967, '刷新返回余额（按 Magpie costLeft 回写；此处 mock 余额不变）')
     const keyAfter = hive3.useHiveSession.getState().key
     assert.equal(keyAfter.usedCents, 40, 'key 元数据 usedCents 更新')
     assert.equal(keyAfter.balanceCents, 967, 'key 元数据 balanceCents（余额）保留')
