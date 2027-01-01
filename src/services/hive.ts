@@ -1059,6 +1059,39 @@ const pointsFromKey = (key: HiveKeyInfo | null): HivePoints | null => {
   }
 }
 
+/**
+ * 把积分快照（/api/chat/points/me、交易确认或刷新返回）同步到会话 Key 元数据，
+ * 让侧栏/账号弹窗（订阅 useHiveSession.key）与交易面板显示同一份剩余额度。
+ * 仅在已绑定专属 Key 时生效（避免把未绑定状态误标为 bound）；保留内存 apiKey。
+ */
+export const syncHivePointsMeta = (points: HivePointsSource | null | undefined): void => {
+  if (!points || !useHiveSession.getState().key?.bound) {
+    return
+  }
+  const hasFields =
+    typeof points.balanceCents === 'number' ||
+    typeof points.usedCents === 'number' ||
+    typeof points.remainingCents === 'number'
+  if (!hasFields) {
+    return
+  }
+  const record = points as HivePoints
+  setHiveKeyMeta({
+    bound: true,
+    ...(typeof record.balanceCents === 'number' ? { balanceCents: record.balanceCents } : {}),
+    ...(typeof record.usedCents === 'number' ? { usedCents: record.usedCents } : {}),
+    ...('remainingCents' in record
+      ? { remainingCents: typeof record.remainingCents === 'number' ? record.remainingCents : null }
+      : {}),
+    ...('usageSyncedAt' in record
+      ? { usageSyncedAt: typeof record.usageSyncedAt === 'string' ? record.usageSyncedAt : null }
+      : {}),
+    ...(typeof record.groupKey === 'string' && record.groupKey ? { groupKey: record.groupKey } : {}),
+    ...(typeof record.groupName === 'string' && record.groupName ? { groupName: record.groupName } : {}),
+    ...(typeof record.concurrency === 'number' ? { concurrency: record.concurrency } : {}),
+  })
+}
+
 /** 重置刷新节流（供探针/测试在用例间隔离；正常业务不调用）。 */
 export const resetHivePointsRefreshThrottle = (): void => {
   lastPointsRefreshAt = 0
@@ -1118,20 +1151,7 @@ export const refreshHivePoints = async (
       if (!hasUsageFields) {
         return null
       }
-      setHiveKeyMeta({
-        bound: true,
-        ...(typeof raw.balanceCents === 'number' ? { balanceCents: raw.balanceCents } : {}),
-        ...(typeof raw.usedCents === 'number' ? { usedCents: raw.usedCents } : {}),
-        ...('remainingCents' in raw
-          ? { remainingCents: typeof raw.remainingCents === 'number' ? raw.remainingCents : null }
-          : {}),
-        ...('usageSyncedAt' in raw
-          ? { usageSyncedAt: typeof raw.usageSyncedAt === 'string' ? raw.usageSyncedAt : null }
-          : {}),
-        ...(typeof raw.groupKey === 'string' && raw.groupKey ? { groupKey: raw.groupKey } : {}),
-        ...(typeof raw.groupName === 'string' && raw.groupName ? { groupName: raw.groupName } : {}),
-        ...(typeof raw.concurrency === 'number' ? { concurrency: raw.concurrency } : {}),
-      })
+      syncHivePointsMeta(raw)
       return pointsFromKey(useHiveSession.getState().key)
     } catch {
       // 刷新失败保留现值、不打断对话

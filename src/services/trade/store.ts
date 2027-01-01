@@ -12,7 +12,7 @@
  * - 商品/订单/交付只存本地 `chat-demo` IndexedDB；商品子域 REST 由 hostGateway 应答。
  */
 import { create } from 'zustand'
-import { HiveAuthError, getHiveToken, useHiveSession } from '../hive.js'
+import { HiveAuthError, getHiveToken, syncHivePointsMeta, useHiveSession } from '../hive.js'
 import {
   createTradeVerifier,
   deriveLocalVaultKek,
@@ -663,6 +663,7 @@ export const refreshTrade = async (): Promise<{ ok: boolean; error?: string }> =
       trade: { keyRegistered: verifierState.verifier !== null, keyFingerprint: null },
       lastError: verifierState.error ?? null,
     })
+    syncHivePointsMeta(me.points)
     if (unlockedKek && unlockedKek.accountId !== me.account.id) {
       setUnlockedKek(null)
     }
@@ -706,6 +707,7 @@ export const refreshMe = async (): Promise<TradeMeResponse | null> => {
       trade: { keyRegistered: verifierState.verifier !== null, keyFingerprint: null },
       lastError: verifierState.error ?? null,
     })
+    syncHivePointsMeta(me.points)
     return me
   } catch (error) {
     setTrade({ lastError: tradeErrorMessage(error) })
@@ -1238,6 +1240,7 @@ export const confirmIntent = async (
       },
       ledger: result.ledger.length > 0 ? [...result.ledger, ...state.ledger].slice(0, 200) : state.ledger,
     }))
+    syncHivePointsMeta(result.points)
     let paidNoticePending = false
     if (intent.kind === 'payment' && intent.refId) {
       await markLocalOrderPaid(intent)

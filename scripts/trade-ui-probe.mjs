@@ -37,6 +37,14 @@ const MUTATIONS = {
       to: "          剩余积分：{points ? points.balanceCents : '—'} 积分。输入对方用户名或用户 ID 查询后发起，",
     },
   ],
+  // 去掉交易刷新/确认后把积分同步到会话 Key 元数据（Sider 显示会停在旧值）→ 探针必须失败
+  'no-sync': [
+    {
+      file: 'src/services/trade/store.ts',
+      from: '    syncHivePointsMeta(result.points)\n',
+      to: '',
+    },
+  ],
 }
 if (mutateName) {
   const mutations = MUTATIONS[mutateName]
@@ -698,6 +706,33 @@ const assertEq = (actual, expected, label) => {
     const unboundResult = await hive3.refreshHivePoints()
     assert.equal(unboundResult, null, '未绑定 key 元数据时不刷新')
     assert.equal(hive3.useHiveSession.getState().key, null, '未绑定不得被标成已绑定')
+    // 同步积分快照到会话 Key 元数据：仅在已绑定且含用量字段时生效，保留内存 apiKey；
+    // remainingCents=0 有效（不得被当作缺省回退），缺省字段不覆盖现值。
+    const { syncHivePointsMeta } = hive3
+    assert.equal(syncHivePointsMeta(null), undefined, 'null 快照为空操作')
+    hive3.useHiveSession.setState({
+      key: { bound: true, balanceCents: 1000, usedCents: 1, remainingCents: 999, apiKey: 'mem-key', groupKey: 'normal', groupName: '普通组', concurrency: 4 },
+    })
+    syncHivePointsMeta({ balanceCents: 990, usedCents: 1, remainingCents: 989, groupKey: 'normal', groupName: '普通组', concurrency: 4 })
+    const syncedKey = hive3.useHiveSession.getState().key
+    assert.equal(syncedKey.balanceCents, 990, 'sync 后 balanceCents（上限）更新')
+    assert.equal(syncedKey.remainingCents, 989, 'sync 后 remainingCents 更新')
+    assert.equal(syncedKey.apiKey, 'mem-key', 'sync 必须保留内存 apiKey')
+    assert.equal(syncedKey.bound, true, 'sync 后仍为已绑定')
+    syncHivePointsMeta({ balanceCents: 990, usedCents: 990, remainingCents: 0 })
+    assert.equal(hive3.useHiveSession.getState().key.remainingCents, 0, 'remainingCents=0 应写入而非回退')
+    syncHivePointsMeta({ balanceCents: 990 })
+    assert.equal(hive3.useHiveSession.getState().key.usedCents, 990, '缺省 usedCents 不覆盖现值')
+    assert.equal(hive3.useHiveSession.getState().key.remainingCents, 0, '缺省 remainingCents 不覆盖现值')
+    syncHivePointsMeta({})
+    assert.equal(hive3.useHiveSession.getState().key.remainingCents, 0, '无用量字段快照为空操作')
+    hive3.useHiveSession.setState({ key: null })
+    syncHivePointsMeta({ balanceCents: 990, usedCents: 1, remainingCents: 989 })
+    assert.equal(hive3.useHiveSession.getState().key, null, '未绑定 key 时 sync 不得标成已绑定')
+    // 交易 store 静态调用点：refreshTrade / refreshMe / confirmIntent 成功后同步到会话
+    const tradeStoreSrc = readFileSync(path.join(root, 'src/services/trade/store.ts'), 'utf8')
+    assert.ok(tradeStoreSrc.includes('syncHivePointsMeta(result.points)'), 'confirmIntent 成功后应同步积分到会话 Key 元数据（Sider 立即更新）')
+    assert.equal((tradeStoreSrc.match(/syncHivePointsMeta\(me\.points\)/g) || []).length, 2, 'refreshTrade 与 refreshMe 都应同步积分到会话 Key 元数据')
     void beforeUnbound
     rmSync(outDir3, { recursive: true, force: true })
   }
