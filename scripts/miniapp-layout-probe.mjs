@@ -203,7 +203,11 @@ const chrome = spawn(
     `--user-data-dir=${chromeUserDir}`,
     '--no-first-run',
     '--no-default-browser-check',
-    '--disable-gpu',
+    // 布局/壁纸探针跑 headless SwiftShader WebGL（--disable-gpu 下 WebGL2 不可用 → Paper mesh 壁纸与图标生成器只能走降级）
+    '--enable-webgl',
+    '--ignore-gpu-blocklist',
+    '--use-gl=angle',
+    '--enable-unsafe-swiftshader',
     '--disable-dev-shm-usage',
     '--window-size=1440,900',
     'about:blank',
@@ -1100,6 +1104,58 @@ try {
     assert.ok(desktopState.appItems.length >= 2, `我的小程序含已运行/导入的 2 个应用（实际 ${desktopState.appItems.length}）`)
     assert.ok(desktopState.appItems.every((item) => item.iconImg), '我的小程序每项显示非空图标')
     shotFiles.push(await screenshot('06-desktop-grid'))
+    // 壁纸：Paper Shaders mesh 动态渐变（mount 成功 → canvas 在、动画帧变化；进入 1× → 4s 后 0.1×）
+    {
+      const wp = await evaluate(`(() => {
+        const host = document.querySelector('[data-testid="miniapp-desktop-wallpaper"]');
+        if (!host) return { exists: false };
+        const canvas = host.querySelector('canvas');
+        const r = host.getBoundingClientRect();
+        return { exists: true, canvas: Boolean(canvas), movie: host.getAttribute('data-paper-movie'), w: Math.round(r.width), h: Math.round(r.height), cw: canvas ? canvas.width : 0, ch: canvas ? canvas.height : 0, theme: host.getAttribute('data-theme') };
+      })()`)
+      assert.equal(wp.exists, true, '桌面存在壁纸容器 miniapp-desktop-wallpaper')
+      assert.equal(wp.canvas, true, '壁纸为 Paper Shaders canvas（WebGL2 mount）')
+      assert.ok(wp.w > 100 && wp.h > 100, `壁纸覆盖桌面区域（${wp.w}x${wp.h}）`)
+      assert.ok(wp.cw > 0 && wp.ch > 0, `壁纸 canvas 有像素尺寸（${wp.cw}x${wp.ch}）`)
+      assert.ok(['light', 'dark'].includes(wp.theme), `壁纸跟随主题（${wp.theme}）`)
+      // 帧在动（1× 速度）：连拍 canvas 像素，2 次采样不等
+      const frameSig = async () => evaluate(`(() => {
+        const host = document.querySelector('[data-testid="miniapp-desktop-wallpaper"]');
+        const c = host ? host.querySelector('canvas') : null;
+        if (!c) return '';
+        const off = document.createElement('canvas'); off.width = 48; off.height = 48;
+        const ctx = off.getContext('2d'); ctx.drawImage(c, 0, 0, 48, 48);
+        const d = ctx.getImageData(0, 0, 48, 48).data; let s = '';
+        for (let i = 0; i < d.length; i += 4) s += d[i] + ',' + d[i+1] + ',' + d[i+2] + ';';
+        return s;
+      })()`)
+      // 探针环境默认可能命中系统 reduced-motion：显式模拟「无偏好」验证 1× 动画，再模拟 reduce 验证静止一帧
+      await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
+      await sleep(600)
+      assert.equal(await evaluate(`document.querySelector('[data-testid="miniapp-desktop-wallpaper"]')?.getAttribute('data-paper-movie')`), '0', '无偏好重挂载后回到 1×（movie=0）')
+      const sig1 = await frameSig()
+      await sleep(900)
+      const sig2 = await frameSig()
+      assert.notEqual(sig1, sig2, '壁纸 1× 进场在动（帧签名变化）')
+      // 4s 后降到 0.1×（data-paper-movie=1）
+      await sleep(4200)
+      const movie = await evaluate(`document.querySelector('[data-testid="miniapp-desktop-wallpaper"]')?.getAttribute('data-paper-movie')`)
+      assert.equal(movie, '1', '4s 后壁纸降速到 0.1×（data-paper-movie=1）')
+      const sig3 = await frameSig()
+      await sleep(1400)
+      const sig4 = await frameSig()
+      assert.notEqual(sig3, sig4, '0.1× 下仍在缓慢流动（帧签名仍变化）')
+      // reduced-motion：只渲染静止一帧（无动画帧变化）
+      await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
+      await sleep(500)
+      const sig5 = await frameSig()
+      await sleep(700)
+      const sig6 = await frameSig()
+      assert.equal(sig5, sig6, 'reduced-motion 壁纸静止（帧签名不变）')
+      assert.equal(await evaluate(`document.querySelector('[data-testid="miniapp-desktop-wallpaper"] canvas') !== null`), true, 'reduced-motion 仍保留静止一帧 canvas')
+      // 恢复无偏好（供后续截图/用例）
+      await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
+    }
 
     // 搜索过滤：query 输入 '对象不存在的词' → 空态；清空恢复
     await evaluate(`(() => {

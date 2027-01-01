@@ -1,13 +1,47 @@
 .desktop {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  /* 桌面壁纸：iOS/Android 主屏风格柔和渐变（浅色/深色主题自适应） */
+  overflow: hidden;
+  /* 桌面壁纸兜底（WebGL2/Paper 挂载前的首帧与降级）：iOS/Android 主屏风格柔和渐变 */
   background:
     radial-gradient(120% 90% at 15% 0%, color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent), transparent 62%),
     radial-gradient(100% 80% at 90% 100%, rgba(236, 72, 153, 0.12), transparent 60%),
     var(--dsw-alias-bg-base);
+}
+
+/* 动态 Mesh 渐变壁纸层（@paper-design/shaders）：位于内容之下、不拦截交互 */
+.wallpaper {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+
+  &::after {
+    /* 轻量磨砂罩：只压一点对比，不吞掉 mesh 颜色（图标/文字可读由自身容器底色保证） */
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background-color: color-mix(in srgb, var(--dsw-alias-bg-base) 14%, transparent);
+    pointer-events: none;
+  }
+
+  > canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 0;
+  }
+}
+
+.desktop > :not(.wallpaper) {
+  position: relative;
+  z-index: 1;
 }
 
 .topBar {

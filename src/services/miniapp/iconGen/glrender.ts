@@ -17,13 +17,9 @@ import {
   LAYER_SHADER,
   VERTEX_SHADER,
 } from './glsl.js'
-import {
-  SQUIRCLE_CORNER_RADIUS,
-  SQUIRCLE_EXPONENT,
-  SQUIRCLE_SIZE,
-  squirclePathD,
-} from './squircle.js'
+import { SQUIRCLE_SIZE, squirclePathD } from './squircle.js'
 import { validateMiniAppIcon } from './validate.js'
+import { renderPaperMeshBackground } from '../paperShaders.js'
 
 export const ICON_RENDER_SIZE = 1024
 /**
@@ -77,14 +73,14 @@ const hashString = (text: string): string => {
 export const iconSpecHash = (icon: MiniAppIcon | { layers?: unknown }): string =>
   hashString(JSON.stringify(canonical(icon)))
 
-/** 默认图标调色板（与 AppIcon 占位一致）：首字按名称哈希选色 */
-export const DEFAULT_ICON_PALETTE: [string, string][] = [
-  ['#6366F1', '#A855F7'],
-  ['#0EA5E9', '#22D3EE'],
-  ['#F59E0B', '#F97316'],
-  ['#10B981', '#34D399'],
-  ['#EC4899', '#F43F5E'],
-  ['#8B5CF6', '#6366F1'],
+/** 默认图标调色板（与 AppIcon 占位一致）：首字按名称哈希选色；mesh = Paper Shaders 渐变 5 色 */
+export const DEFAULT_ICON_PALETTE: { from: string; to: string; mesh: string[] }[] = [
+  { from: '#6366F1', to: '#A855F7', mesh: ['#6366F1', '#A855F7', '#C4B5FD', '#4C1D95', '#EC4899'] },
+  { from: '#0EA5E9', to: '#22D3EE', mesh: ['#0EA5E9', '#22D3EE', '#BAE6FD', '#0369A1', '#1E3A8A'] },
+  { from: '#F59E0B', to: '#F97316', mesh: ['#F59E0B', '#F97316', '#FEF3C7', '#EA580C', '#7C2D12'] },
+  { from: '#10B981', to: '#34D399', mesh: ['#065F46', '#34D399', '#A7F3D0', '#0F766E', '#10B981'] },
+  { from: '#EC4899', to: '#F43F5E', mesh: ['#831843', '#EC4899', '#FECDD3', '#BE123C', '#881337'] },
+  { from: '#8B5CF6', to: '#6366F1', mesh: ['#3730A3', '#8B5CF6', '#C4B5FD', '#6D28D9', '#4C1D95'] },
 ]
 
 /** 默认图标（无 icon 时按名称首字生成：柔和渐变 squircle + 玻璃倒角 + 字母） */
@@ -94,14 +90,28 @@ export const defaultIconForName = (name: string): MiniAppIcon => {
   for (let i = 0; i < initial.length; i += 1) {
     sum += initial.charCodeAt(i)
   }
-  const [from, to] = DEFAULT_ICON_PALETTE[sum % DEFAULT_ICON_PALETTE.length] as [string, string]
+  const paletteEntry = DEFAULT_ICON_PALETTE[sum % DEFAULT_ICON_PALETTE.length] as { from: string; to: string; mesh: string[] }
   // letterPath 只描述笔画（无 canvas 端不可测距），由 path 描边成字形
   return {
     generator: 'vitro-web',
     version: 1,
     appearance: 'default',
     layers: [
-      { id: 'bg', kind: 'background', fill: { from, to, angle: 135 } },
+      {
+        id: 'bg',
+        kind: 'background',
+        fill: {
+          from: paletteEntry.from,
+          to: paletteEntry.to,
+          angle: 135,
+          mesh: paletteEntry.mesh,
+          meshDistortion: 0.5,
+          meshSwirl: 0.3,
+          meshGrainMixer: 0.1,
+          meshGrainOverlay: 0.04,
+          meshFrame: (sum % 6) * 1000,
+        },
+      },
       {
         id: 'letter',
         kind: 'path',
@@ -109,8 +119,8 @@ export const defaultIconForName = (name: string): MiniAppIcon => {
         viewBox: '0 0 100 100',
         stroke: '#FFFFFF',
         strokeWidth: 10,
-        opacity: 0.94,
-        glass: { specular: 0.9, shadow: 0.42, translucency: 0.1, blur: 0.2, refraction: 0.25 },
+        opacity: 0.95,
+        glass: { specular: 1, shadow: 0.34, translucency: 0.5, blur: 0.28, refraction: 0.36 },
       },
     ],
   }
@@ -264,6 +274,22 @@ const rasterizeLayer = (layer: IconLayer, size: number): HTMLCanvasElement => {
 
   if (layer.kind === 'background') {
     ctx.clearRect(0, 0, SQUIRCLE_SIZE, SQUIRCLE_SIZE)
+    const fillSpec = layer.fill
+    if (fillSpec && typeof fillSpec === 'object' && Array.isArray(fillSpec.mesh) && fillSpec.mesh.length > 0) {
+      // @paper-design/shaders mesh 渐变（确定性静态帧）：Paper 着色器在独立 WebGL2 上下文渲染同尺寸背景
+      const meshCanvas = renderPaperMeshBackground(size, {
+        colors: fillSpec.mesh,
+        distortion: fillSpec.meshDistortion,
+        swirl: fillSpec.meshSwirl,
+        grainMixer: fillSpec.meshGrainMixer,
+        grainOverlay: fillSpec.meshGrainOverlay,
+        frame: fillSpec.meshFrame ?? 0,
+      })
+      if (meshCanvas) {
+        ctx.drawImage(meshCanvas, 0, 0, SQUIRCLE_SIZE, SQUIRCLE_SIZE)
+        return canvas
+      }
+    }
     ctx.fillStyle = fillToCanvasStyle(ctx, layer.fill ?? { from: '#3B82F6', to: '#8B5CF6', angle: 135 }, SQUIRCLE_SIZE, SQUIRCLE_SIZE)
     ctx.fillRect(0, 0, SQUIRCLE_SIZE, SQUIRCLE_SIZE)
     // 柔光层：左上白色高光 + 右下暗角（给玻璃折射/磨砂提供可读纹理，避免纯平渐变）
@@ -491,6 +517,35 @@ const buildShapeSdf = (alpha: Uint8Array, grid: number): Float32Array => {
   return smoothed
 }
 
+/** 连续圆角 squircle 的 alpha 网格（用于 EDT 生成蒙版 SDF；1024 画布坐标） */
+const rasterizeSquircleAlpha = (grid: number): Uint8Array => {
+  const canvas = makeOffscreen(grid)
+  const ctx = canvas.getContext('2d')
+  const out = new Uint8Array(grid * grid)
+  if (!ctx) {
+    return out
+  }
+  ctx.scale(grid / SQUIRCLE_SIZE, grid / SQUIRCLE_SIZE)
+  ctx.fillStyle = '#FFFFFF'
+  ctx.fill(new Path2D(squirclePathD(SQUIRCLE_SIZE)))
+  const src = ctx.getImageData(0, 0, grid, grid)
+  for (let i = 0; i < grid * grid; i += 1) {
+    out[i] = src.data[i * 4 + 3] as number
+  }
+  return out
+}
+
+let cachedSquircleSdf: { grid: number; data: Float32Array } | null = null
+const getSquircleSdf = (grid: number): Float32Array => {
+  if (cachedSquircleSdf && cachedSquircleSdf.grid === grid) {
+    return cachedSquircleSdf.data
+  }
+  const alpha = rasterizeSquircleAlpha(grid)
+  const data = buildShapeSdf(alpha, grid)
+  cachedSquircleSdf = { grid, data }
+  return data
+}
+
 // ---------------------------------------------------------------------------
 // WebGL2 渲染
 // ---------------------------------------------------------------------------
@@ -711,6 +766,7 @@ const renderIconWebGl = (icon: MiniAppIcon, size: number): string | null => {
   let vao: WebGLVertexArrayObject | null = null
   let shapeTex: WebGLTexture | null = null
   let sdfTex: WebGLTexture | null = null
+  let maskSdfTex: WebGLTexture | null = null
   let ping: PingPong | null = null
   let outputTex: WebGLTexture | null = null
   let outputFbo: WebGLFramebuffer | null = null
@@ -731,6 +787,7 @@ const renderIconWebGl = (icon: MiniAppIcon, size: number): string | null => {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
 
     sdfTex = makeTexture(gl)
+    maskSdfTex = makeTexture(gl)
     // 清空累积缓冲
     gl.bindFramebuffer(gl.FRAMEBUFFER, ping.fbo[ping.index])
     gl.viewport(0, 0, size, size)
@@ -741,6 +798,9 @@ const renderIconWebGl = (icon: MiniAppIcon, size: number): string | null => {
     // SDF 网格大小：与渲染尺寸挂钩（1024 渲染 → 512 网格 = 2px/纹素；小图 → 128 网格）
     const sdfGrid = Math.max(SDF_GRID_MIN, Math.min(SDF_GRID_MAX, Math.round(size)))
     const sdfTexel = 1 / sdfGrid
+    // 连续圆角 squircle 蒙版 SDF（与形状层同一 8SSEDT，1024 画布坐标）
+    gl.activeTexture(gl.TEXTURE2)
+    uploadRedFloatTexture(gl, maskSdfTex, sdfGrid, getSquircleSdf(sdfGrid), sdfGrid + 2)
 
     for (let index = 0; index < icon.layers.length && index < MAX_ICON_LAYERS; index += 1) {
       const layer = icon.layers[index] as IconLayer
@@ -824,9 +884,11 @@ const renderIconWebGl = (icon: MiniAppIcon, size: number): string | null => {
     gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, ping.tex[ping.index])
     gl.uniform1i(glLoc(gl, maskProgram, 'uAccum'), 0)
+    gl.activeTexture(gl.TEXTURE2)
+    gl.bindTexture(gl.TEXTURE_2D, maskSdfTex)
+    gl.uniform1i(glLoc(gl, maskProgram, 'uSdf'), 2)
     gl.uniform2f(glLoc(gl, maskProgram, 'uSize'), size, size)
-    gl.uniform1f(glLoc(gl, maskProgram, 'uCornerRadius'), SQUIRCLE_CORNER_RADIUS)
-    gl.uniform1f(glLoc(gl, maskProgram, 'uExponent'), SQUIRCLE_EXPONENT)
+    gl.uniform1f(glLoc(gl, maskProgram, 'uSdfScale'), scale)
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
 
     // 读取结果 → 2D canvas（确保 PNG 保留 alpha）
@@ -866,6 +928,7 @@ const renderIconWebGl = (icon: MiniAppIcon, size: number): string | null => {
     if (quadBuffer) { gl.deleteBuffer(quadBuffer) }
     if (shapeTex) { gl.deleteTexture(shapeTex) }
     if (sdfTex) { gl.deleteTexture(sdfTex) }
+    if (maskSdfTex) { gl.deleteTexture(maskSdfTex) }
     if (ping) {
       gl.deleteTexture(ping.tex[0])
       gl.deleteTexture(ping.tex[1])

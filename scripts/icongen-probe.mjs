@@ -113,9 +113,10 @@ const mod2 = mod
   assert.equal(squircle.isInsideSquircle(512, 10), true, '上直边中点附近在内部')
   assert.equal(squircle.isInsideSquircle(512, 2), true, '直边内（2px）')
   assert.equal(squircle.isInsideSquircle(512, -20), false, '画布外')
-  assert.equal(squircle.isInsideSquircle(20, 20), false, '四角（20,20）在超椭圆外（更方，比圆形更外扩）')
-  assert.equal(squircle.isInsideSquircle(30, 30), false, '（30,30）在超椭圆外')
-  assert.equal(squircle.isInsideSquircle(100, 100), true, '（100,100）在超椭圆内（超椭圆角区比圆形更方）')
+  assert.equal(squircle.isInsideSquircle(20, 20), false, '四角（20,20）在连续圆角外')
+  assert.equal(squircle.isInsideSquircle(30, 30), false, '（30,30）在连续圆角外')
+  assert.equal(squircle.isInsideSquircle(60, 60), false, '（60,60）在连续圆角外（旧超椭圆 n=5 在内→被拒）')
+  assert.equal(squircle.isInsideSquircle(100, 100), true, '（100,100）在连续圆角内')
   assert.equal(squircle.isInsideSquircle(266.24, 266.24), true, '圆角区内部（对角线上）')
   // SDF：中心为负（-half），外部为正；对称
   const centerD = squircle.squircleSignedDistance(512, 512)
@@ -125,14 +126,33 @@ const mod2 = mod
   assert.ok(Math.abs(dLeft - dRight) < 1e-6, 'SDF 左右对称')
   assert.ok(dLeft > 0, '直边外 SDF > 0')
   assert.ok(squircle.squircleSignedDistance(512, 5) < 0, '直边内 SDF < 0')
-  // 圆角连续性：角区边界在 (34.6,34.6) 附近（超椭圆），(30,30) 外 / (40,40) 内
-  assert.equal(squircle.isInsideSquircle(40, 40), true, '(40,40) 在角区内部')
+  // 圆角连续性：Apple 连续圆角对角首不透明像素 = 78px（(60,60) 外 / (100,100) 内）
+  assert.equal(squircle.isInsideSquircle(40, 40), false, '(40,40) 在连续圆角外（旧超椭圆 n=5 在此为内）')
+  assert.equal(squircle.isInsideSquircle(300, 2), true, '顶边内缩处（y=2）在连续圆角内')
+  assert.equal(squircle.isInsideSquircle(300, 300), true, '直边角区外沿以内')
+  // 边界行跨度（与 Liquid Composer traceSquircle 实测同值）：y=2 → [257,767]、y=10 → [196,827]、
+  // y=40 → [125,898]、y=200 → [9,1013]
+  const probe = (x, y, expectInside, label) => {
+    assert.equal(squircle.isInsideSquircle(x, y), expectInside, label)
+  }
+  probe(250, 2, false, 'y=2 x=250 外')
+  probe(275, 2, true, 'y=2 x=275 内')
+  probe(190, 10, false, 'y=10 x=190 外')
+  probe(204, 10, true, 'y=10 x=204 内')
+  probe(120, 40, false, 'y=40 x=120 外')
+  probe(130, 40, true, 'y=40 x=130 内')
+  probe(4, 200, false, 'y=200 x=4 外')
+  probe(14, 200, true, 'y=200 x=14 内')
+  probe(512, 512, true, '中心内')
   // path
   const d = squircle.squirclePathD(1024)
   assert.ok(d.startsWith('M '), 'squircle path 以 M 开始')
   assert.ok(d.endsWith(' Z'), 'squircle path 闭合')
   assert.equal(d, squircle.squirclePathD(1024), 'path 确定性')
-  assert.ok(d.split('C ').length >= 20, 'path 含多段贝塞尔曲线')
+  assert.equal(d.split(' C ').length - 1, 8, 'path 含 8 段三次贝塞尔（每角缓入+缓出各 1 段）')
+  // 连续圆角 path：每角 2 段三次贝塞尔 + 1 段圆弧 A
+  assert.equal(d.split(' A ').length - 1, 4, 'path 含 4 段圆弧 A（每角 1 段）')
+  assert.ok(d.split(' L ').length - 1 >= 4, 'path 含直边 L 段')
   console.log('OK 1: squircle 纯函数（SDF/isInside/对称/半径 266.24/path 确定）')
 }
 

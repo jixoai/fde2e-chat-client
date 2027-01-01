@@ -129,6 +129,9 @@ void main() {
       disp = (-nOut) * (uRefractionStrengthPx / uSize.x) * (1.0 - sqrt(max(1.0 - u * u, 0.0))) * inner;
     }
     vec2 baseUv = clamp(vUv + disp, vec2(0.001), vec2(0.999));
+    // 色散（Dispersion）：折射边缘 R/G/B 分通道错位（Liquid Composer aberration 观感）
+    float dispAmt = length(disp) * 0.9;
+    vec2 dispDir = dispAmt > 1e-6 ? normalize(disp) : vec2(0.0);
     vec3 sampledBg;
     if (uBlur > 0.001) {
       float r = (uBlurRadiusPx * uBlur) / uSize.x;
@@ -145,8 +148,13 @@ void main() {
       }
       sampledBg = (acc / wsum) * keepBg;
     } else {
-      vec4 s = texture(uAccum, baseUv);
-      sampledBg = (s.rgb / max(s.a, 1e-4)) * keepBg;
+      vec4 sG = texture(uAccum, baseUv);
+      vec4 sR = texture(uAccum, clamp(baseUv + dispDir * dispAmt * 0.35, vec2(0.001), vec2(0.999)));
+      vec4 sB = texture(uAccum, clamp(baseUv - dispDir * dispAmt * 0.35, vec2(0.001), vec2(0.999)));
+      vec3 cr = (sR.rgb / max(sR.a, 1e-4));
+      vec3 cg = (sG.rgb / max(sG.a, 1e-4));
+      vec3 cb = (sB.rgb / max(sB.a, 1e-4));
+      sampledBg = vec3(cr.r, cg.g, cb.b) * keepBg;
     }
     bg = sampledBg;
   }
@@ -213,27 +221,16 @@ void main() {
 }
 `
 
-/** 最终 squircle 蒙版 + 图标板边缘「chiclet」高光（Liquid Composer CHICLET_HIGHLIGHTS 观感）。 */
+/** 最终 squircle 蒙版（连续圆角 SDF 纹理）+ 图标板边缘「chiclet」高光（Liquid Composer CHICLET_HIGHLIGHTS 观感）。 */
 export const MASK_SHADER = `#version 300 es
 precision highp float;
 precision highp int;
 in vec2 vUv;
 out vec4 fragColor;
 uniform sampler2D uAccum;
+uniform sampler2D uSdf;      // R16F：连续圆角 signed distance（1024 画布像素单位，+ 在形状内）
 uniform vec2 uSize;
-uniform float uCornerRadius;
-uniform float uExponent;
-
-float sdSquircle(vec2 p, vec2 c, float halfSide, float r, float n) {
-  vec2 q = abs(p - c);
-  float inner = halfSide - r;
-  vec2 u = max(q - vec2(inner), 0.0) / r;
-  if (u.x == 0.0 || u.y == 0.0) {
-    return max(q.x, q.y) - halfSide;
-  }
-  float d = pow(pow(u.x, n) + pow(u.y, n), 1.0 / n) - 1.0;
-  return d * r;
-}
+uniform float uSdfScale;     // 画布像素 → 渲染像素（size / 1024）
 
 // Liquid Composer 的 edge band 亮度：t = 1 - dist/h，level = t / (1 + (1-t)(1/bias - 2))
 float bandLevel(float distPx, float h, float bias) {
@@ -251,19 +248,18 @@ void main() {
   // 纹理 vUv.y=0 对应画布顶部 → 直接映射为画布像素（y 向下）
   vec2 p = vUv * uSize;
   float halfSize = uSize.x * 0.5;
-  float r = uCornerRadius * (uSize.x / 1024.0);
-  float d = sdSquircle(p, vec2(halfSize), halfSize, r, uExponent); // negative inside
-  float aa = max(1.0, uSize.x / 1024.0);
-  float mask = clamp(0.5 - d / aa, 0.0, 1.0);
+  float scale = uSize.x / 1024.0;
+  float d = texture(uSdf, clamp(vUv, vec2(0.0), vec2(1.0))).r * scale; // px，+ 在形状内
+  float aa = max(1.0, scale);
+  float mask = clamp(0.5 + d / aa, 0.0, 1.0);
 
   vec4 accum = texture(uAccum, vUv);
   float accA = accum.a;
   vec3 straight = accum.rgb / max(accA, 1e-4);
 
   // ---- 图标板边缘高光（chiclet bands）----
-  float edgeDist = -d; // px inside from squircle edge
-  if (edgeDist >= 0.0 && edgeDist < 60.0 * (uSize.x / 1024.0)) {
-    float scale = uSize.x / 1024.0;
+  float edgeDist = d; // px inside from squircle edge
+  if (edgeDist >= 0.0 && edgeDist < 60.0 * scale) {
     float h10 = 10.0 * scale;
     float h40 = 40.0 * scale;
     float l10 = bandLevel(edgeDist, h10, 0.5);
@@ -281,7 +277,7 @@ void main() {
   }
   // 图标板左上镜面斜向反光（板面体积）
   {
-    float insideMask = clamp(0.5 - d / max(1.0, aa), 0.0, 1.0);
+    float insideMask = clamp(0.5 + d / max(1.0, aa), 0.0, 1.0);
     vec2 q = p / uSize;
     float streak = smoothstep(0.32, 0.0, abs(q.y - q.x * 0.36 - 0.1)) * smoothstep(0.9, 0.45, q.x) * smoothstep(0.0, 0.25, q.y + 0.2);
     straight += vec3(1.0) * streak * 0.12 * insideMask;

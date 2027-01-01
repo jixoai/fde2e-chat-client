@@ -34,6 +34,8 @@ import {
   type MiniAppMeta,
   type MiniAppRecord,
 } from '../../services/miniapp/storage.js'
+import { useTheme } from '../../app/theme.js'
+import { mountPaperMeshWallpaper, type PaperMeshMount } from '../../services/miniapp/paperShaders.js'
 import { AppIcon } from './AppIcon.js'
 import { IconDesigner } from './IconDesigner.js'
 import { useAnchoredPosition, useDismiss } from '../base/anchored.js'
@@ -46,6 +48,86 @@ import {
 import styles from './MiniAppDesktop.module.css'
 
 const EMPTY_INSTANCES: MiniAppInstance[] = []
+
+/** 桌面壁纸配色：Paper Shaders mesh 渐变（深浅色主题各一套） */
+const DESKTOP_WALLPAPER_COLORS: Record<'dark' | 'light', string[]> = {
+  dark: ['#0B1220', '#1E1B4B', '#312E81', '#4338CA', '#7C3AED', '#BE185D', '#0F766E'],
+  light: ['#EEF2FF', '#E0E7FF', '#C7D2FE', '#BAE6FD', '#FBCFE8', '#FDE68A', '#A7F3D0'],
+}
+
+/**
+ * 桌面动态壁纸：@paper-design/shaders 的 Mesh 渐变（ShaderMount，rAF 动画）。
+ * 刚进入正常速度（1×），约 4s 后降到 0.1×；reduced-motion 时只渲染静止一帧；卸载/主题切换时 dispose。
+ * 挂载失败时不阻塞任何交互（CSS 渐变继续兜底）。
+ */
+const DESKTOP_WALLPAPER_FAST_MS = 4000
+const DESKTOP_WALLPAPER_SLOW_SPEED = 0.1
+
+const DesktopWallpaper = () => {
+  const theme = useTheme()
+  const hostRef = useRef<HTMLDivElement>(null)
+  const [movie, setMovie] = useState(false)
+  // 实时跟随系统「减少动态效果」设置（切换时重新挂载/停止动画）
+  const [reducedMotion, setReducedMotion] = useState(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) {
+      return false
+    }
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  })
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) {
+      return
+    }
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const onChange = () => setReducedMotion(query.matches)
+    query.addEventListener('change', onChange)
+    return () => query.removeEventListener('change', onChange)
+  }, [])
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host) {
+      return
+    }
+    const reduced = reducedMotion
+    // 清掉上一个 mount（可能有旧 canvas）后重新挂载
+    host.replaceChildren()
+    let mount: PaperMeshMount | null = mountPaperMeshWallpaper(host, {
+      colors: DESKTOP_WALLPAPER_COLORS[theme],
+      distortion: 0.55,
+      swirl: 0.3,
+      grainMixer: 0.08,
+      grainOverlay: 0.03,
+      speed: reduced ? 0 : 1,
+      frame: 0,
+    })
+    let timer: ReturnType<typeof setTimeout> | null = null
+    setMovie(false)
+    if (mount && !reduced) {
+      // 进场 1× 正常速度，随后降到 0.1×（放慢 10 倍）直到离开
+      timer = setTimeout(() => {
+        mount?.setSpeed(DESKTOP_WALLPAPER_SLOW_SPEED)
+        setMovie(true)
+      }, DESKTOP_WALLPAPER_FAST_MS)
+    }
+    return () => {
+      if (timer) {
+        clearTimeout(timer)
+      }
+      mount?.dispose()
+      mount = null
+    }
+  }, [theme, reducedMotion])
+  return (
+    <div
+      ref={hostRef}
+      className={styles.wallpaper}
+      data-testid="miniapp-desktop-wallpaper"
+      data-theme={theme}
+      data-paper-movie={movie ? '1' : '0'}
+      aria-hidden="true"
+    />
+  )
+}
 
 /** 运行失败错误码 → 可读文案（上限错误读 i18n，其余用 host 返回的 message） */
 const runErrorMessage = (
@@ -364,6 +446,7 @@ export const MiniAppDesktop = ({
 
   return (
     <div className={styles.desktop} data-testid="miniapp-desktop">
+      <DesktopWallpaper />
       <div className={styles.topBar}>
         <label className={styles.searchBox}>
           <IconSearchOutline16 />

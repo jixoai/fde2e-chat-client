@@ -246,14 +246,21 @@ try {
       const corner2 = ctx.getImageData(1020, 1020, 1, 1).data
       const center = ctx.getImageData(512, 512, 1, 1).data
       const midEdge = ctx.getImageData(512, 20, 1, 1).data
-      // squircle 对角线采样：超椭圆外缘在 (36,36) 处仍透明（等价半径 266.24/指数 5），
-      // 旧 CSS 圆形 22% 圆角裁切会把 (36,36) 裁到圆角弧外但把 (96,96) 也裁进去；
-      // 用「对角首不透明像素」核验轮廓是超椭圆而非 22% 圆弧。
+      // 连续圆角（Apple/Icon Composer 0.26×size）对角线首不透明像素 = 78px（实测与参考一致；圆弧 0.26 半径≈89、
+      // 旧超椭圆 n=5 只有≈36——太方）；再用边界行跨度核验连续曲率轮廓（与 Liquid Composer traceSquircle 同值）。
       let diagFirst = 0
       for (let t = 0; t < 512; t += 1) {
         const px = ctx.getImageData(t, t, 1, 1).data
         if (px[3] >= 128) { diagFirst = t; break }
       }
+      const rowSpanAt = (y) => {
+        let a = -1, b = -1
+        for (let x = 0; x < 1024; x += 1) {
+          if (ctx.getImageData(x, y, 1, 1).data[3] >= 128) { if (a < 0) a = x; b = x }
+        }
+        return [a, b]
+      }
+      const spans = { y0: rowSpanAt(0), y10: rowSpanAt(10), y40: rowSpanAt(40), y200: rowSpanAt(200) }
       const arcProbeAlpha = ctx.getImageData(60, 60, 1, 1).data[3]
       out.push({
         id: preset.id,
@@ -270,6 +277,7 @@ try {
         centerRgb: [center[0], center[1], center[2]],
         edgeAlpha: midEdge[3],
         diagFirst,
+        spans,
         arcProbeAlpha,
       })
     }
@@ -288,8 +296,12 @@ try {
     assert.equal(item.corner2Alpha, 0, `${item.id} 右下角透明`)
     assert.ok(item.centerAlpha > 200, `${item.id} 中心不透明（alpha=${item.centerAlpha}）`)
     assert.ok(item.edgeAlpha > 100, `${item.id} 顶边内缩处不透明（alpha=${item.edgeAlpha}）`)
-    assert.ok(item.diagFirst >= 30 && item.diagFirst <= 56, `${item.id} 对角首不透明像素≈超椭圆半径（实测 ${item.diagFirst}px，范围 30..56；22% 圆角≈~40 但 5 指数超椭圆≈36）`)
-    assert.ok(item.arcProbeAlpha >= 200, `${item.id} (60,60) 在内（alpha=${item.arcProbeAlpha}）`)
+    assert.ok(item.diagFirst >= 72 && item.diagFirst <= 84, `${item.id} 连续圆角对角线首不透明像素≈78px（实测 ${item.diagFirst}px；超椭圆 n=5 仅≈36 → 被拒）`)
+    assert.ok(item.spans.y0[0] >= 300 && item.spans.y0[0] <= 312, `${item.id} 顶行左缘≈306（连续圆角，实测 ${item.spans.y0[0]}）`)
+    assert.ok(item.spans.y40[0] >= 118 && item.spans.y40[0] <= 132, `${item.id} y=40 左缘≈125（实测 ${item.spans.y40[0]}）`)
+    assert.ok(item.spans.y200[0] >= 6 && item.spans.y200[0] <= 14, `${item.id} y=200 左缘≈9（实测 ${item.spans.y200[0]}）`)
+    assert.ok(item.spans.y10[0] >= 188 && item.spans.y10[0] <= 204, `${item.id} y=10 左缘≈196（实测 ${item.spans.y10[0]}）`)
+    assert.equal(item.arcProbeAlpha, 0, `${item.id} (60,60) 在连续圆角外（alpha=${item.arcProbeAlpha}；旧超椭圆 n=5 此处在内）`)
     const base64 = item.png.slice('data:image/png;base64,'.length)
     writeFileSync(path.join(previewDir, `${item.id}.png`), Buffer.from(base64, 'base64'))
     console.log(
