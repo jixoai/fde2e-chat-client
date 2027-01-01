@@ -92,24 +92,47 @@ check('formatSessionRef 基本格式', () => {
   assert.equal(escapeSessionRefTitle('周报计划'), '周报计划')
 })
 
-check('formatSessionRef 转义 ] 与换行、trim', () => {
+check('formatSessionRef 实体转义 ] 与换行、trim', () => {
   const formatted = formatSessionRef({ id: 'abc-123', title: 'A]B\nC\r\nD' })
-  assert.equal(formatted, '[#A\\]B C D](#abc-123)')
-  assert.equal(unescapeSessionRefTitle('A\\]B C D'), 'A]B C D')
+  assert.equal(formatted, '[#A&#93;B C D](#abc-123)')
+  assert.equal(unescapeSessionRefTitle('A&#93;B C D'), 'A]B C D')
   assert.equal(escapeSessionRefTitle('  前后空白  '), '前后空白')
+  // `[` 与 `\` 及 Markdown 行内语法字符都实体化，避免标题破坏链接解析
+  assert.equal(escapeSessionRefTitle('含[左括号'), '含&#91;左括号')
+  assert.equal(escapeSessionRefTitle('含\\]标题'), '含&#92;&#93;标题')
+  assert.equal(escapeSessionRefTitle('**粗体**'), '&#42;&#42;粗体&#42;&#42;')
+  assert.equal(unescapeSessionRefTitle('含&#92;&#93;标题'), '含\\]标题')
 })
 
-check('format→parse 往返（含 ]、换行、emoji、多 ]）', () => {
-  for (const title of ['周报计划', 'A]B', '含 ] 和 ]] 的标题', '多行\n标题', 'emoji 🚀 标题']) {
+check('format→parse 往返（含 ]、[、\\]、换行、emoji、多 ]、强调）', () => {
+  for (const title of [
+    '周报计划',
+    'A]B',
+    '含 ] 和 ]] 的标题',
+    '含[左括号',
+    '含[左右]括号',
+    '含\\]反斜杠组合',
+    '**粗体** 标题',
+    '`code` 标题',
+    '多行\n标题',
+    'emoji 🚀 标题',
+  ]) {
     const url = `#${'abc-123'}`
     const formatted = formatSessionRef({ id: 'abc-123', title })
     const match = formatted.match(/^\[#((?:\\.|[^\]])*)\]\(#(.+)\)$/)
     assert.ok(match, `格式可被解析: ${formatted}`)
-    const parsed = parseSessionRefLink(url, `#${match[1]}`)
-    assert.deepEqual(parsed, {
-      sessionId: 'abc-123',
-      title: escapeSessionRefTitle(title).replace(/\\\]/g, ']'),
-    })
+    // Markdown AST 路径：mdast 已解码实体，nodeText 给到的是解码后文本
+    const decoded = unescapeSessionRefTitle(match[1])
+    const parsed = parseSessionRefLink(url, `#${decoded}`)
+    assert.deepEqual(parsed, { sessionId: 'abc-123', title: decoded })
+    // 原文往返：实体解码后还原标题（换行已折成空格并 trim）
+    const clean = title.replace(/\r\n|\r|\n/g, ' ').trim()
+    assert.equal(decoded, clean, `实体解码还原标题: ${JSON.stringify(decoded)} vs ${JSON.stringify(clean)}`)
+    assert.equal(parsed.title, clean)
+    // 纯文本路径（用户消息气泡等）：splitSessionRefs 解码实体
+    assert.deepEqual(splitSessionRefs(formatted), [
+      { type: 'ref', sessionId: 'abc-123', title: clean },
+    ])
   }
 })
 
@@ -145,10 +168,15 @@ check('parseSessionRefLink 普通 #heading 锚点不误判', () => {
   assert.equal(parseSessionRefLink('#abc-123', '周报计划'), null)
 })
 
-check('parseSessionRefLink 反转义与 trim 标题', () => {
-  assert.deepEqual(parseSessionRefLink('#abc-123', '#周报\\]计划'), {
+check('parseSessionRefLink 实体解码与 trim 标题', () => {
+  // Markdown AST 路径文本已解码实体；纯文本路径（splitSessionRefs）用 unescapeSessionRefTitle 解码
+  assert.deepEqual(parseSessionRefLink('#abc-123', '#周报]计划'), {
     sessionId: 'abc-123',
     title: '周报]计划',
+  })
+  assert.deepEqual(parseSessionRefLink('#abc-123', '#含[左括号'), {
+    sessionId: 'abc-123',
+    title: '含[左括号',
   })
   assert.deepEqual(parseSessionRefLink('#abc-123', '# 标题 '), {
     sessionId: 'abc-123',
@@ -195,12 +223,17 @@ check('splitSessionRefs 混合分段与换行保留', () => {
   assert.equal(splitSessionRefText, splitSessionRefs)
 })
 
-check('splitSessionRefs 多引用、转义 ] 与相邻文本', () => {
-  const input = '[#A\\]B](#abc-123)[#UUID 会话](#11111111-2222-3333-4444-555555555555)尾'
+check('splitSessionRefs 多引用、实体转义 ] 与相邻文本', () => {
+  const input = '[#A&#93;B](#abc-123)[#UUID 会话](#11111111-2222-3333-4444-555555555555)尾'
   assert.deepEqual(splitSessionRefs(input), [
     { type: 'ref', sessionId: 'abc-123', title: 'A]B' },
     { type: 'ref', sessionId: '11111111-2222-3333-4444-555555555555', title: 'UUID 会话' },
     { type: 'text', text: '尾' },
+  ])
+  // 标题含 `[` 与 `\` 组合（实体化后可解析）
+  const tricky = formatSessionRef({ id: 'abc-123', title: '含[左括号 含\\]标题' })
+  assert.deepEqual(splitSessionRefs(tricky), [
+    { type: 'ref', sessionId: 'abc-123', title: '含[左括号 含\\]标题' },
   ])
 })
 
@@ -330,10 +363,12 @@ check('toMdAst disableLink + resolver 仍产出芯片；无 resolver 时退文�
   assert.ok(texts.includes('#周报计划'), 'disableLink 回退为可见文本')
 })
 
-check('toMdAst 嵌套/强调内文本：链接文本含转义与强调', () => {
-  // resolver 返回空标题时回退到引用自身标题，验证子树纯文本与 \] 反转义
+check('toMdAst 嵌套/强调内文本：链接文本含实体转义与强调', () => {
+  // resolver 返回空标题时回退到引用自身标题，验证子树纯文本（mdast 已解码实体与强调）
+  // 注：手段里实体后直接接 `]**强调**` 是 micromark 已知边界（label 结尾实体 + 强调），
+  // formatSessionRef 生成的标题不含未转义强调，不受影响；用空格分隔验证组合。
   const echo = (id) => ({ id, title: '' })
-  const ast = toMdAst('A [#周报\\]**计划**](#abc-123) B', {
+  const ast = toMdAst('A [#周报&#93; **计划**](#abc-123) B', {
     sources: undefined,
     disableLink: false,
     resolveSessionRef: echo,
@@ -341,13 +376,26 @@ check('toMdAst 嵌套/强调内文本：链接文本含转义与强调', () => {
   const { inline } = inspect(ast)
   assert.equal(inline.length, 1)
   assert.equal(inline[0].type, 'sessionRef')
-  assert.equal(inline[0].title, '周报]计划')
+  assert.equal(inline[0].title, '周报] 计划')
   const ast2 = toMdAst('A [#周报**计划**](#abc-123) B', {
     sources: undefined,
     disableLink: false,
     resolveSessionRef: withResolve,
   })
   assert.equal(inspect(ast2).inline[0]?.title, '周报计划')
+  // formatSessionRef 产出可被 toMdAst 解析为引用芯片（含 `[` / `\]` / 强调 / 反引号）
+  for (const title of ['含[左括号', '含\\]标题', '**粗体**', '`code`', 'A]B']) {
+    const md = formatSessionRef({ id: 'abc-123', title })
+    const ast3 = toMdAst(md, {
+      sources: undefined,
+      disableLink: false,
+      resolveSessionRef: (id) => ({ id, title: '' }),
+    })
+    const { inline: in3, links: l3 } = inspect(ast3)
+    assert.equal(l3.length, 0, `标题 ${JSON.stringify(title)} 不残留普通 link: ${md}`)
+    assert.equal(in3.length, 1, `标题 ${JSON.stringify(title)} 解析为引用节点: ${md}`)
+    assert.equal(in3[0].title, title, `标题 ${JSON.stringify(title)} 往返还原: ${JSON.stringify(in3[0].title)}`)
+  }
 })
 
 check('toMdAst 普通 #heading 锚点与外部链接不受影响', () => {

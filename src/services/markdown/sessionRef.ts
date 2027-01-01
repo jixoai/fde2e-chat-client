@@ -3,7 +3,9 @@
  *
  * 引用语法：`[#TITLE](#SESSION_ID)`
  * - URL 为 `#<sessionId>`（sessionId 为非空、不含空白、至多 256 字符的字符串）；
- * - 链接文本以 `#` 开头，去掉前导 `#` 即标题；标题中的 `\]` 反转义为 `]`；
+ * - 链接文本以 `#` 开头，去掉前导 `#` 即标题；标题在格式串里以数字实体（`&#NN;`）转义
+ *   行内 Markdown 语法字符（见 sessionRefFormat.escapeSessionRefTitle），
+ *   Markdown AST 路径由解析器解码，纯文本路径用 unescapeSessionRefTitle 解码；
  * - 是否存在由 resolver 决定：命中渲染芯片，未命中回退为标题纯文本（不产生死链）。
  */
 export const SESSION_REF_URL_PREFIX = '#'
@@ -14,8 +16,9 @@ export const SESSION_REF_ID_MAX_LENGTH = 256
 /** 引用标题转义与 `[#TITLE](#ID)` 格式单源：src/services/chat/sessionRefFormat.ts（S1/S2/S3 共用）。 */
 export { escapeSessionRefTitle, formatSessionRef } from '../chat/sessionRefFormat.js'
 
-/** 解析引用文本时还原标题：`\]` → `]`。 */
-export const unescapeSessionRefTitle = (title: string): string => title.replace(/\\\]/g, ']')
+/** 纯文本路径还原标题：把 `&#NN;` 数字实体解码回原字符（与 escapeSessionRefTitle 互逆）。 */
+export const unescapeSessionRefTitle = (title: string): string =>
+  title.replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
 
 export type SessionRefInfo = { id: string; title: string }
 
@@ -36,7 +39,7 @@ export const parseSessionRefUrl = (url: string): string | null => {
 /**
  * 解析 Markdown 链接节点是否为会话引用：
  * - url 为 `#<sessionId>` 且 id 合法；
- * - 链接文本（子树纯文本）以 `#` 开头，去掉前导 `#` 并反转义 `\]` 得标题。
+ * - 链接文本（子树纯文本，mdast 已解码实体）以 `#` 开头，去掉前导 `#` 即标题。
  * 普通 `#heading` 锚点（文本不以 `#` 开头）与空锚点不会被当作会话引用。
  */
 export const parseSessionRefLink = (
@@ -47,7 +50,7 @@ export const parseSessionRefLink = (
   if (!sessionId || !childrenText.startsWith(SESSION_REF_URL_PREFIX)) {
     return null
   }
-  const title = unescapeSessionRefTitle(childrenText.slice(SESSION_REF_URL_PREFIX.length)).trim()
+  const title = childrenText.slice(SESSION_REF_URL_PREFIX.length).trim()
   return { sessionId, title }
 }
 
@@ -77,7 +80,8 @@ export type SessionRefTextSegment =
 
 /**
  * 把纯文本按 Markdown 引用 `[#TITLE](#ID)` 分段（用于用户消息气泡等不走 Markdown AST 的场景）。
- * 标题中的 `\]` 反转义为 `]`；不完整的 `[#` / 非 `#ID` 目标保持原样文本。
+ * 标题以数字实体（`&#NN;`）转义 Markdown 语法字符，这里用 unescapeSessionRefTitle 解码；
+ * 不完整的 `[#` / 非 `#ID` 目标保持原样文本。
  */
 export const splitSessionRefs = (text: string): SessionRefTextSegment[] => {
   const segments: SessionRefTextSegment[] = []
@@ -93,17 +97,12 @@ export const splitSessionRefs = (text: string): SessionRefTextSegment[] => {
     if (start < 0) {
       break
     }
-    // 标题：直到未转义的 ]，不跨行
+    // 标题：直到第一个 ]，不跨行（转义字符以 &#NN; 实体表示，标题内不会出现字面 ]）
     let pos = start + 2
     let title = ''
     let closed = false
     while (pos < text.length) {
       const ch = text[pos]
-      if (ch === '\\' && text[pos + 1] === ']') {
-        title += ']'
-        pos += 2
-        continue
-      }
       if (ch === ']') {
         closed = true
         pos += 1
@@ -140,7 +139,7 @@ export const splitSessionRefs = (text: string): SessionRefTextSegment[] => {
       continue
     }
     flushText(start)
-    segments.push({ type: 'ref', sessionId, title: title.trim() })
+    segments.push({ type: 'ref', sessionId, title: unescapeSessionRefTitle(title.trim()) })
     cursor = target + 1
     index = cursor
   }

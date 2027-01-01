@@ -41,33 +41,115 @@ export const MAX_SESSION_COMPLETION_CANDIDATES = 8
 
 const isBoundaryWhitespace = (char: string): boolean => /\s/.test(char)
 
-const lineStartAt = (text: string, index: number): number => {
-  const newline = text.lastIndexOf('\n', index - 1)
-  return newline < 0 ? 0 : newline + 1
-}
-
-/** 从 text 开头到 `#` 所在行之前，统计行首 ``` / ~~~ 围栏的奇偶（奇数为围栏内）。 */
-const isInsideFencedCode = (text: string, start: number): boolean => {
-  const lineStart = lineStartAt(text, start)
-  if (lineStart === 0) {
-    return false
-  }
-  let fenceLines = 0
-  for (const line of text.slice(0, lineStart).split('\n')) {
-    const trimmed = line.trimStart()
-    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
-      fenceLines += 1
+/**
+ * 逐字符状态机判定 `#` 是否位于 fenced code 或行内 code 内：
+ * - fenced：行首（≤3 空格缩进）3+ 个连续 ` 或 ~ 开启围栏，记录围栏字符与长度；
+ *   只有同字符、长度 ≥ 开启长度且行尾仅空白的行才闭合（内容行首 ``` 不会误闭合 ~~~ 围栏，反之亦然）；
+ * - 行内 code：围栏外遇到 N 个连续反引号（N≥1），向后查找同长度的闭合反引号串（可跨行）；
+ *   找到则跳到闭合串之后继续扫描，找不到（未闭合）则把 `#` 视为处于行内 code。
+ */
+const isInsideCode = (text: string, start: number): boolean => {
+  let fenceChar: '`' | '~' | null = null
+  let fenceLen = 0
+  let atLineStart = true
+  let index = 0
+  while (index < start) {
+    if (atLineStart) {
+      // 行首：检查围栏开启（仅围栏外）或闭合（仅围栏内）
+      let probe = index
+      let indent = 0
+      while (probe < start && text[probe] === ' ' && indent < 3) {
+        probe += 1
+        indent += 1
+      }
+      const ch = text[probe]
+      if (ch === '`' || ch === '~') {
+        let run = 0
+        while (probe + run < text.length && text[probe + run] === ch) {
+          run += 1
+        }
+        if (run >= 3) {
+          if (fenceChar === null) {
+            fenceChar = ch
+            fenceLen = run
+            const nl = text.indexOf('\n', probe + run)
+            index = nl < 0 ? text.length : nl + 1
+            atLineStart = true
+            continue
+          }
+          if (ch === fenceChar && run >= fenceLen) {
+            // 闭合围栏要求该行剩余部分只有空白
+            let tail = probe + run
+            while (tail < text.length && (text[tail] === ' ' || text[tail] === '\t')) {
+              tail += 1
+            }
+            if (tail >= text.length || text[tail] === '\n') {
+              fenceChar = null
+              fenceLen = 0
+              index = tail < text.length ? tail + 1 : text.length
+              atLineStart = true
+              continue
+            }
+          }
+        }
+      }
+      // 非围栏行（或围栏内的非闭合行）：进入行内/围栏内容扫描
+      atLineStart = false
+      index = probe
+      continue
     }
+    if (fenceChar !== null) {
+      // 围栏内容行：整行跳过直到下一行行首
+      const nl = text.indexOf('\n', index)
+      index = nl < 0 ? text.length : nl + 1
+      atLineStart = true
+      continue
+    }
+    const ch = text[index]
+    if (ch === '`') {
+      let run = 0
+      while (index + run < text.length && text[index + run] === '`') {
+        run += 1
+      }
+      // 向后查找同长度的闭合反引号串（闭合串不能是更长反引号串的一部分）
+      let search = index + run
+      let closedAt = -1
+      while (search < text.length) {
+        if (text[search] === '`') {
+          let closeRun = 0
+          while (search + closeRun < text.length && text[search + closeRun] === '`') {
+            closeRun += 1
+          }
+          if (closeRun === run) {
+            closedAt = search + closeRun
+            break
+          }
+          search += closeRun
+          continue
+        }
+        search += 1
+      }
+      if (closedAt < 0) {
+        // 未闭合的行内反引号：按「处于行内 code」处理（与既有探针行为一致）
+        return true
+      }
+      if (closedAt > start) {
+        // 闭合串在 `#` 之后：`#` 落在该 code span 内
+        return true
+      }
+      // 跳过闭合串：若闭合串跨行，落到行中（非行首）
+      if (text.slice(index, closedAt).includes('\n')) {
+        atLineStart = false
+      }
+      index = closedAt
+      continue
+    }
+    if (ch === '\n') {
+      atLineStart = true
+    }
+    index += 1
   }
-  return fenceLines % 2 === 1
-}
-
-/** 简单可靠判定：`#` 之前同一行内反引号未闭合则视为行内 code。 */
-const isInsideInlineCode = (text: string, start: number): boolean => {
-  const lineStart = lineStartAt(text, start)
-  const before = text.slice(lineStart, start)
-  const ticks = before.match(/`/g)?.length ?? 0
-  return ticks % 2 === 1
+  return fenceChar !== null
 }
 
 /**
@@ -110,7 +192,7 @@ export const findSessionCompletionTrigger = (
   if (caret !== start + 1 && caret < text.length && !isBoundaryWhitespace(text[caret])) {
     return null
   }
-  if (isInsideFencedCode(text, start) || isInsideInlineCode(text, start)) {
+  if (isInsideCode(text, start)) {
     return null
   }
   return { start, end: caret, query }
