@@ -7,6 +7,7 @@ import {
   reverifyPendingPayments,
   deliverOrder,
   getOrder,
+  getProduct,
   readOrderDelivery,
   refreshOrders,
   tradeErrorMessage,
@@ -27,6 +28,8 @@ import {
   createDeliverEditorState,
   defaultDeliverPayload,
   resolveDeliverSubmit,
+  switchDeliverToJson,
+  switchDeliverToVisual,
   type DeliverEditorState,
 } from './orderDataModel.js'
 import { OrderDataView } from './OrderDataView.js'
@@ -55,6 +58,8 @@ const OrderCard = ({ order, meId, role, schemaFields }: OrderPanelProps) => {
   )
   const deliverTouchedRef = useRef(false)
   const lastDecryptedRef = useRef<unknown>(null)
+  const deliverStateRef = useRef(deliverState)
+  deliverStateRef.current = deliverState
 
   const decrypted = decryptedInput?.orderId === order.id ? decryptedInput.data : null
   const delivered =
@@ -64,20 +69,35 @@ const OrderCard = ({ order, meId, role, schemaFields }: OrderPanelProps) => {
         ? order.deliveryData
         : null
 
-  // 解密结果到达（或变化）时，若卖家尚未手动修改发货内容则按默认规则重建（数值对 → {result,a,b}）
+  // 解密结果到达（或变化）时，若卖家尚未手动修改发货内容则按默认规则重建（数值对 → {result,a,b}）；
+  // 仅切换「高级：JSON」视图不算手动编辑：重建时保留当前编辑模式（visual/json）。
   useEffect(() => {
     if (lastDecryptedRef.current === decrypted) {
       return
     }
     lastDecryptedRef.current = decrypted
     if (!deliverTouchedRef.current) {
-      setDeliverState(createDeliverEditorState(defaultDeliverPayload(decrypted), schemaFields))
+      const next = createDeliverEditorState(defaultDeliverPayload(decrypted), schemaFields)
+      setDeliverState(
+        deliverStateRef.current.mode === 'json' ? switchDeliverToJson(next) : next
+      )
     }
   }, [decrypted, schemaFields])
 
   const updateDeliverState = (next: DeliverEditorState) => {
     deliverTouchedRef.current = true
+    // 字段编辑后清除卡片级陈旧错误（如上次发货被阻止的提示）
+    setError(null)
     setDeliverState(next)
+  }
+
+  /** 切换可视化/JSON 视图：只切模式，不置「已手动编辑」标记（解密结果到达仍按默认 payload 重建） */
+  const toggleDeliverMode = () => {
+    setDeliverState((state) =>
+      state.mode === 'visual'
+        ? switchDeliverToJson(state)
+        : switchDeliverToVisual(state, schemaFields)
+    )
   }
 
   const run = async (key: string, action: () => Promise<void>) => {
@@ -310,6 +330,7 @@ const OrderCard = ({ order, meId, role, schemaFields }: OrderPanelProps) => {
               <OrderDataEditor
                 state={deliverState}
                 onChange={updateDeliverState}
+                onToggleMode={toggleDeliverMode}
                 schemaFields={schemaFields}
               />
               {order.status === 'paid' || order.status === 'delivered' ? (
@@ -379,6 +400,40 @@ export const OrdersTab = ({ role = 'buyer' }: { role?: OrderRole }) => {
     return map
   }, [products, marketProducts])
 
+  // 本地市场浏览结果不持久化（刷新后缺失）：按订单 productId 回源（本地商品库/上次浏览的商城缓存）
+  const [fetchedSchemas, setFetchedSchemas] = useState<Record<string, SchemaField[] | null>>({})
+  const missingProductIds = useMemo(() => {
+    const ids: string[] = []
+    for (const order of orders) {
+      if (schemaByProductId.has(order.productId)) {
+        continue
+      }
+      if (!Object.hasOwn(fetchedSchemas, order.productId) && !ids.includes(order.productId)) {
+        ids.push(order.productId)
+      }
+    }
+    return ids
+  }, [orders, schemaByProductId, fetchedSchemas])
+  useEffect(() => {
+    if (missingProductIds.length === 0) {
+      return
+    }
+    let cancelled = false
+    void (async () => {
+      const entries: Record<string, SchemaField[] | null> = {}
+      for (const productId of missingProductIds) {
+        const product = await getProduct(productId)
+        entries[productId] = parseInputSchema(product?.inputSchema ?? null)
+      }
+      if (!cancelled) {
+        setFetchedSchemas((prev) => ({ ...prev, ...entries }))
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [missingProductIds])
+
   const meId = account?.id ?? null
   const visible = orders.filter((order) =>
     role === 'buyer'
@@ -423,7 +478,12 @@ export const OrdersTab = ({ role = 'buyer' }: { role?: OrderRole }) => {
               order={order}
               meId={meId}
               role={role}
-              schemaFields={schemaByProductId.get(order.productId) ?? null}
+              schemaFields={
+                schemaByProductId.get(order.productId) ??
+                (Object.hasOwn(fetchedSchemas, order.productId)
+                  ? fetchedSchemas[order.productId]
+                  : null)
+              }
             />
           ))}
         </div>
