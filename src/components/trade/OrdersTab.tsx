@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   cancelLocalOrder,
   cancelIntent,
@@ -16,30 +16,45 @@ import {
 import { Button } from '../base/Button.js'
 import { showToast } from '../base/toastState.js'
 import {
-  describeOrderData,
-  formatJson,
   formatPoints,
   formatTime,
   orderCounterparty,
   orderStatusLabel,
-  readNumericPair,
+  parseInputSchema,
+  type SchemaField,
 } from './tradeFormat.js'
+import {
+  createDeliverEditorState,
+  defaultDeliverPayload,
+  resolveDeliverSubmit,
+  type DeliverEditorState,
+} from './orderDataModel.js'
+import { OrderDataView } from './OrderDataView.js'
+import { OrderDataEditor } from './OrderDataEditor.js'
 import { setDecryptedInput, setDeliveryResult, useTradeUiState } from './tradeUiState.js'
 import styles from './Trade.module.css'
 
 type OrderRole = 'buyer' | 'seller'
 
-type OrderPanelProps = { order: TradeOrderDTO; meId: string | null; role: OrderRole }
+type OrderPanelProps = {
+  order: TradeOrderDTO
+  meId: string | null
+  role: OrderRole
+  schemaFields: SchemaField[] | null
+}
 
-const OrderCard = ({ order, meId, role }: OrderPanelProps) => {
+const OrderCard = ({ order, meId, role, schemaFields }: OrderPanelProps) => {
   const isBuyer = role === 'buyer'
   const isSeller = role === 'seller'
   const decryptedInput = useTradeUiState((state) => state.decryptedInput)
   const delivery = useTradeUiState((state) => state.delivery)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [payloadText, setPayloadText] = useState('')
-  const [payloadTouched, setPayloadTouched] = useState(false)
+  const [deliverState, setDeliverState] = useState<DeliverEditorState>(() =>
+    createDeliverEditorState(defaultDeliverPayload(null), schemaFields)
+  )
+  const deliverTouchedRef = useRef(false)
+  const lastDecryptedRef = useRef<unknown>(null)
 
   const decrypted = decryptedInput?.orderId === order.id ? decryptedInput.data : null
   const delivered =
@@ -49,17 +64,21 @@ const OrderCard = ({ order, meId, role }: OrderPanelProps) => {
         ? order.deliveryData
         : null
 
-  const pair = decrypted ? readNumericPair(decrypted) : null
-  const defaultPayload = (): Record<string, unknown> => {
-    if (pair) {
-      return { result: pair.sum, a: pair.a, b: pair.b }
+  // 解密结果到达（或变化）时，若卖家尚未手动修改发货内容则按默认规则重建（数值对 → {result,a,b}）
+  useEffect(() => {
+    if (lastDecryptedRef.current === decrypted) {
+      return
     }
-    if (decrypted !== null && typeof decrypted === 'object' && decrypted !== undefined) {
-      return { result: decrypted }
+    lastDecryptedRef.current = decrypted
+    if (!deliverTouchedRef.current) {
+      setDeliverState(createDeliverEditorState(defaultDeliverPayload(decrypted), schemaFields))
     }
-    return { result: '已交付' }
+  }, [decrypted, schemaFields])
+
+  const updateDeliverState = (next: DeliverEditorState) => {
+    deliverTouchedRef.current = true
+    setDeliverState(next)
   }
-  const currentPayloadText = payloadTouched ? payloadText : formatJson(defaultPayload())
 
   const run = async (key: string, action: () => Promise<void>) => {
     if (busy) {
@@ -143,19 +162,18 @@ const OrderCard = ({ order, meId, role }: OrderPanelProps) => {
       setError('当前订单状态不允许发货')
       return
     }
-    let payload: unknown
-    if (payloadTouched) {
-      try {
-        payload = JSON.parse(currentPayloadText)
-      } catch {
-        setError('发货内容不是合法 JSON')
+    const resolved = resolveDeliverSubmit(deliverState)
+    if (!resolved.ok) {
+      if (deliverState.mode === 'json') {
+        // 错误显示在编辑器内（role=alert），不重复回写卡片级错误
+        setDeliverState((state) => ({ ...state, error: state.error ?? resolved.error }))
         return
       }
-    } else {
-      payload = defaultPayload()
+      setError(resolved.error)
+      return
     }
     const fresh = (await getOrder(order.id)) ?? order
-    const result = await deliverOrder(fresh, payload)
+    const result = await deliverOrder(fresh, resolved.payload)
     if (!result.ok) {
       if (result.locked) {
         showToast('已打开验证对话框，输入交易密码后请再次点击发货')
@@ -289,20 +307,11 @@ const OrderCard = ({ order, meId, role }: OrderPanelProps) => {
                   {busy === 'decrypt' ? '解密中…' : decrypted ? '重新解密买家输入' : '解密买家输入'}
                 </Button>
               </div>
-              <label className={styles.field}>
-                <span className={styles.fieldLabel}>发货内容（JSON；默认按解密输入自动生成结果）</span>
-                <textarea
-                  className={styles.textarea}
-                  data-testid="trade-order-deliver-payload"
-                  aria-label="发货内容（JSON）"
-                  rows={3}
-                  value={currentPayloadText}
-                  onChange={(event) => {
-                    setPayloadTouched(true)
-                    setPayloadText(event.target.value)
-                  }}
-                />
-              </label>
+              <OrderDataEditor
+                state={deliverState}
+                onChange={updateDeliverState}
+                schemaFields={schemaFields}
+              />
               {order.status === 'paid' || order.status === 'delivered' ? (
                 <div className={styles.itemActions}>
                   <Button
@@ -321,26 +330,27 @@ const OrderCard = ({ order, meId, role }: OrderPanelProps) => {
       ) : null}
 
       {error ? (
-        <p className={styles.error} role="alert">
+        <p className={styles.error} role="alert" data-testid="trade-order-error">
           {error}
         </p>
       ) : null}
 
       {decrypted !== null ? (
-        <div className={styles.resultBox} data-testid="trade-order-input-result">
-          <div>买家输入：{describeOrderData(decrypted)}</div>
-          {pair ? (
-            <div data-testid="trade-order-sum">
-              结果：{pair.a} + {pair.b} = {pair.sum}
-            </div>
-          ) : null}
-        </div>
+        <OrderDataView
+          data={decrypted}
+          testId="trade-order-input-result"
+          schemaFields={schemaFields}
+          title="买家输入"
+        />
       ) : null}
 
       {delivered !== null ? (
-        <div className={styles.resultBox} data-testid="trade-order-delivery-result">
-          <div>发货结果：{describeOrderData(delivered)}</div>
-        </div>
+        <OrderDataView
+          data={delivered}
+          testId="trade-order-delivery-result"
+          schemaFields={schemaFields}
+          title="发货结果"
+        />
       ) : null}
     </div>
   )
@@ -350,11 +360,24 @@ export const OrdersTab = ({ role = 'buyer' }: { role?: OrderRole }) => {
   const account = useTradeStore((state) => state.account)
   const orders = useTradeStore((state) => state.orders)
   const loading = useTradeStore((state) => state.loading)
+  const products = useTradeStore((state) => state.products)
+  const marketProducts = useTradeStore((state) => state.marketProducts)
 
   // 打开订单 Tab 时拉取最新订单状态（买家可能在别处已收到卖家发货 -> delivered）
   useEffect(() => {
     void refreshOrders(role)
   }, [role])
+
+  // 商品输入字段定义（用于买家输入/发货结果的字段标签映射）
+  const schemaByProductId = useMemo(() => {
+    const map = new Map<string, SchemaField[] | null>()
+    for (const product of [...marketProducts, ...products]) {
+      if (!map.has(product.id)) {
+        map.set(product.id, parseInputSchema(product.inputSchema))
+      }
+    }
+    return map
+  }, [products, marketProducts])
 
   const meId = account?.id ?? null
   const visible = orders.filter((order) =>
@@ -395,7 +418,13 @@ export const OrdersTab = ({ role = 'buyer' }: { role?: OrderRole }) => {
       ) : (
         <div className={styles.list}>
           {sorted.map((order) => (
-            <OrderCard key={order.id} order={order} meId={meId} role={role} />
+            <OrderCard
+              key={order.id}
+              order={order}
+              meId={meId}
+              role={role}
+              schemaFields={schemaByProductId.get(order.productId) ?? null}
+            />
           ))}
         </div>
       )}
