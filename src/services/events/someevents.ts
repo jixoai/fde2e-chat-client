@@ -348,7 +348,7 @@ const publish = async (
     return { seq, topic, data, createdAt }
   }
   if (productOrderTopic) {
-    // 本地商品订单事件：单帧投递给本地监听器（from=首个订阅来源/空；仅本地订阅/通知，不注入会话）
+    // 本地商品订单事件：帧只记一次（state/lastEvent/本地监听器），再按订阅者逐个路由（见 routeProductOrderSubscribers）
     const subscriber = [...subscriptionCache.values()].find((item) => item.topic === topic)
     await dispatchLocalFrame({
       seq,
@@ -395,6 +395,64 @@ const rememberSeen = (key: string): boolean => {
   return true
 }
 
+/**
+ * 本机商品订单事件按订阅来源路由（仅 `order.paid` 触发投递/注入；`order.created` 等保持仅本地通知）：
+ * - `from` 为 `miniapp:<appId>`：`deliverMiniAppEvent` 投递给运行中的小程序实例，不注入会话；
+ * - `from` 为聊天会话 id：注入 `[FROM <topic>]\n<data JSON>` 用户消息并触发该会话 AI 回合；
+ *   busy/会话不存在不注入，错误写入 state.lastError；
+ * - 每个订阅来源按 (seq, from) 去重，同一事件每个来源只路由一次。
+ */
+const routeProductOrderSubscribers = async (topic: string, seq: number, data: unknown): Promise<void> => {
+  const dataRecord =
+    data !== null && typeof data === 'object' && !Array.isArray(data)
+      ? (data as Record<string, unknown>)
+      : null
+  if (dataRecord?.type !== 'order.paid') {
+    // order.created 等：仅本地通知/本地监听（帧已更新 state 并 emitEvent），不注入会话、不投递小程序
+    return
+  }
+  const subscribers = [...subscriptionCache.values()].filter((item) => item.topic === topic)
+  if (subscribers.length === 0) {
+    return
+  }
+  const content = `[FROM ${topic}]\n${JSON.stringify(data ?? null)}`
+  let chatStore: typeof import('../chat/store.js') | null = null
+  for (const subscription of subscribers) {
+    const from = subscription.from
+    if (!from || from === SESSION_INBOX_FROM) {
+      continue
+    }
+    const deliveryKey = `product-route|${seq}|${from}`
+    if (!rememberSeen(deliveryKey)) {
+      continue
+    }
+    if (from.startsWith('miniapp:')) {
+      deliverMiniAppEvent({
+        from,
+        topic,
+        data,
+        seq,
+      })
+      continue
+    }
+    try {
+      if (!chatStore) {
+        chatStore = await import('../chat/store.js')
+      }
+      const result = await chatStore.injectEventUserMessage(from, topic, content)
+      if (!result.ok) {
+        useSomeEvents.setState({
+          lastError: result.error ?? result.message ?? '会话不存在或暂不可注入',
+        })
+      }
+    } catch (error) {
+      useSomeEvents.setState({
+        lastError: error instanceof Error ? error.message : '会话注入失败',
+      })
+    }
+  }
+}
+
 let lastSeq = 0
 let lastEventAccountId: string | null = null
 
@@ -413,9 +471,15 @@ const dispatchLocalFrame = async (payload: unknown): Promise<void> => {
   if (!Number.isFinite(seq) || seq <= 0 || !topic) {
     return
   }
+  const productOrderTopic = isLocalProductOrderTopic(topic)
   // 同 seq 同 from 只处理一次（同一 from 同主题多个 subid 不会重复注入/重复投递）；
-  // 无 from 时退回 subid 维度。
-  const dedupeKey = from ? `${seq}|${from}` : `${seq}|${subid}`
+  // 无 from 时退回 subid 维度。商品订单帧一份事件只记录/广播一次，再由 routeProductOrderSubscribers
+  // 按订阅来源逐个路由（每个 from 各一次）。
+  const dedupeKey = productOrderTopic
+    ? `product-frame|${seq}|${topic}`
+    : from
+      ? `${seq}|${from}`
+      : `${seq}|${subid}`
   if (!rememberSeen(dedupeKey)) {
     return
   }
@@ -437,8 +501,9 @@ const dispatchLocalFrame = async (payload: unknown): Promise<void> => {
   })
   emitEvent(frame)
 
-  if (isLocalProductOrderTopic(topic)) {
-    // 本机商品订单事件：仅本地订阅/通知，不注入会话/不投递小程序
+  if (productOrderTopic) {
+    // 本机商品订单事件：仅 order.paid 按订阅来源路由（miniapp 投递 / 会话注入）；order.created 仅本地通知
+    await routeProductOrderSubscribers(topic, seq, data)
     return
   }
   if (from === SESSION_INBOX_FROM) {
@@ -584,7 +649,7 @@ export const someevents = {
   querySub,
   unSub,
   publish,
-  /** 内部：本机商品订单事件（仅 product:<id>:orders 主题，本地发布，不注入会话） */
+  /** 内部：本机商品订单事件（仅 product:<id>:orders 主题，本地发布；order.paid 按订阅 from 路由：会话注入 / miniapp 投递） */
   publishProductOrder: (topic: string, data: unknown) => publish(topic, data, { localProductOrder: true }),
   /** 当前本地订阅 */
   list: (): SomeEventSubscription[] => [...subscriptionCache.values()],

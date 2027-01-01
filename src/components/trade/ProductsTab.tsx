@@ -211,15 +211,19 @@ const ProductCard = ({ product, meId }: { product: TradeProductDTO; meId: string
     if (subscribing) {
       return
     }
+    if (!activeId) {
+      setSubscribeMsg('请先进入一个聊天会话再订阅订单')
+      return
+    }
     setSubscribing(true)
     setSubscribeMsg(null)
     const result = await subscribeTopic({
       topic,
-      from: activeId || 'miniapp:trade-desk',
+      from: activeId,
       subid: `orders-${product.id.slice(0, 8)}`,
     })
     setSubscribing(false)
-    setSubscribeMsg(result.ok ? '已订阅订单事件' : result.error ?? '订阅失败')
+    setSubscribeMsg(result.ok ? '已订阅订单' : result.error ?? '订阅失败')
   }
 
   const renderStructuredInput = () => {
@@ -329,7 +333,11 @@ const ProductCard = ({ product, meId }: { product: TradeProductDTO; meId: string
           {subscribing ? '订阅中…' : subscribed ? '已订阅订单事件' : '订阅订单事件'}
         </Button>
       </div>
-      {subscribeMsg ? <span className={styles.itemMeta}>{subscribeMsg}</span> : null}
+      {subscribeMsg ? (
+        <span className={styles.itemMeta} data-testid="trade-product-subscribe-status">
+          {subscribeMsg}
+        </span>
+      ) : null}
 
       {open && canBuy ? (
         <div className={styles.section} data-testid="trade-buy-form" data-buy-mode={showBareJson ? 'json' : 'structured'}>
@@ -807,24 +815,42 @@ const ProductSubscribeButton = ({ product }: { product: TradeProductDTO }) => {
   const activeId = useChatStore((state) => state.activeId)
   const subscriptions = useTradeStore((state) => state.subscriptions)
   const [busy, setBusy] = useState(false)
+  const [statusMsg, setStatusMsg] = useState<string | null>(null)
   const topic = `product:${product.id}:orders`
   const subscribed = subscriptions.some((item) => item.topic === topic)
   return (
-    <Button
-      size="s"
-      variant="outlined"
-      disabled={busy}
-      onClick={async () => {
-        setBusy(true)
-        await subscribeTopic({
-          topic,
-          from: activeId || 'miniapp:trade-desk',
-          subid: `orders-${product.id.slice(0, 8)}`,
-        })
-        setBusy(false)
-      }}
-    >
-      {busy ? '订阅中…' : subscribed ? '已订阅订单' : '订阅订单'}
-    </Button>
+    <>
+      <Button
+        size="s"
+        variant="outlined"
+        data-testid="trade-product-subscribe-seller"
+        disabled={busy}
+        onClick={async () => {
+          if (busy) {
+            return
+          }
+          if (!activeId) {
+            setStatusMsg('请先进入一个聊天会话再订阅订单')
+            return
+          }
+          setBusy(true)
+          setStatusMsg(null)
+          const result = await subscribeTopic({
+            topic,
+            from: activeId,
+            subid: `orders-${product.id.slice(0, 8)}`,
+          })
+          setBusy(false)
+          setStatusMsg(result.ok ? '已订阅订单' : result.error ?? '订阅失败')
+        }}
+      >
+        {busy ? '订阅中…' : subscribed ? '已订阅订单' : '订阅订单'}
+      </Button>
+      {statusMsg ? (
+        <span className={styles.itemMeta} data-testid="trade-product-subscribe-status">
+          {statusMsg}
+        </span>
+      ) : null}
+    </>
   )
 }

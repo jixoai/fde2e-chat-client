@@ -122,7 +122,7 @@ const requiredTestIds = [
   'trade-transfer-query', 'trade-transfer-lookup', 'trade-lookup-item', 'trade-transfer-amount', 'trade-transfer-memo', 'trade-transfer-submit', 'trade-transfer-error',
   'trade-intent-item', 'trade-intent-cancel',
   'trade-ledger-item',
-  'trade-product-card', 'trade-product-buy', 'trade-buy-submit', 'trade-buy-json', 'trade-product-name', 'trade-product-desc', 'trade-product-price', 'trade-product-schema', 'trade-product-create-submit', 'trade-product-mine', 'trade-product-unlist', 'trade-product-relist', 'trade-product-subscribe',
+  'trade-product-card', 'trade-product-buy', 'trade-buy-submit', 'trade-buy-json', 'trade-product-name', 'trade-product-desc', 'trade-product-price', 'trade-product-schema', 'trade-product-create-submit', 'trade-product-mine', 'trade-product-unlist', 'trade-product-relist', 'trade-product-subscribe', 'trade-product-subscribe-seller', 'trade-product-subscribe-status',
   'trade-seller-entry', 'trade-buyer-entry', 'open-seller-panel',
   'trade-schema-editor', 'trade-schema-add-field', 'trade-schema-json-toggle', 'trade-schema-error',
   'trade-market-browse', 'trade-market-seller-input', 'trade-market-browse-submit',

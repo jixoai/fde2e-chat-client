@@ -646,10 +646,25 @@ never restricted by the iframe whitelist):
 HTTP calls, no SSE stream, no server-side subscription persistence. Each signed-in
 client keeps exactly one global in-memory subscription
 `subid=session-inbox, from=session:inbox, topic=session:inbox`. Local product order
-events (`product:<productId>:orders`, `data.type='order.created'`) are published on the
-same local bus by the built-in `/goods/` host handler when an order is written; only the
-internal `publishProductOrder` path may publish that topic (user/AI `someevents_publish`
-still only allows `session:` topics). `session:inbox` frames are
+events (`product:<productId>:orders`) are published on the same local bus: `order.created`
+(`data.type='order.created'`, status `pending_payment`) by the built-in `/goods/` host
+handler when an order is written, and `order.paid` (`data.type='order.paid'`, with
+`orderId`, `productId`, `productName`, `priceCents`, `buyer:{accountId,username}`,
+`sellerAccountId`, `status:'paid'`, `paidAt`) only by the seller trade store after the
+relayed `order.paid` passes source + points-ledger verification and the local seller order
+transitions `pending_payment` → `paid` (duplicate or unverified frames publish nothing).
+Only the internal `publishProductOrder` path may publish that topic (user/AI
+`someevents_publish` still only allows `session:` topics). Routing of a published
+`product:<id>:orders` frame (which still updates `lastEvent`/`lastError` and notifies
+`subscribeEvents` listeners once): `order.created` is local-only (no session injection,
+no miniapp delivery). For `order.paid`, each subscription of that topic is routed by its
+`from`: `from=miniapp:<appId>` → `deliverMiniAppEvent` (delivered to the running mini-app
+instances, never injects a session); `from=<chatSession.id>` → the session receives a
+`role=user` message with `name=product:<id>:orders` and body
+`[FROM product:<id>:orders]\n<data JSON>`, which triggers a normal AI reply turn (the
+seller's AI can then call `trade_order_decrypt` / mini-app `app_*` / `trade_order_deliver`).
+A busy or missing session is not injected; the error is recorded in
+`useSomeEvents.lastError`. `session:inbox` frames are
 routed locally through `routeCrossSessionMessage`. `session_send_message` publishes
 `{ type: 'session.message', toSessionId, fromSessionId, text, messageId }` to
 `session:inbox` and always falls back to local routing with the same payload; delivery is

@@ -2226,6 +2226,32 @@ const queueOrderRelayFrame = (fromAccountId: string, frame: Record<string, unkno
   pendingOrderRelayFrames.push({ fromAccountId, frame })
 }
 
+/** 本地事件总线发布商品订单事件（无 server 请求；失败静默） */
+const publishProductOrderEvent = (productId: string, data: Record<string, unknown>): void => {
+  void import('../events/someevents.js')
+    .then((mod) => mod.someevents.publishProductOrder(`product:${productId}:orders`, data))
+    .catch(() => {})
+}
+
+/**
+ * 卖家订单支付事件（账本核验通过、状态变为 paid 后发布到本地事件总线）：
+ * 订阅 `from=<会话id>` 的 product:<id>:orders 订阅会被 someevents 注入会话并唤醒 AI 回合；
+ * `from=miniapp:<appId>` 仅投递小程序。重复 order.paid 不会走到这里（幂等返回）。
+ */
+const publishSellerOrderPaidEvent = (order: LocalOrderRecord, paidAt: string): void => {
+  publishProductOrderEvent(order.productId, {
+    type: 'order.paid',
+    orderId: order.id,
+    productId: order.productId,
+    productName: order.productName,
+    priceCents: order.priceCents,
+    buyer: { accountId: order.buyerAccountId, username: order.buyerUsername },
+    sellerAccountId: order.sellerAccountId,
+    status: 'paid',
+    paidAt,
+  })
+}
+
 /**
  * 处理 relay 帧的 order.paid / order.deliver / order.cancel；返回是否已处理。
  * 来源校验（P1-6，伪造帧一律忽略并记 notice/日志）：
@@ -2329,6 +2355,9 @@ const processOrderRelayFrame = async (
       text: `收到买家 @${record.buyerUsername} 的付款，订单「${record.productName}」待发货`,
       orderId,
     })
+    // 账本核验通过、状态 pending_payment → paid：发布本地 order.paid 事件（订阅 from=会话 的会话 AI 被唤醒；
+    // from=miniapp:* 仅投递小程序；order.created 不经过此分支）
+    publishSellerOrderPaidEvent(updated, updated.paidAt ?? now)
     return true
   }
   if (type === 'order.deliver') {
@@ -2464,6 +2493,8 @@ export const reverifyPendingPayments = async (): Promise<{ verified: number; not
         text: `付款核验通过：订单「${order.productName}」待发货`,
         orderId: order.id,
       })
+      // 账本重新核验通过、状态 pending_payment → paid：同样发布 order.paid 本地事件（唤醒订阅会话 AI）
+      publishSellerOrderPaidEvent(updated, updated.paidAt ?? updated.updatedAt)
       result.verified += 1
     } else if (ledger === 'not_found') {
       result.notFound += 1
