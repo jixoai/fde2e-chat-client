@@ -12,9 +12,50 @@ import styles from './Messages.module.css'
 
 type AddTab = 'qr' | 'id'
 
-const isBarcodeDetectorAvailable = (): boolean =>
-  typeof window !== 'undefined' &&
-  typeof (window as unknown as { BarcodeDetector?: unknown }).BarcodeDetector === 'function'
+type BarcodeDetectorLike = {
+  detect: (input: CanvasImageSource) => Promise<Array<{ rawValue?: string }>>
+}
+type BarcodeDetectorCtor = new (opts?: { formats?: string[] }) => BarcodeDetectorLike
+type QrFrameDecoder = (video: HTMLVideoElement) => Promise<string | null> | string | null
+type JsQrDecoder = (
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  options?: { inversionAttempts?: 'dontInvert' | 'onlyInvert' | 'attemptBoth' | 'invertFirst' }
+) => { data: string } | null
+
+/** jsqr 为 CJS（module.exports = jsQR，带 __esModule/default）；动态 import 的互操作按运行时形状取函数 */
+const loadJsQr = async (): Promise<JsQrDecoder> => {
+  const mod = await import('jsqr')
+  const loaded = mod as unknown as { default?: unknown }
+  const candidate = typeof mod === 'function' ? mod : loaded.default
+  if (typeof candidate !== 'function') {
+    throw new Error('jsqr decoder unavailable')
+  }
+  return candidate as JsQrDecoder
+}
+
+const SCAN_INTERVAL_MS = 300
+/** 离屏 canvas 最大边长（像素）：限制 jsQR 单帧解码耗时，同时保留足够扫码分辨率 */
+const SCAN_MAX_EDGE = 1024
+
+const getBarcodeDetectorCtor = (): BarcodeDetectorCtor | null => {
+  const ctor = (window as unknown as { BarcodeDetector?: unknown }).BarcodeDetector
+  return typeof ctor === 'function' ? (ctor as BarcodeDetectorCtor) : null
+}
+
+const waitForVideoElement = async (
+  ref: { current: HTMLVideoElement | null },
+  attempts = 50
+): Promise<HTMLVideoElement | null> => {
+  for (let i = 0; i < attempts; i += 1) {
+    if (ref.current) {
+      return ref.current
+    }
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 20))
+  }
+  return ref.current
+}
 
 /** 添加联系人弹窗：粘贴身份二维码内容 / 输入账号 ID 或用户名（可选摄像头扫码） */
 export const AddContactDialog = () => {
@@ -30,8 +71,29 @@ export const AddContactDialog = () => {
   const videoRef = useRef<HTMLVideoElement>(null)
   const scanTimerRef = useRef<number | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
+  const scanningRef = useRef(false)
+  const decodingRef = useRef(false)
+  const scanGenerationRef = useRef(0)
+
+  /** 停止某条已被取消的扫码：只清理属于它的流/定时器，不得动新代际已接管的共享状态 */
+  const releaseScan = (stream: MediaStream | null, timer: number | null) => {
+    if (timer !== null) {
+      window.clearInterval(timer)
+    }
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        track.stop()
+      }
+      if (streamRef.current === stream) {
+        streamRef.current = null
+      }
+    }
+  }
 
   const stopScan = () => {
+    scanGenerationRef.current += 1
+    scanningRef.current = false
+    decodingRef.current = false
     if (scanTimerRef.current !== null) {
       window.clearInterval(scanTimerRef.current)
       scanTimerRef.current = null
@@ -123,44 +185,126 @@ export const AddContactDialog = () => {
     }
   }
 
+  /** 摄像头扫码：通用能力只需 getUserMedia；优先 BarcodeDetector（若存在），否则按需加载 jsQR 解码 */
   const startScan = async () => {
     setScanError(null)
-    const DetectorCtor = (window as unknown as { BarcodeDetector?: new (opts?: { formats?: string[] }) => { detect: (input: CanvasImageSource) => Promise<Array<{ rawValue?: string }>> } }).BarcodeDetector
-    if (!isBarcodeDetectorAvailable() || !DetectorCtor || !navigator.mediaDevices?.getUserMedia) {
+    const mediaDevices = navigator.mediaDevices
+    if (!mediaDevices || typeof mediaDevices.getUserMedia !== 'function') {
       setScanError(t('dmAddScanUnsupported'))
       return
     }
+    // 重复点击/已在校验中：先停掉旧流与定时器，再以新 generation 启动
+    stopScan()
+    const generation = scanGenerationRef.current
+    const isCurrent = () => scanGenerationRef.current === generation
+    let stream: MediaStream | null = null
+    let timer: number | null = null
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
+      stream = await mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+      })
+      // 打开摄像头期间弹窗被关闭/重新发起扫码：只释放本次流，不碰新代际状态
+      if (!isCurrent()) {
+        releaseScan(stream, null)
+        return
+      }
       streamRef.current = stream
-      const video = videoRef.current
+      scanningRef.current = true
+      setScanning(true)
+      const video = await waitForVideoElement(videoRef)
+      if (!isCurrent()) {
+        releaseScan(stream, null)
+        return
+      }
       if (!video) {
-        stopScan()
+        if (isCurrent()) {
+          setScanError(t('dmAddScanFailed'))
+          stopScan()
+        }
         return
       }
       video.srcObject = stream
+      video.muted = true
       await video.play()
-      setScanning(true)
-      const detector = new DetectorCtor({ formats: ['qr_code'] })
-      scanTimerRef.current = window.setInterval(() => {
-        if (!videoRef.current) {
+      if (!isCurrent()) {
+        releaseScan(stream, null)
+        return
+      }
+      const DetectorCtor = getBarcodeDetectorCtor()
+      let decoder: QrFrameDecoder
+      if (DetectorCtor) {
+        const detector = new DetectorCtor({ formats: ['qr_code'] })
+        decoder = async (frame) => {
+          const codes = await detector.detect(frame)
+          return codes[0]?.rawValue ?? null
+        }
+      } else {
+        // jsQR 仅扫码时动态加载（不进首屏/主包首载）
+        const jsQR = await loadJsQr()
+        const canvas = document.createElement('canvas')
+        const ctx = canvas.getContext('2d', { willReadFrequently: true })
+        decoder = (frame) => {
+          if (!ctx) {
+            return null
+          }
+          const width = frame.videoWidth
+          const height = frame.videoHeight
+          if (!width || !height) {
+            return null
+          }
+          const scale = Math.min(1, SCAN_MAX_EDGE / Math.max(width, height))
+          const targetW = Math.max(1, Math.round(width * scale))
+          const targetH = Math.max(1, Math.round(height * scale))
+          if (canvas.width !== targetW || canvas.height !== targetH) {
+            canvas.width = targetW
+            canvas.height = targetH
+          }
+          ctx.drawImage(frame, 0, 0, targetW, targetH)
+          const imageData = ctx.getImageData(0, 0, targetW, targetH)
+          const code = jsQR(imageData.data, targetW, targetH, { inversionAttempts: 'dontInvert' })
+          return code?.data ?? null
+        }
+      }
+      if (!isCurrent()) {
+        releaseScan(stream, null)
+        return
+      }
+      timer = window.setInterval(() => {
+        if (
+          scanGenerationRef.current !== generation ||
+          !scanningRef.current ||
+          decodingRef.current
+        ) {
           return
         }
-        void detector
-          .detect(videoRef.current)
-          .then((codes) => {
-            const raw = codes[0]?.rawValue
-            if (raw) {
+        const current = videoRef.current
+        if (!current) {
+          return
+        }
+        decodingRef.current = true
+        void Promise.resolve()
+          .then(() => decoder(current))
+          .then((raw) => {
+            if (raw && scanGenerationRef.current === generation) {
               setQrText(raw)
               stopScan()
               void addByQr(raw)
             }
           })
           .catch(() => {})
-      }, 400)
+          .finally(() => {
+            decodingRef.current = false
+          })
+      }, SCAN_INTERVAL_MS)
+      scanTimerRef.current = timer
     } catch {
-      setScanError(t('dmAddScanFailed'))
-      stopScan()
+      // 只有当前代际才能报错/停止；过期的错误（如上一轮被拒绝的请求）静默丢弃
+      if (isCurrent()) {
+        setScanError(t('dmAddScanFailed'))
+        stopScan()
+      } else {
+        releaseScan(stream, timer)
+      }
     }
   }
 
@@ -226,6 +370,7 @@ export const AddContactDialog = () => {
               onClick={() => {
                 setTab(item.key)
                 setError(null)
+                stopScan()
               }}
             >
               {item.label}

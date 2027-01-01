@@ -31,10 +31,11 @@ import {
   IconChevronRightOutline14,
   IconCloseOutline16,
   IconColumnsOutline16,
+  IconDesktopOutline16,
   IconLoadingOutline16,
   IconMenuOutline20,
   IconPauseOutline16,
-  IconPlayMediaOutline16,
+  IconPlayOutline16,
   IconRefreshOutline16,
 } from '../base/icons.js'
 import { AppIcon } from './AppIcon.js'
@@ -411,17 +412,30 @@ export const MiniAppPanel = () => {
     setSessionPickerAnchor(null)
   }, [activeSessionId])
 
-  // 新建实例时自动选中
-  const knownIdsRef = useRef<Set<string>>(new Set())
+  // 面板从关闭→打开时默认落在桌面（首页）；若同时存在外部聚焦请求（miniapp_run/通知卡），
+  // 后声明的 focusNonce effect 会覆盖回目标实例视图。桌面与运行中实例共存（切桌面不停止/不卸载实例）。
+  useEffect(() => {
+    if (panelOpen) {
+      setShowList(true)
+    }
+  }, [panelOpen])
+
+  // 新建实例时自动选中并进入实例视图：只对「本次新出现的实例」触发（首次渲染/切会话时
+  // 已有实例不触发，避免把用户刚切到的桌面强行关回实例视图；点桌面图标运行仍会因新增而进入实例）。
+  const knownIdsRef = useRef<Set<string> | null>(null)
   useEffect(() => {
     const current = new Set(instances.map((item) => item.instanceId))
+    const previous = knownIdsRef.current
+    knownIdsRef.current = current
+    if (previous === null) {
+      return
+    }
     for (const id of current) {
-      if (!knownIdsRef.current.has(id)) {
+      if (!previous.has(id)) {
         setSelectedInstanceId(id)
         setShowList(false)
       }
     }
-    knownIdsRef.current = current
   }, [instances])
 
   // 外部「聚焦请求」（AI 工具 miniapp_run 激活 / 通知卡点击）按 focusNonce 消费一次：
@@ -792,7 +806,9 @@ export const MiniAppPanel = () => {
           </button>
         ) : null}
         {isMobile && showInstances ? null : (
-          <span className={styles.headerTitle}>{t('miniAppPanelTitle')}</span>
+          <span className={styles.headerTitle}>
+            {showInstances ? t('miniAppPanelTitle') : t('miniAppDesktopTitle')}
+          </span>
         )}
         {showInstances && instances.length > 0 ? (
           <span
@@ -844,15 +860,22 @@ export const MiniAppPanel = () => {
             <button
               type="button"
               className={styles.iconButton}
-              aria-label={t('miniAppSuspend')}
-              title={t('miniAppSuspendHint')}
+              aria-label={suspendingId === selected.instanceId ? t('miniAppSuspending') : t('miniAppSuspend')}
+              title={suspendingId === selected.instanceId ? t('miniAppSuspending') : t('miniAppSuspendHint')}
+              aria-busy={suspendingId === selected.instanceId ? 'true' : undefined}
               data-testid="miniapp-suspend-button"
               disabled={suspendingId === selected.instanceId}
               onClick={() => {
                 void suspendInstance(selected)
               }}
             >
-              <IconPauseOutline16 />
+              {suspendingId === selected.instanceId ? (
+                <span className={styles.spinIcon} aria-hidden="true">
+                  <IconLoadingOutline16 />
+                </span>
+              ) : (
+                <IconPauseOutline16 />
+              )}
             </button>
           ) : null}
           {showInstances && selected ? (
@@ -894,16 +917,28 @@ export const MiniAppPanel = () => {
               <IconColumnsOutline16 />
             </button>
           ) : null}
+          {showInstances && !isMobile ? (
+            <button
+              type="button"
+              className={styles.iconButton}
+              aria-label={t('miniAppOpenDesktop')}
+              title={t('miniAppOpenDesktop')}
+              data-testid="miniapp-open-desktop"
+              onClick={() => setShowList(true)}
+            >
+              <IconDesktopOutline16 />
+            </button>
+          ) : null}
           {instances.length > 0 ? (
             <button
               type="button"
               className={styles.backButton}
-              aria-label={showList ? t('miniAppRunning') : t('miniAppOpenFromList')}
-              title={showList ? t('miniAppRunning') : t('miniAppOpenFromList')}
+              aria-label={showList ? t('miniAppBackToRunning') : t('miniAppOpenFromList')}
+              title={showList ? t('miniAppBackToRunning') : t('miniAppOpenFromList')}
               data-testid="miniapp-toggle-list"
               onClick={() => setShowList((value) => !value)}
             >
-              {isMobile ? (showList ? t('miniAppRunning') : '＋') : showList ? t('miniAppRunning') : t('miniAppOpenFromList')}
+              {showList ? t('miniAppBackToRunning') : t('miniAppDesktopLabel')}
             </button>
           ) : null}
           {!isMobile ? (
@@ -1034,8 +1069,17 @@ export const MiniAppPanel = () => {
                       <button
                         type="button"
                         className={styles.tabClose}
-                        aria-label={`${t('miniAppSuspend')} ${label}`}
-                        title={t('miniAppSuspendHint')}
+                        aria-label={
+                          suspendingId === instance.instanceId
+                            ? t('miniAppSuspending')
+                            : `${t('miniAppSuspend')} ${label}`
+                        }
+                        title={
+                          suspendingId === instance.instanceId
+                            ? t('miniAppSuspending')
+                            : t('miniAppSuspendHint')
+                        }
+                        aria-busy={suspendingId === instance.instanceId ? 'true' : undefined}
                         data-testid="miniapp-split-suspend"
                         data-instance-id={instance.instanceId}
                         disabled={instance.status === 'suspended' || suspendingId === instance.instanceId}
@@ -1044,7 +1088,13 @@ export const MiniAppPanel = () => {
                           void suspendInstance(instance)
                         }}
                       >
-                        <IconPauseOutline16 />
+                        {suspendingId === instance.instanceId ? (
+                          <span className={styles.spinIcon} aria-hidden="true">
+                            <IconLoadingOutline16 />
+                          </span>
+                        ) : (
+                          <IconPauseOutline16 />
+                        )}
                       </button>
                       <button
                         type="button"
@@ -1057,7 +1107,11 @@ export const MiniAppPanel = () => {
                         <IconCloseOutline16 />
                       </button>
                     </div>
-                    <MiniAppInstanceSlot instance={instance} visible />
+                    <MiniAppInstanceSlot
+                      instance={instance}
+                      visible
+                      suspending={suspendingId === instance.instanceId}
+                    />
                   </div>
                 )
               })}
@@ -1069,6 +1123,7 @@ export const MiniAppPanel = () => {
                   key={instance.instanceId}
                   instance={instance}
                   visible={instance.instanceId === effectiveSelectedId}
+                  suspending={suspendingId === instance.instanceId}
                 />
               ))}
             </div>
@@ -1084,6 +1139,17 @@ export const MiniAppPanel = () => {
             data-dragging-id={dockDraggingId ?? ''}
             data-dock-order={orderedInstances.map((item) => item.appId).join(',')}
           >
+            {/* 常驻桌面/home 入口：任何实例状态下都能一键回桌面，不停止/不卸载运行中实例 */}
+            <button
+              type="button"
+              className={styles.dockHome}
+              aria-label={t('miniAppOpenDesktop')}
+              title={t('miniAppOpenDesktop')}
+              data-testid="miniapp-dock-desktop"
+              onClick={() => setShowList(true)}
+            >
+              <IconDesktopOutline16 />
+            </button>
             <div
               ref={dockRef}
               className={styles.dockScroller}
@@ -1168,8 +1234,17 @@ export const MiniAppPanel = () => {
                     <button
                       type="button"
                       className={clsx(styles.dockClose, styles.dockSuspend)}
-                      aria-label={`${t('miniAppSuspend')} ${label}`}
-                      title={t('miniAppSuspendHint')}
+                      aria-label={
+                        suspendingId === instance.instanceId
+                          ? t('miniAppSuspending')
+                          : `${t('miniAppSuspend')} ${label}`
+                      }
+                      title={
+                        suspendingId === instance.instanceId
+                          ? t('miniAppSuspending')
+                          : t('miniAppSuspendHint')
+                      }
+                      aria-busy={suspendingId === instance.instanceId ? 'true' : undefined}
                       data-testid="miniapp-tab-suspend"
                       data-instance-id={instance.instanceId}
                       disabled={instance.status === 'suspended' || suspendingId === instance.instanceId}
@@ -1178,7 +1253,13 @@ export const MiniAppPanel = () => {
                         void suspendInstance(instance)
                       }}
                     >
-                      <IconPauseOutline16 />
+                      {suspendingId === instance.instanceId ? (
+                        <span className={styles.spinIcon} aria-hidden="true">
+                          <IconLoadingOutline16 />
+                        </span>
+                      ) : (
+                        <IconPauseOutline16 />
+                      )}
                     </button>
                     <button
                       type="button"
@@ -1255,9 +1336,12 @@ const otherSessionsRunning = (sessionId: string): number => {
 const MiniAppInstanceSlot = ({
   instance,
   visible,
+  suspending = false,
 }: {
   instance: MiniAppInstance
   visible: boolean
+  /** 当前实例正处于挂起中（Owner 2026-12-31：覆盖层可见「挂起中…」） */
+  suspending?: boolean
 }) => {
   const t = useTranslate()
   const slotRef = useRef<HTMLDivElement>(null)
@@ -1265,6 +1349,9 @@ const MiniAppInstanceSlot = ({
   useMiniApp((state) => state.apps)
   const record = getInstanceRecord(instance.instanceId)
   const suspended = instance.status === 'suspended'
+  // 恢复（「运行」）点击后的启动中状态：按钮禁用+spinner+「启动中…」，overlay 显示到实例
+  // 进入 loading（由既有 loading overlay 以「启动中…」接管）或 ready/error（结束）
+  const [starting, setStarting] = useState(false)
 
   useLayoutEffect(() => {
     attachMiniAppSlot(instance.instanceId, slotRef.current)
@@ -1282,10 +1369,39 @@ const MiniAppInstanceSlot = ({
     }
   }, [record, instance.instanceId])
 
+  // 启动中结束：实例进入 ready/error（或已不再是 suspended/loading）时复位
+  useEffect(() => {
+    if (starting && instance.status !== 'suspended' && instance.status !== 'loading') {
+      setStarting(false)
+    }
+  }, [starting, instance.status])
+
   const overlayHost = getInstanceOverlayContainer(instance.instanceId)
-  const onResume = () => {
-    void resumeMiniAppInstance(instance.instanceId)
+  const onResume = async () => {
+    if (starting) {
+      return
+    }
+    setStarting(true)
+    const result = await resumeMiniAppInstance(instance.instanceId)
+    if (!result.ok) {
+      setMiniAppNotice({ text: result.message ?? t('miniAppRunFailed', { message: '' }), error: true })
+      setStarting(false)
+    }
   }
+
+  const suspendingOverlay = suspending && !suspended && !starting ? (
+    <div
+      className={overlayHost ? clsx(styles.suspendingOverlay, styles.loadingOverlayLive) : clsx(styles.suspendingOverlay, styles.suspendingOverlaySlot)}
+      role="status"
+      aria-live="polite"
+      data-testid="miniapp-suspending"
+    >
+      <span className={styles.spinIcon} aria-hidden="true">
+        <IconLoadingOutline16 />
+      </span>
+      <span>{t('miniAppSuspending')}</span>
+    </div>
+  ) : null
 
   return (
     <div
@@ -1294,6 +1410,8 @@ const MiniAppInstanceSlot = ({
       data-testid="miniapp-instance"
       data-instance-id={instance.instanceId}
       data-visible={visible ? '1' : '0'}
+      data-suspending={suspending ? '1' : undefined}
+      data-starting={starting ? '1' : undefined}
     >
       {!record ? <div className={styles.empty}>{t('miniAppLoading')}</div> : null}
       {suspended ? (
@@ -1313,25 +1431,54 @@ const MiniAppInstanceSlot = ({
             type="button"
             className={styles.resumeButton}
             data-testid="miniapp-resume-button"
-            aria-label={t('miniAppResume')}
-            title={t('miniAppResume')}
+            aria-busy={starting ? 'true' : undefined}
+            aria-label={starting ? t('miniAppStarting') : t('miniAppResume')}
+            title={starting ? t('miniAppStarting') : t('miniAppResume')}
+            disabled={starting}
             onClick={(event) => {
               event.stopPropagation()
-              onResume()
+              void onResume()
             }}
           >
-            <IconPlayMediaOutline16 />
-            <span>{t('miniAppResume')}</span>
+            {starting ? (
+              <span className={styles.spinIcon} aria-hidden="true">
+                <IconLoadingOutline16 />
+              </span>
+            ) : (
+              <IconPlayOutline16 />
+            )}
+            <span>{starting ? t('miniAppStarting') : t('miniAppResume')}</span>
           </button>
+        </div>
+      ) : null}
+      {starting && suspended ? (
+        <div
+          className={styles.startingOverlay}
+          role="status"
+          aria-live="polite"
+          data-testid="miniapp-starting"
+        >
+          <span className={styles.spinIcon} aria-hidden="true">
+            <IconLoadingOutline16 />
+          </span>
+          <span>{t('miniAppStarting')}</span>
         </div>
       ) : null}
       {overlayHost
         ? createPortal(
             <>
+              {suspendingOverlay}
               {instance.status === 'loading' ? (
-                <div className={clsx(styles.loadingOverlay, styles.loadingOverlayLive)} role="status" data-testid="miniapp-loading-overlay">
-                  <IconLoadingOutline16 />
-                  <span>{t('miniAppLoading')}</span>
+                <div
+                  className={clsx(styles.loadingOverlay, styles.loadingOverlayLive)}
+                  role="status"
+                  aria-live="polite"
+                  data-testid={starting ? 'miniapp-starting' : 'miniapp-loading-overlay'}
+                >
+                  <span className={styles.spinIcon} aria-hidden="true">
+                    <IconLoadingOutline16 />
+                  </span>
+                  <span>{starting ? t('miniAppStarting') : t('miniAppLoading')}</span>
                 </div>
               ) : null}
               {instance.status === 'error' ? (
@@ -1342,7 +1489,7 @@ const MiniAppInstanceSlot = ({
             </>,
             overlayHost
           )
-        : null}
+        : suspendingOverlay}
     </div>
   )
 }

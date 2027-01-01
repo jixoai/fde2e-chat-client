@@ -658,8 +658,13 @@ try {
         }
         localStorage.setItem('chat-demo:theme-preference', 'light');
       } catch {}
-      const probe = { shellAt: null, kernelAt: null, shellBytes: null, shellResources: null };
+      const probe = { shellAt: null, kernelAt: null, shellBytes: null, shellResources: null, longTasks: [] };
       window.__bootProbe = probe;
+      try {
+        new PerformanceObserver((list) => {
+          for (const e of list.getEntries()) probe.longTasks.push({ start: Math.round(e.startTime), dur: Math.round(e.duration) });
+        }).observe({ type: 'longtask', buffered: true });
+      } catch {}
       const check = () => {
         const phase = document.documentElement ? document.documentElement.dataset.bootPhase : undefined;
         if (phase === 'kernel' && probe.kernelAt === null) {
@@ -877,6 +882,37 @@ try {
   assert.equal(appState.storedActive, 'S2', '接管后 localStorage activeId 保持 S2')
   assert.equal(appState.inputValue, '草稿-S2', '接管后 S2 草稿保持')
   assert.equal(kernelHttpLog().length, 1, '接管后内核 chunk HTTP 请求仍仅 1 次')
+
+  // WebMCP 垫片回归（2027-01-01）：无原生 document.modelContext 时垫片不得被当作原生递归注册（曾致主线程卡死数秒）
+  const bootPerf = await evaluate(`(() => {
+    const probe = window.__bootProbe || {};
+    const lt = Array.isArray(probe.longTasks) ? probe.longTasks : [];
+    const maxLong = lt.reduce((m, e) => Math.max(m, e.dur || 0), 0);
+    const shim = Boolean(document.modelContext && document.modelContext.__fde2eModelContextShim === true);
+    let regMs = null;
+    let regOk = false;
+    try {
+      const t0 = performance.now();
+      const cleanup = document.modelContext.registerTool({ name: 'probe_boot_reg', description: 'probe', inputSchema: { type: 'object' }, execute: () => ({ ok: true }) });
+      regMs = Math.round((performance.now() - t0) * 10) / 10;
+      regOk = typeof cleanup === 'function';
+      if (regOk) cleanup();
+    } catch (e) {
+      regOk = 'err:' + String(e);
+    }
+    return { maxLong, longTasks: lt, shim, regMs, regOk };
+  })()`)
+  assert.equal(bootPerf.shim, true, '无原生 modelContext 时安装兼容垫片（带 __fde2eModelContextShim 标记）')
+  assert.equal(bootPerf.regOk, true, 'document.modelContext.registerTool 返回清理函数')
+  assert.ok(
+    typeof bootPerf.regMs === 'number' && bootPerf.regMs < 200,
+    `垫片注册工具必须快速返回（实测 ${bootPerf.regMs}ms；旧递归 bug 会卡死数秒）`
+  )
+  assert.ok(
+    bootPerf.maxLong < 800,
+    `内核启动期间最长主线程长任务必须 <800ms（实测 ${bootPerf.maxLong}ms；旧垫片递归 bug 实测 >1600ms）`
+  )
+  console.log('METRICS boot: maxLongTask', bootPerf.maxLong, 'ms; longTasks', JSON.stringify(bootPerf.longTasks), '; shim registerTool', bootPerf.regMs, 'ms')
 
   // 排队消息补发到 S1（S2 活跃期间）：收到 mock SSE 回复，无重复
   await waitUntil(() => messageRequests.some((r) => r.content.includes('排队消息一')), 15_000, 'queued message flush request')

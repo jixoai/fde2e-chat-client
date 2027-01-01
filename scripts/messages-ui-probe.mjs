@@ -949,8 +949,8 @@ try {
   await waitFor(`document.querySelector('[data-testid="dm-add-error"]')`, 10_000, 'locked add error')
   const lockedErr = await evaluate(`document.querySelector('[data-testid="dm-add-error"]').textContent`)
   assert.ok(
-    lockedErr.includes('解锁') || lockedErr.includes('unlock') || lockedErr.includes('交易密码'),
-    `未解锁加好友应提示输入交易密码解锁（实际: ${lockedErr}）`
+    lockedErr.includes('验证') || lockedErr.includes('verify') || lockedErr.includes('交易密码'),
+    `未验证加好友应提示验证交易密码（实际: ${lockedErr}）`
   )
   await clickTestId('dm-add-cancel')
   await waitFor(`!document.querySelector('[data-testid="dm-add-qr-input"]')`, 4_000, 'add dialog closed')

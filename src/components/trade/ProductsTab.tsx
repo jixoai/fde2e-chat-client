@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useChatStore } from '../../services/chat/store.js'
 import {
   browseSellerProducts,
@@ -17,19 +17,49 @@ import {
 import { Button } from '../base/Button.js'
 import { describeInputSchema, formatPoints, parseInputSchema } from './tradeFormat.js'
 import { setConfirmError } from './tradeUiState.js'
+import { SchemaEditor } from './SchemaEditor.js'
+import {
+  createSchemaEditorState,
+  resolveSchemaSubmit,
+  type SchemaEditorState,
+} from './schemaModel.js'
 import styles from './Trade.module.css'
 
-const DEFAULT_SCHEMA = `{
-  "fields": [
-    { "name": "a", "label": "数字 A", "type": "number" },
-    { "name": "b", "label": "数字 B", "type": "number" }
-  ]
-}`
+/** 不可解析 schema 的兜底：按顶层键生成键值输入（对象且 type=number → 数字，否则文本） */
+type FallbackInput = { key: string; label: string; numeric: boolean }
+
+const fallbackInputs = (schema: unknown): FallbackInput[] | null => {
+  if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) {
+    return null
+  }
+  const keys = Object.keys(schema as Record<string, unknown>).filter((key) => key !== 'fields')
+  if (keys.length === 0) {
+    return null
+  }
+  return keys.map((key) => {
+    const meta = (schema as Record<string, unknown>)[key]
+    const numeric =
+      meta !== null &&
+      typeof meta === 'object' &&
+      (meta as Record<string, unknown>).type === 'number'
+    return { key, label: key, numeric }
+  })
+}
 
 /** 商品卡片：浏览 + 购买表单 + 订阅订单 */
 const ProductCard = ({ product, meId }: { product: TradeProductDTO; meId: string | null }) => {
   const [open, setOpen] = useState(false)
-  const [fieldValues, setFieldValues] = useState<Record<string, string>>({})
+  const [fieldValues, setFieldValues] = useState<Record<string, string>>(() => {
+    const parsedFields = parseInputSchema(product.inputSchema)
+    const initial: Record<string, string> = {}
+    for (const field of parsedFields ?? []) {
+      if (field.defaultValue !== undefined) {
+        initial[field.name] = field.defaultValue
+      }
+    }
+    return initial
+  })
+  const [jsonMode, setJsonMode] = useState(false)
   const [jsonText, setJsonText] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -39,16 +69,43 @@ const ProductCard = ({ product, meId }: { product: TradeProductDTO; meId: string
   const activeId = useChatStore((state) => state.activeId)
   const subscriptions = useTradeStore((state) => state.subscriptions)
   const fields = useMemo(() => parseInputSchema(product.inputSchema), [product.inputSchema])
+  const fallback = useMemo(
+    () => (fields ? null : fallbackInputs(product.inputSchema)),
+    [fields, product.inputSchema]
+  )
+  const topic = `product:${product.id}:orders`
+  const subscribed = subscriptions.some((item) => item.topic === topic)
   const isMine = meId !== null && product.sellerAccountId === meId
   const offline = !product.sellerOnline
   const canBuy = product.status === 'active' && !isMine && !offline
-
-  const topic = `product:${product.id}:orders`
-  const subscribed = subscriptions.some((item) => item.topic === topic)
+  /**
+   * 默认结构化；仅当 schema 完全无结构（null/空对象）时才回溯到高级 JSON 开关。
+   * 非对象 schema（数组/字符串/数字等）默认不暴露裸 JSON：首选用高级开关折叠，或给出结构化兜底提示。
+   */
+  const nonObjectSchema =
+    product.inputSchema !== null &&
+    product.inputSchema !== undefined &&
+    (typeof product.inputSchema !== 'object' || Array.isArray(product.inputSchema))
+  const structuredMode =
+    fields !== null ||
+    fallback !== null ||
+    product.inputSchema === null ||
+    product.inputSchema === undefined ||
+    (typeof product.inputSchema === 'object' &&
+      !Array.isArray(product.inputSchema) &&
+      Object.keys(product.inputSchema as object).filter((k) => k !== 'fields').length === 0)
 
   const resetForm = () => {
-    setFieldValues({})
+    const next: Record<string, string> = {}
+    const parsedFields = parseInputSchema(product.inputSchema)
+    for (const field of parsedFields ?? []) {
+      if (field.defaultValue !== undefined) {
+        next[field.name] = field.defaultValue
+      }
+    }
+    setFieldValues(next)
     setJsonText('')
+    setJsonMode(false)
   }
 
   const buildPayload = (): { ok: true; payload: unknown } | { ok: false; error: string } => {
@@ -58,6 +115,9 @@ const ProductCard = ({ product, meId }: { product: TradeProductDTO; meId: string
         const raw = (fieldValues[field.name] ?? '').trim()
         if (field.type === 'number') {
           if (raw === '') {
+            if (!field.required) {
+              continue
+            }
             return { ok: false, error: `请填写「${field.label}」` }
           }
           const value = Number(raw)
@@ -67,6 +127,9 @@ const ProductCard = ({ product, meId }: { product: TradeProductDTO; meId: string
           payload[field.name] = value
         } else {
           if (raw === '') {
+            if (!field.required) {
+              continue
+            }
             return { ok: false, error: `请填写「${field.label}」` }
           }
           payload[field.name] = raw
@@ -74,19 +137,44 @@ const ProductCard = ({ product, meId }: { product: TradeProductDTO; meId: string
       }
       return { ok: true, payload }
     }
-    const text = jsonText.trim()
-    if (!text) {
-      return { ok: true, payload: {} }
-    }
-    try {
-      const parsed: unknown = JSON.parse(text)
-      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { ok: false, error: '输入需为 JSON 对象' }
+    if (fallback && !jsonMode) {
+      const payload: Record<string, unknown> = {}
+      for (const item of fallback) {
+        const raw = (fieldValues[item.key] ?? '').trim()
+        if (item.numeric) {
+          if (raw === '') {
+            return { ok: false, error: `请填写「${item.label}」` }
+          }
+          const value = Number(raw)
+          if (!Number.isFinite(value)) {
+            return { ok: false, error: `「${item.label}」需为数字` }
+          }
+          payload[item.key] = value
+        } else {
+          payload[item.key] = raw
+        }
       }
-      return { ok: true, payload: parsed }
-    } catch {
-      return { ok: false, error: '输入不是合法 JSON' }
+      return { ok: true, payload }
     }
+    if (!structuredMode || jsonMode) {
+      if (nonObjectSchema && !jsonMode) {
+        return { ok: false, error: '请开启「高级：JSON」填写输入' }
+      }
+      const text = jsonText.trim()
+      if (!text) {
+        return { ok: true, payload: {} }
+      }
+      try {
+        const parsed: unknown = JSON.parse(text)
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return { ok: false, error: '输入需为 JSON 对象' }
+        }
+        return { ok: true, payload: parsed }
+      } catch {
+        return { ok: false, error: '输入不是合法 JSON' }
+      }
+    }
+    return { ok: true, payload: {} }
   }
 
   const buy = async () => {
@@ -131,8 +219,59 @@ const ProductCard = ({ product, meId }: { product: TradeProductDTO; meId: string
       subid: `orders-${product.id.slice(0, 8)}`,
     })
     setSubscribing(false)
-    setSubscribeMsg(result.ok ? '已订阅本地订单事件（订单写入时本地总线通知）' : result.error ?? '订阅失败')
+    setSubscribeMsg(result.ok ? '已订阅订单事件' : result.error ?? '订阅失败')
   }
+
+  const renderStructuredInput = () => {
+    if (fields) {
+      return fields.map((field) => (
+        <label key={field.name} className={styles.field}>
+          <span className={styles.fieldLabel}>
+            {field.label}
+            {field.required ? <span className={styles.requiredMark}>*</span> : null}
+          </span>
+          <input
+            className={styles.input}
+            data-testid={`trade-buy-input-${field.name}`}
+            aria-label={field.label}
+            aria-required={field.required ? true : undefined}
+            inputMode={field.type === 'number' ? 'decimal' : 'text'}
+            placeholder={field.description ?? (field.defaultValue !== undefined ? field.defaultValue : '')}
+            value={fieldValues[field.name] ?? ''}
+            onChange={(event) =>
+              setFieldValues((prev) => ({ ...prev, [field.name]: event.target.value }))
+            }
+          />
+        </label>
+      ))
+    }
+    if (fallback && !jsonMode) {
+      return fallback.map((item) => (
+        <label key={item.key} className={styles.field}>
+          <span className={styles.fieldLabel}>
+            {item.label}
+            <span className={styles.requiredMark}>*</span>
+          </span>
+          <input
+            className={styles.input}
+            data-testid={`trade-buy-input-${item.key}`}
+            aria-label={item.label}
+            inputMode={item.numeric ? 'decimal' : 'text'}
+            value={fieldValues[item.key] ?? ''}
+            onChange={(event) =>
+              setFieldValues((prev) => ({ ...prev, [item.key]: event.target.value }))
+            }
+          />
+        </label>
+      ))
+    }
+    return null
+  }
+
+  const showJsonFallback = !fields && (!fallback || jsonMode)
+  const canToggleJson = !fields && (fallback !== null || nonObjectSchema || !structuredMode)
+  /** 仅高级开关打开后才渲染裸 JSON（默认不渲染；非对象 schema 也未打开时给可读提示） */
+  const showBareJson = jsonMode && canToggleJson && !fields && (!fallback || jsonMode)
 
   return (
     <div
@@ -193,35 +332,45 @@ const ProductCard = ({ product, meId }: { product: TradeProductDTO; meId: string
       {subscribeMsg ? <span className={styles.itemMeta}>{subscribeMsg}</span> : null}
 
       {open && canBuy ? (
-        <div className={styles.section} data-testid="trade-buy-form">
-          {fields ? (
-            fields.map((field) => (
-              <label key={field.name} className={styles.field}>
-                <span className={styles.fieldLabel}>{field.label}</span>
-                <input
-                  className={styles.input}
-                  data-testid={`trade-buy-input-${field.name}`}
-                  aria-label={field.label}
-                  inputMode={field.type === 'number' ? 'decimal' : 'text'}
-                  value={fieldValues[field.name] ?? ''}
-                  onChange={(event) =>
-                    setFieldValues((prev) => ({ ...prev, [field.name]: event.target.value }))
-                  }
-                />
-              </label>
-            ))
+        <div className={styles.section} data-testid="trade-buy-form" data-buy-mode={showBareJson ? 'json' : 'structured'}>
+          {showJsonFallback ? (
+            <>
+              {canToggleJson ? (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={jsonMode}
+                  className={styles.jsonToggle}
+                  data-testid="trade-buy-json-toggle"
+                  onClick={() => setJsonMode((value) => !value)}
+                >
+                  <span className={styles.jsonToggleLabel}>高级：JSON</span>
+                </button>
+              ) : null}
+              {showBareJson ? (
+                <label className={styles.field}>
+                  <span className={styles.fieldLabel}>购买输入（JSON 对象）</span>
+                  <textarea
+                    className={styles.textarea}
+                    data-testid="trade-buy-json"
+                    aria-label="购买输入（JSON）"
+                    placeholder='{"text": "你好"}'
+                    value={jsonText}
+                    onChange={(event) => setJsonText(event.target.value)}
+                  />
+                </label>
+              ) : !jsonMode && nonObjectSchema ? (
+                <p className={styles.itemMeta} data-testid="trade-buy-structured-fallback">
+                  该商品的输入定义无法自动生成表单，请开启「高级：JSON」填写输入。
+                </p>
+              ) : !jsonMode && !structuredMode ? (
+                <p className={styles.itemMeta} data-testid="trade-buy-structured-fallback">
+                  该商品无需填写输入。
+                </p>
+              ) : null}
+            </>
           ) : (
-            <label className={styles.field}>
-              <span className={styles.fieldLabel}>购买输入（JSON 对象）</span>
-              <textarea
-                className={styles.textarea}
-                data-testid="trade-buy-json"
-                aria-label="购买输入（JSON）"
-                placeholder='{"text": "你好"}'
-                value={jsonText}
-                onChange={(event) => setJsonText(event.target.value)}
-              />
-            </label>
+            renderStructuredInput()
           )}
           {error ? (
             <p className={styles.error} role="alert" data-testid="trade-buy-error">
@@ -260,13 +409,17 @@ const ProductCard = ({ product, meId }: { product: TradeProductDTO; meId: string
   )
 }
 
-/** 卖家上架表单 */
+/** 卖家上架表单（结构化字段编辑器；高级 JSON 可选，默认不出现裸 JSON） */
 const CreateProductForm = () => {
   const trade = useTradeStore((state) => state.trade)
   const [name, setName] = useState('加法器')
   const [description, setDescription] = useState('输入两个数字，返回它们的和。')
   const [price, setPrice] = useState('500')
-  const [schemaText, setSchemaText] = useState(DEFAULT_SCHEMA)
+  const [schemaState, setSchemaState] = useState<SchemaEditorState>(() =>
+    createSchemaEditorState()
+  )
+  const [schemaResetKey, setSchemaResetKey] = useState(0)
+  const initialSchemaRef = useRef<unknown>(undefined)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
@@ -282,31 +435,23 @@ const CreateProductForm = () => {
       return
     }
     if (!keyRegistered) {
-      setError(trade?.keyRegistered === false ? '尚未设置交易密码，请先设置交易密码后上架商品' : '交易密码未解锁，请先输入交易密码解锁后上架商品')
+      setError(trade?.keyRegistered === false ? '尚未设置交易密码，请先设置交易密码后上架商品' : '请先验证交易密码后上架商品')
       if (trade?.keyRegistered === false) {
-        openSetPassword('上架商品需要先设置交易密码（账号属性同步 verifier + 商户口令密钥）')
+        openSetPassword('上架商品需要先设置交易密码')
       } else {
-        openUnlock({ reason: '上架商品需要先输入交易密码解锁（生成商户口令密钥）' })
+        openUnlock({ reason: '上架商品需要验证交易密码' })
       }
+      return
+    }
+    const resolved = resolveSchemaSubmit(schemaState)
+    if (!resolved.ok) {
+      setError(resolved.error)
       return
     }
     if (!canSubmit) {
       return
     }
-    let inputSchema: Record<string, unknown> | undefined
-    if (schemaText.trim()) {
-      try {
-        const parsed: unknown = JSON.parse(schemaText)
-        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          setError('输入字段定义需为 JSON 对象')
-          return
-        }
-        inputSchema = parsed as Record<string, unknown>
-      } catch {
-        setError('输入字段定义不是合法 JSON')
-        return
-      }
-    }
+    const inputSchema = resolved.inputSchema
     setSubmitting(true)
     setError(null)
     setSuccess(null)
@@ -320,7 +465,11 @@ const CreateProductForm = () => {
       if (!result.ok) {
         setError(result.error ?? '上架失败，请重试')
         if (result.error?.includes('交易密码')) {
-          openSetPassword('上架商品需要先设置交易密码（派生并注册卖家公钥）')
+          if (useTradeStore.getState().trade?.keyRegistered === false) {
+            openSetPassword('上架商品需要先设置交易密码')
+          } else {
+            openUnlock({ reason: '上架商品需要验证交易密码' })
+          }
         }
         return
       }
@@ -328,7 +477,9 @@ const CreateProductForm = () => {
       setName('')
       setDescription('')
       setPrice('500')
-      setSchemaText(DEFAULT_SCHEMA)
+      initialSchemaRef.current = undefined
+      setSchemaState(createSchemaEditorState())
+      setSchemaResetKey((value) => value + 1)
     } catch (err) {
       setError(tradeErrorMessage(err, '上架失败，请重试'))
     } finally {
@@ -343,18 +494,18 @@ const CreateProductForm = () => {
         <div className={styles.errorBox}>
           <p className={styles.error}>
             {trade?.keyRegistered === false
-              ? '尚未设置交易密码，请先设置交易密码（设置后 verifier 随账号同步，仅存校验值不存明文）。'
-              : '交易密码未解锁，上架商品前请输入交易密码解锁。'}
+              ? '尚未设置交易密码，请先设置交易密码后上架商品。'
+              : '上架商品前需要验证交易密码。'}
           </p>
           <Button
             size="s"
             onClick={() =>
               trade?.keyRegistered === false
                 ? openSetPassword('上架商品需要先设置交易密码')
-                : openUnlock({ reason: '上架商品需要先输入交易密码解锁' })
+                : openUnlock({ reason: '上架商品需要验证交易密码' })
             }
           >
-            {trade?.keyRegistered === false ? '设置交易密码' : '解锁交易密码'}
+            {trade?.keyRegistered === false ? '设置交易密码' : '验证交易密码'}
           </Button>
         </div>
       ) : null}
@@ -393,19 +544,13 @@ const CreateProductForm = () => {
           onChange={(event) => setDescription(event.target.value)}
         />
       </label>
-      <label className={styles.field}>
-        <span className={styles.fieldLabel}>输入字段定义（JSON，可选；默认加法器示例）</span>
-        <textarea
-          className={styles.textarea}
-          data-testid="trade-product-schema"
-          aria-label="输入字段定义（JSON）"
-          rows={6}
-          value={schemaText}
-          onChange={(event) => setSchemaText(event.target.value)}
-        />
-      </label>
+      <SchemaEditor
+        key={schemaResetKey}
+        initialSchema={initialSchemaRef.current}
+        onChange={setSchemaState}
+      />
       {error ? (
-        <p className={styles.error} role="alert">
+        <p className={styles.error} role="alert" data-testid="trade-product-create-error">
           {error}
         </p>
       ) : null}
@@ -420,19 +565,23 @@ const CreateProductForm = () => {
           disabled={!keyRegistered || !canSubmit}
           onClick={() => void submit()}
         >
-          {submitting ? '上架中…' : keyRegistered ? '上架商品' : trade?.keyRegistered === false ? '先设置交易密码' : '先解锁交易密码'}
+          {submitting
+            ? '上架中…'
+            : keyRegistered
+              ? '上架商品'
+              : trade?.keyRegistered === false
+                ? '先设置交易密码'
+                : '先验证交易密码'}
         </Button>
       </div>
     </div>
   )
 }
 
-export const ProductsTab = () => {
+/** 买方：逛商品（浏览他人子域 + 可购买商品卡片）；不含任何卖方管理控件 */
+const BuyerProducts = () => {
   const account = useTradeStore((state) => state.account)
-  const myProducts = useTradeStore((state) => state.myProducts)
   const marketProducts = useTradeStore((state) => state.marketProducts)
-  const [busyId, setBusyId] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
   const [sellerQuery, setSellerQuery] = useState('')
   const [browsing, setBrowsing] = useState(false)
   const [browseError, setBrowseError] = useState<string | null>(null)
@@ -443,7 +592,9 @@ export const ProductsTab = () => {
   }, [])
 
   const meId = account?.id ?? null
-  const activeProducts = marketProducts.filter((item) => item.status === 'active' && item.id !== '')
+  const activeProducts = marketProducts.filter(
+    (item) => item.status === 'active' && item.id !== '' && item.sellerAccountId !== meId
+  )
 
   const browse = async () => {
     if (browsing) {
@@ -466,30 +617,12 @@ export const ProductsTab = () => {
     setBrowseMsg(`已加载 @${result.username} 的商品（${result.items.length}）`)
   }
 
-  const toggleStatus = async (product: TradeProductDTO) => {
-    if (busyId) {
-      return
-    }
-    setBusyId(product.id)
-    setError(null)
-    const result =
-      product.status === 'active'
-        ? await unlistProduct(product.id)
-        : await relistProduct(product.id)
-    setBusyId(null)
-    if (!result.ok) {
-      setError(result.error ?? '操作失败，请重试')
-    }
-  }
-
   return (
-    <div className={styles.section}>
+    <div className={styles.section} data-products-role="buyer">
       <div className={styles.sectionHeader}>
         <div>
-          <h3 className={styles.sectionTitle}>商品</h3>
-          <p className={styles.sectionHint}>
-            输入任意卖家用户名浏览其子域商品并购买（卖家需在线）；在下方管理我的本地商品。
-          </p>
+          <h3 className={styles.sectionTitle}>逛商品</h3>
+          <p className={styles.sectionHint}>输入卖家用户名浏览并购买，卖家需在线。</p>
         </div>
         <Button
           size="s"
@@ -500,12 +633,6 @@ export const ProductsTab = () => {
           刷新
         </Button>
       </div>
-
-      {error ? (
-        <div className={styles.errorBox} role="alert">
-          <p className={styles.error}>{error}</p>
-        </div>
-      ) : null}
 
       <div className={styles.row} data-testid="trade-market-browse">
         <label className={styles.field + ' ' + styles.rowGrow}>
@@ -548,7 +675,7 @@ export const ProductsTab = () => {
       <h3 className={styles.sectionTitle}>可购买商品</h3>
       {activeProducts.length === 0 ? (
         <div className={styles.empty} data-testid="trade-products-empty">
-          暂无可购买商品。输入卖家用户名浏览其子域商品，或上架自己的商品。
+          暂无可购买商品。输入卖家用户名浏览其子域商品。
         </div>
       ) : (
         <div className={styles.list}>
@@ -557,6 +684,58 @@ export const ProductsTab = () => {
           ))}
         </div>
       )}
+    </div>
+  )
+}
+
+/** 卖方：上架表单 + 我的商品管理；不含买方浏览购买区 */
+const SellerProducts = () => {
+  const myProducts = useTradeStore((state) => state.myProducts)
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    void refreshProducts()
+  }, [])
+
+  const toggleStatus = async (product: TradeProductDTO) => {
+    if (busyId) {
+      return
+    }
+    setBusyId(product.id)
+    setError(null)
+    const result =
+      product.status === 'active'
+        ? await unlistProduct(product.id)
+        : await relistProduct(product.id)
+    setBusyId(null)
+    if (!result.ok) {
+      setError(result.error ?? '操作失败，请重试')
+    }
+  }
+
+  return (
+    <div className={styles.section} data-products-role="seller">
+      <div className={styles.sectionHeader}>
+        <div>
+          <h3 className={styles.sectionTitle}>商品管理</h3>
+          <p className={styles.sectionHint}>上架新商品，或管理已上架的商品。</p>
+        </div>
+        <Button
+          size="s"
+          variant="outlined"
+          data-testid="trade-products-refresh"
+          onClick={() => void refreshProducts()}
+        >
+          刷新
+        </Button>
+      </div>
+
+      {error ? (
+        <div className={styles.errorBox} role="alert">
+          <p className={styles.error}>{error}</p>
+        </div>
+      ) : null}
 
       <CreateProductForm />
 
@@ -579,7 +758,7 @@ export const ProductsTab = () => {
                 <div className={styles.itemHeader}>
                   <span className={styles.itemTitle}>{product.name}</span>
                   <span className={`${styles.badge}${product.status === 'active' ? ` ${styles.badgeOnline}` : ''}`}>
-                    {product.status === 'active' ? '上架中 (active)' : '已下架 (unlisted)'}
+                    {product.status === 'active' ? '上架中' : '已下架'}
                   </span>
                 </div>
                 <div className={styles.rowBetween}>
@@ -618,6 +797,11 @@ export const ProductsTab = () => {
     </div>
   )
 }
+
+type ProductsRole = 'buyer' | 'seller'
+
+export const ProductsTab = ({ role = 'buyer' }: { role?: ProductsRole }) =>
+  role === 'seller' ? <SellerProducts /> : <BuyerProducts />
 
 const ProductSubscribeButton = ({ product }: { product: TradeProductDTO }) => {
   const activeId = useChatStore((state) => state.activeId)

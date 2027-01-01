@@ -765,6 +765,8 @@ const HTML_EDIT = `<!doctype html>
     'miniapp-session-picker-all',
     'miniapp-instance-tab',
     'miniapp-open-list',
+    'miniapp-dock-desktop',
+    'miniapp-open-desktop',
     'miniapp-instance',
   ]) {
     assert.ok(panel.includes(`"${id}"`), `MiniAppPanel missing data-testid ${id}`)
@@ -836,6 +838,36 @@ const HTML_EDIT = `<!doctype html>
   for (const key of ['miniAppResume', 'miniAppSuspend', 'miniAppSuspendHint', 'sessionBackgroundCloseConfirm', 'sessionBackgroundCloseConfirmHint', 'miniAppDebugToolSuspended']) {
     assert.ok(zh.includes(`${key}:`) && en.includes(`${key}:`), `i18n key ${key} present in zh+en`)
   }
+  // Owner 2026-12-31 三条状态修复：挂起中/启动中文案 + 恢复用播放三角（非喇叭）
+  const iconsSrc = readFileSync(path.join(root, 'src/components/base/icons.tsx'), 'utf8')
+  assert.ok(iconsSrc.includes('export const IconPlayOutline16'), 'icons.tsx exports IconPlayOutline16 (play triangle)')
+  const iconsPlayBlock = iconsSrc.slice(
+    iconsSrc.indexOf('export const IconPlayOutline16'),
+    iconsSrc.indexOf('export const IconPlayMediaOutline16')
+  )
+  assert.ok(iconsPlayBlock.includes('data-icon="play"') && iconsPlayBlock.includes('currentColor'), 'IconPlayOutline16 is monochrome 16px play triangle with data-icon=play')
+  assert.ok(!panel.includes('IconPlayMediaOutline16'), 'MiniAppPanel no longer uses speaker IconPlayMediaOutline16')
+  assert.ok(panel.includes('IconPlayOutline16'), 'MiniAppPanel uses IconPlayOutline16')
+  const resumeBlock = panel.slice(
+    panel.indexOf('data-testid="miniapp-resume-button"'),
+    panel.indexOf('</button>', panel.indexOf('data-testid="miniapp-resume-button"'))
+  )
+  assert.ok(resumeBlock.includes('IconPlayOutline16') && !resumeBlock.includes('IconPlayMediaOutline16'), 'resume button renders IconPlayOutline16 (not speaker)')
+  for (const id of ['miniapp-suspending', 'miniapp-starting']) {
+    assert.ok(panel.includes(`"${id}"`), `MiniAppPanel missing state testid ${id}`)
+  }
+  assert.ok(panel.includes("t('miniAppSuspending')"), 'panel renders i18n miniAppSuspending')
+  assert.ok(panel.includes("t('miniAppStarting')"), 'panel renders i18n miniAppStarting')
+  assert.ok(panel.includes('aria-busy'), 'panel busy buttons expose aria-busy')
+  const desktopSrc = readFileSync(path.join(root, 'src/components/miniapp/MiniAppDesktop.tsx'), 'utf8')
+  assert.ok(desktopSrc.includes("t('miniAppStarting')"), 'desktop preset/run busy shows miniAppStarting')
+  assert.ok(desktopSrc.includes('aria-busy={runningId === app.id'), 'desktop run button sets aria-busy')
+  assert.ok(desktopSrc.includes('aria-busy={busy'), 'desktop preset button sets aria-busy')
+  for (const key of ['miniAppSuspending', 'miniAppStarting']) {
+    assert.ok(zh.includes(`${key}:`) && en.includes(`${key}:`), `i18n state key ${key} present in zh+en`)
+  }
+  assert.ok(zh.includes("miniAppSuspending: '挂起中…'") && en.includes("miniAppSuspending: 'Suspending…'"), 'miniAppSuspending zh/en copy')
+  assert.ok(zh.includes("miniAppStarting: '启动中…'") && en.includes("miniAppStarting: 'Starting…'"), 'miniAppStarting zh/en copy')
   // tool_result 多模态：reply.ts 输出 image block；store 写入 resultImages
   const reply = readFileSync(path.join(root, 'src/services/chat/reply.ts'), 'utf8')
   assert.ok(reply.includes('toolResultContent') && reply.includes("type: 'image'"), 'reply.ts supports image block tool_result')
@@ -1794,6 +1826,14 @@ const HTML_EDIT = `<!doctype html>
   assert.ok(panelSrc.includes('cancelPreload') || panelSrc.includes('preloadAllPresets'), 'panel cancels preload on effect cleanup')
   assert.ok(desktopSrc.includes('loadError') && desktopSrc.includes('miniapp-desktop-error') && desktopSrc.includes('miniapp-desktop-retry'), 'desktop load error state + retry')
   assert.ok(desktopSrc.includes('longPressedRef') && desktopSrc.includes('onRunClick'), 'desktop long-press suppresses click run')
+  // 桌面应用菜单必须 portal 到 body + fixed 定位（挂在滚动容器内会被裁剪）
+  assert.ok(desktopSrc.includes("import { createPortal } from 'react-dom'") && desktopSrc.includes('useAnchoredPosition') && desktopSrc.includes('useDismiss'), 'desktop menu uses portal + anchored hooks')
+  assert.ok(desktopSrc.includes('document.body') && desktopSrc.includes("role=\"menu\"") && desktopSrc.includes('data-testid="miniapp-app-menu"'), 'desktop menu portal body + role=menu')
+  assert.ok(!/data-miniapp-menu-root/.test(desktopSrc) && !/position:\s*absolute/.test(readFileSync(path.join(root, 'src/components/miniapp/MiniAppDesktop.module.css'), 'utf8').match(/\.menu\s*\{[^}]*\}/)?.[0] ?? ''), 'menu no longer absolute-positioned inside scroll container')
+  // 面板打开默认桌面 + 实例视图常驻桌面入口
+  assert.ok(panelSrc.includes('data-testid="miniapp-open-desktop"') && panelSrc.includes('data-testid="miniapp-dock-desktop"'), 'desktop entries present (header + dock)')
+  assert.ok(panelSrc.includes("setShowList(true)") && panelSrc.includes('panelOpen'), 'panel open defaults to desktop')
+  assert.ok(panelSrc.includes("t('miniAppDesktopTitle')") && panelSrc.includes("t('miniAppBackToRunning')"), 'desktop title and back-to-running labels wired')
   assert.ok(panelSrc.includes("window.addEventListener('pointerup'"), 'dock drag window pointerup fallback')
   assert.ok(panelSrc.includes('const targetEl = event.currentTarget'), 'dock capture target saved before timeout')
   // P1-A：兜底图标必须靠 border-radius 可见；CSS clip-path: path() 是 1024 本地坐标、不随元素尺寸缩放，会整个裁掉小图标

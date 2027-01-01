@@ -108,7 +108,7 @@ assert.ok(!existsSync(path.join(root, 'src/assets/miniapps/trade-market.html')),
 // 3. UI 源码选择器与残留探针
 const tradeDir = path.join(root, 'src/components/trade')
 const read = (file) => readFileSync(path.join(tradeDir, file), 'utf8')
-const allTradeUi = ['TradePanel.tsx', 'TransferTab.tsx', 'IntentsTab.tsx', 'LedgerTab.tsx', 'ProductsTab.tsx', 'OrdersTab.tsx', 'SubscriptionsTab.tsx', 'TradeDialogs.tsx']
+const allTradeUi = ['TradePanel.tsx', 'TransferTab.tsx', 'IntentsTab.tsx', 'LedgerTab.tsx', 'ProductsTab.tsx', 'OrdersTab.tsx', 'SubscriptionsTab.tsx', 'TradeDialogs.tsx', 'SchemaEditor.tsx', 'schemaModel.ts', 'merchant.ts']
   .map(read)
   .join('\n')
 const app = readFileSync(path.join(root, 'src/app/App.tsx'), 'utf8')
@@ -123,6 +123,11 @@ const requiredTestIds = [
   'trade-intent-item', 'trade-intent-cancel',
   'trade-ledger-item',
   'trade-product-card', 'trade-product-buy', 'trade-buy-submit', 'trade-buy-json', 'trade-product-name', 'trade-product-desc', 'trade-product-price', 'trade-product-schema', 'trade-product-create-submit', 'trade-product-mine', 'trade-product-unlist', 'trade-product-relist', 'trade-product-subscribe',
+  'trade-seller-entry', 'trade-buyer-entry', 'open-seller-panel',
+  'trade-schema-editor', 'trade-schema-add-field', 'trade-schema-json-toggle', 'trade-schema-error',
+  'trade-market-browse', 'trade-market-seller-input', 'trade-market-browse-submit',
+  'trade-products-empty', 'trade-products-mine-empty', 'trade-orders-empty', 'trade-ledger-empty', 'trade-intents-empty',
+  'trade-key-status', 'trade-key-fingerprint', 'trade-set-password', 'trade-unlock-password', 'trade-lock-password', 'trade-rotate-password',
   'trade-order-item', 'trade-order-read-delivery', 'trade-order-resend-paid', 'trade-order-reverify-paid', 'trade-order-delivery-result', 'trade-order-decrypt', 'trade-order-input-result', 'trade-order-deliver',
   'trade-notices', 'trade-notice-item', 'trade-notice-open-order', 'trade-notice-dismiss',
   'trade-subscription-item', 'trade-unsubscribe', 'trade-subscribe-topic', 'trade-subscribe-from', 'trade-subscribe-submit',
@@ -130,6 +135,20 @@ const requiredTestIds = [
   'trade-password-dialog', 'trade-password-input', 'trade-password-confirm-input', 'trade-password-submit', 'trade-password-error', 'trade-old-password-input', 'trade-new-password-input', 'trade-new-password-confirm-input', 'trade-password-cancel',
   'miniapp-notice-card',
 ]
+// 结构化编辑器动态 testid 前缀（模板字面量拼接，按前缀检查）
+for (const prefix of [
+  'data-testid={`trade-schema-field-${index}`}',
+  'data-testid={`trade-schema-field-name-${index}`}',
+  'data-testid={`trade-schema-field-label-${index}`}',
+  'dataTestId={`trade-schema-field-type-${index}`}',
+  'data-testid={`trade-schema-field-required-${index}`}',
+  'data-testid={`trade-schema-field-default-${index}`}',
+  'data-testid={`trade-schema-field-remove-${index}`}',
+  'data-testid={`trade-schema-field-up-${index}`}',
+  'data-testid={`trade-schema-field-down-${index}`}',
+]) {
+  assert.ok(uiHaystack.includes(prefix), `UI 缺少动态 data-testid: ${prefix}`)
+}
 for (const id of requiredTestIds) {
   // 模板字面量动态拼接的 testid（如 trade-tab-${item.key}）按前缀检查
   const literal = uiHaystack.includes(`"${id}"`)
@@ -155,13 +174,26 @@ assert.ok(zh.includes('充值积分') && zh.includes('去支付'))
 assert.ok(en.includes('Insufficient points. Please top up and try again.'))
 assert.ok(en.includes('Points cap'))
 assert.ok(en.includes('Top up points') && en.includes('Pay now'))
-// 充值入口挂载在账号弹窗内（非嵌套 Modal：视图切换 + 商品/订单/手动金额面板）
+// 充值入口挂载在账号弹窗内（非嵌套 Modal：视图切换 + 商品/订单面板；去支付直接下单出二维码，无手动金额面板）
 assert.ok(account.includes('data-testid="account-topup-open"'), 'HiveAccountDialog 应有 account-topup-open')
-assert.ok(account.includes('data-testid="account-topup-pay"'), 'HiveAccountDialog 应有 account-topup-pay')
+assert.ok(account.includes('data-testid="account-topup-pay"'), 'HiveAccountDialog 应有 account-topup-pay（商品卡片去支付按钮）')
 assert.ok(account.includes('account-topup-buy-'), 'HiveAccountDialog 应有 account-topup-buy-<productId>')
 assert.ok(account.includes('account-topup-order'), 'HiveAccountDialog 应有充值中订单面板')
 assert.ok(account.includes('account-topup-confirm'), 'HiveAccountDialog 应有重复充值确认面板')
-assert.ok(account.includes('account-topup-manual'), 'HiveAccountDialog 应有手动金额输入面板')
+// 手动金额面板已按 Owner 反馈移除（Alpha 零兼容）：不得再出现 account-topup-manual / 金额输入或 manualAmountRequired 手动回退
+assert.ok(!account.includes('account-topup-manual'), 'HiveAccountDialog 不应再有 account-topup-manual 手动金额面板')
+assert.ok(!account.includes('ManualState') && !account.includes('openManual') && !account.includes('submitManual'), 'HiveAccountDialog 不得残留手动金额状态/函数')
+assert.ok(!account.includes('extractManualRange') && !account.includes('renderManualPanel'), 'HiveAccountDialog 不得残留手动金额范围/渲染函数')
+assert.ok(!account.includes('hiveRechargeManualAmount') && !account.includes('hiveRechargeAmountLabel') && !account.includes('hiveRechargeManualInvalid'), 'HiveAccountDialog 不得引用已移除的手动金额 i18n key')
+assert.ok(!account.includes('styles.manualPanel'), 'HiveAuth.module.css 不得残留 manualPanel')
+assert.ok(account.includes('createRechargeOrderAutoAmount'), 'HiveAccountDialog 池为空/400 时应走自动选金额编排')
+assert.ok(account.includes('hiveRechargeAmountBusy'), '全部候选金额被占用时应展示可读错误文案')
+// 单分类隐藏分类标签行；多分类 chat-points 显示友好名称（不暴露原始 id）
+assert.ok(account.includes('shouldShowRechargeCategoryTabs(categories.length)'), '分类标签行应仅在多分类时渲染')
+assert.ok(account.includes('rechargeCategoryLabel(cat.category)'), '分类标签应显示友好名称（chat-points 不裸露）')
+assert.ok(!/^\s*\{cat\.category\}\s*$/m.test(account), '分类标签不得把原始 category id 直接作为文本渲染')
+assert.ok(zh.includes("hiveRechargeCategoryChatPoints: '积分充值'"), 'zh 应有 chat-points 友好名')
+assert.ok(en.includes("hiveRechargeCategoryChatPoints: 'Points'"), 'en 应有 chat-points 友好名')
 assert.ok(account.includes('account-topup-load-more'), 'HiveAccountDialog 应有加载更多')
 assert.ok(account.includes("view === 'recharge'"), 'HiveAccountDialog 应使用视图切换')
 assert.equal((account.match(/<Modal/g) ?? []).length, 1, 'HiveAccountDialog 只应有一个 Modal（禁止嵌套模态）')
@@ -182,8 +214,11 @@ assert.equal((account.match(/<Modal/g) ?? []).length, 1, 'HiveAccountDialog 只�
   assert.ok(!account.includes('{order.productName} ·'), '确认摘要不得用 · 拼连')
   assert.ok(!account.includes('¥{formatPriceYuan(payable)} ·'), '最近订单不得用 · 拼连')
   assert.ok(account.includes('aria-label={`${t(\'hiveRechargePay\')} ${product.name}`}'), '去支付按钮 aria-label 应带商品名')
-  assert.ok(account.includes('aria-describedby={manual.error ? manualErrorId : undefined}'), '手动金额错误应关联 aria-describedby')
-  assert.ok(account.includes('aria-invalid={manual.error ? true : undefined}'), '手动金额错误应标 aria-invalid')
+  // 手动金额错误 aria 关联随手动面板一并移除
+  assert.ok(!account.includes('aria-describedby={manual.error'), '手动金额 aria-describedby 残留应移除')
+  assert.ok(!account.includes('aria-invalid={manual.error'), '手动金额 aria-invalid 残留应移除')
+  // 去支付直达二维码：池为空不再打开手动面板，直接下单/自动选金额
+  assert.ok(!account.includes('product.qrPoolCount === 0'), '去支付不得再按 qrPoolCount===0 切手动金额面板')
   // P1 回归防护
   assert.ok(account.includes('page.items.length >= pageLimit'), 'P1-1: 加载更多必须按本页条数推导，不用 total 当总条数')
   assert.ok(!account.includes('products.length < productsTotal'), 'P1-1: 不得用 total 当总条数')
@@ -207,6 +242,11 @@ assert.equal((account.match(/<Modal/g) ?? []).length, 1, 'HiveAccountDialog 只�
   assert.ok(!zhKeysAfter.includes('hiveRechargeLoadFailed'), '未使用 key hiveRechargeLoadFailed 应清理')
   assert.ok(!zhKeysAfter.includes('hiveRechargeClose'), '未使用 key hiveRechargeClose 应清理')
   assert.ok(!zhKeysAfter.includes('hiveRechargeLead'), '旧 hiveRechargeLead 应清理')
+  assert.ok(!zhKeysAfter.includes('hiveRechargeManualAmount'), '手动金额 key hiveRechargeManualAmount 应随面板移除')
+  assert.ok(!zhKeysAfter.includes('hiveRechargeAmountLabel'), '手动金额 key hiveRechargeAmountLabel 应随面板移除')
+  assert.ok(!zhKeysAfter.includes('hiveRechargeManualInvalid'), '手动金额 key hiveRechargeManualInvalid 应随面板移除')
+  assert.ok(zhKeysAfter.includes('hiveRechargeAmountBusy'), '新增金额全占用可读错误 key')
+  assert.ok(zhKeysAfter.includes('hiveRechargeCategoryChatPoints'), '新增 chat-points 友好名 key')
   assert.ok(zhKeysAfter.includes('hiveRechargeReturnSuccess') && zhKeysAfter.includes('hiveRechargeReturnRefreshed'), '保留回跳提示 key')
 }
 const zhKeys = [...zh.matchAll(/^\s{2}([A-Za-z0-9_]+):/gm)].map((m) => m[1])
@@ -221,6 +261,47 @@ assert.ok(!tradeDialogsSrc.includes('至少 8 位'), 'TradeDialogs must not say 
 
 // 5. App 挂载与 Sider/Account 入口
 assert.ok(app.includes('<TradePanel />') && app.includes('<TradeDialogs />'), 'App 应挂载 TradePanel 与 TradeDialogs')
+// 主面板叠加承载（change chat-trade-view-buyer-seller）：TradePanel 渲染在 content 内、位于 MiniAppPanel 之后；无 portal/overlay/dialog
+assert.ok(app.indexOf('<MiniAppPanel />') < app.indexOf('<TradePanel />'), 'TradePanel 应在 MiniAppPanel 之后渲染于 main 内容区（不替换/不卸载小程序）')
+const panelSrc = read('TradePanel.tsx')
+assert.ok(panelSrc.includes('createPortal') && panelSrc.includes('document.body'), 'TradePanel 应 portal 到 document.body 顶层（P0-1：避免 <768px .frame stacking context 困住 z70）')
+assert.ok(!panelSrc.includes('styles.overlay'), 'TradePanel 不应有 .overlay 遮罩')
+assert.ok(!panelSrc.includes('aria-modal'), 'TradePanel 不应再有 aria-modal')
+assert.ok(panelSrc.includes('role="region"'), 'TradePanel 应为 role=region')
+assert.ok(panelSrc.includes('data-presentation="main-panel"'), 'TradePanel 应有 data-presentation="main-panel"')
+assert.ok(panelSrc.includes('data-role={role}') && panelSrc.includes('data-tab={tab}'), 'TradePanel 应有 data-role/data-tab')
+assert.ok(panelSrc.includes('trade-seller-entry') && panelSrc.includes('trade-buyer-entry'), 'TradePanel 应有卖家/买方二级入口')
+assert.ok(sider.includes('data-testid="open-seller-panel"'), 'Sider 应有 open-seller-panel 商户入口')
+assert.ok(sider.includes('isMerchant'), 'Sider 商户入口应由 isMerchant 判定')
+assert.ok(read('ProductsTab.tsx').includes('data-products-role="buyer"') && read('ProductsTab.tsx').includes('data-products-role="seller"'), 'ProductsTab 买卖分区标记')
+assert.ok(read('OrdersTab.tsx').includes('data-order-role={role}'), 'OrdersTab data-order-role 恒等于当前角色')
+assert.ok(read('LedgerTab.tsx').includes('data-ledger-mode={mode}'), 'LedgerTab 过滤模式标记')
+assert.ok(read('SubscriptionsTab.tsx') && read('TradePanel.tsx').includes('SubscriptionsTab'), 'SubscriptionsTab 仅卖方')
+assert.ok(read('merchant.ts').includes('export const isMerchant'), 'merchant.ts 导出 isMerchant')
+assert.ok(read('schemaModel.ts').includes('parseSchemaFields') && read('schemaModel.ts').includes('parseJsonToSchema'), 'schemaModel 纯函数')
+assert.ok(read('SchemaEditor.tsx').includes('trade-schema-json-toggle'), 'SchemaEditor 高级 JSON 开关')
+assert.ok(!read('SchemaEditor.tsx').includes('createPortal') && !read('ProductsTab.tsx').includes('createPortal'), '编辑器/商品页无自绘 portal 浮层')
+const tradeCssForPortal = read('Trade.module.css')
+assert.ok(tradeCssForPortal.includes('position: fixed') && tradeCssForPortal.includes('z-index: 70'), 'TradePanel 根应 body 顶层 fixed + z-index 70')
+assert.ok(read('ProductsTab.tsx').includes('keyRegistered === false') && read('ProductsTab.tsx').includes('openUnlock('), '上架失败按 keyRegistered 分流验证/设置密码')
+// P2-1/P2-5/P2-7 静态断言
+for (const file of ['doudizhu-3d.html', 'guandan-3d.html', 'gomoku-3d.html', 'xiangqi-3d.html']) {
+  const html = readFileSync(path.join(root, 'src/assets/miniapps', file), 'utf8')
+  assert.ok(!html.includes('未解锁') && !html.includes('已解锁') && !html.includes('解锁密钥库'), `预设 ${file} 不应残留旧解锁文案`)
+}
+assert.ok(!read('TradeDialogs.tsx').includes('服务端只保存不可逆校验值'), '确认层统一新口径（P2-5）')
+assert.ok(!read('LedgerTab.tsx').includes('refId：') && !read('IntentsTab.tsx').includes('订单 ref') && !read('OrdersTab.tsx').includes('支付意图'), '主界面不出现 refId/ref/支付意图 实现术语（P2-7）')
+assert.ok(read('ProductsTab.tsx').includes('showBareJson') && read('ProductsTab.tsx').includes('nonObjectSchema'), '购买输入非对象 schema 默认不露裸 JSON（P2-3）')
+// 交易 UI 文案：统一「验证交易密码」，不出现旧「解锁/锁定」组合
+const tradeUiCode = allTradeUi.split('\n').filter((line) => !line.trim().startsWith('//') && !line.trim().startsWith('*') && !line.trim().startsWith('/*')).join('\n')
+assert.ok(!tradeUiCode.includes('解锁交易密码'), '交易 UI 不应出现「解锁交易密码」')
+assert.ok(!tradeUiCode.includes('已解锁') && !tradeUiCode.includes('未解锁'), '交易 UI 不应出现「已解锁/未解锁」')
+assert.ok(tradeUiCode.includes('验证交易密码'), '交易 UI 应使用「验证交易密码」')
+assert.ok(tradeUiCode.includes('已验证 · 本次使用有效'), '已验证状态文案')
+assert.ok(!/上架中 \(active\)|已下架 \(unlisted\)/.test(tradeUiCode), '主界面不应出现 active/unlisted 实现术语')
+assert.ok(sider.includes('openTradePanel({ role: \'buyer\' })'), '侧栏积分与交易打开买方默认视图')
+assert.ok(sider.includes('openTradePanel({ role: \'seller\' })'), '侧栏卖家中心打开卖方视图')
+assert.ok(readFileSync(path.join(root, 'src/components/base/icons.tsx'), 'utf8').includes('IconStoreOutline16'), '新增 IconStoreOutline16 图标')
 assert.ok(sider.includes('data-testid="open-trade-panel"'), 'Sider 应有 open-trade-panel')
 assert.ok(account.includes('data-testid="account-open-trade-panel"'), 'HiveAccountDialog 应有 account-open-trade-panel')
 const userMsg = readFileSync(path.join(root, 'src/components/messages/UserMessage.tsx'), 'utf8')

@@ -38,6 +38,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const tmpRoot = path.join(root, 'tmp', 'miniapp-layout-probe')
 const shotDir = '/private/tmp/miniapp-layout-shots'
 const responsiveShotDir = '/private/tmp/chat-responsive-shots'
+const stateShotDir = '/private/tmp/miniapp-states-shots'
 const chromePath = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 rmSync(tmpRoot, { recursive: true, force: true })
 mkdirSync(tmpRoot, { recursive: true })
@@ -49,6 +50,7 @@ if (!existsSync(chromePath)) {
 
 mkdirSync(shotDir, { recursive: true })
 mkdirSync(responsiveShotDir, { recursive: true })
+mkdirSync(stateShotDir, { recursive: true })
 const PORT = Number(process.env.MINIAPP_LAYOUT_PROBE_PORT ?? 13692)
 const CDP_PORT = Number(process.env.MINIAPP_LAYOUT_PROBE_CDP_PORT ?? process.env.MINIAPP_LAYOUT_CDP_PORT ?? 9342)
 const ORIGIN = `http://127.0.0.1:${PORT}`
@@ -270,6 +272,12 @@ const screenshot = async (name) => {
 const screenshotResponsive = async (name) => {
   const result = await send('Page.captureScreenshot', { format: 'png' })
   const file = path.join(responsiveShotDir, `${name}.png`)
+  writeFileSync(file, Buffer.from(result.data, 'base64'))
+  return file
+}
+const screenshotState = async (name) => {
+  const result = await send('Page.captureScreenshot', { format: 'png' })
+  const file = path.join(stateShotDir, `${name}.png`)
   writeFileSync(file, Buffer.from(result.data, 'base64'))
   return file
 }
@@ -1575,11 +1583,149 @@ try {
   assert.equal(suspendButtons.tabCount, 2, '每个实例 tab 均有挂起按钮')
   assert.ok(suspendButtons.tabAria.includes('挂起') || suspendButtons.tabAria.includes('Pause'), `tab 挂起按钮 aria-label (${suspendButtons.tabAria})`)
   assert.equal(suspendButtons.disabled, false, '就绪实例挂起按钮可点击')
+  // Owner 2026-12-31：「挂起中」状态——点击挂起前用 MutationObserver 记录覆盖层/按钮 aria-busy 是否出现过
+  // （挂起先等 SnapDOM 截屏异步 PNG 数秒，期间必须可见挂起中，不能只 disabled 无反馈）
+  const suspendingObserverReady = await evaluate(`(() => {
+    window.__suspendingSeen = { overlay: 0, overlayText: '', busyHeader: false, busyTab: false, busyDock: false, headerLabel: '', tabLabel: '', dockLabel: '', timestamps: [] };
+    const sample = (node) => {
+      if (!node || !node.querySelector) return;
+      const ov = node.matches && node.matches('[data-testid="miniapp-suspending"]')
+        ? node
+        : (node.querySelector ? node.querySelector('[data-testid="miniapp-suspending"]') : null);
+      if (ov) {
+        const rec = window.__suspendingSeen;
+        rec.overlay += 1;
+        rec.overlayText = (ov.textContent || '').trim();
+        rec.timestamps.push(Date.now());
+        if (rec.overlay === 1) {
+          const role = ov.getAttribute('role') || '';
+          const live = ov.getAttribute('aria-live') || '';
+          rec.overlayRole = role;
+          rec.overlayLive = live;
+          const r = ov.getBoundingClientRect();
+          rec.overlayRect = { w: Math.round(r.width), h: Math.round(r.height) };
+          rec.overlayHasSpinner = Boolean(ov.querySelector('svg'));
+        }
+      }
+      const sus = node.matches && node.matches('[data-testid="miniapp-suspended"]')
+        ? node
+        : (node.querySelector ? node.querySelector('[data-testid="miniapp-suspended"]') : null);
+      if (sus) {
+        const rec = window.__suspendingSeen;
+        if (!rec.suspendedAt) rec.suspendedAt = Date.now();
+      }
+      const btn = document.querySelector('[data-testid="miniapp-suspend-button"]');
+      if (btn && btn.getAttribute('aria-busy') === 'true') {
+        const rec = window.__suspendingSeen;
+        rec.busyHeader = true;
+        rec.headerLabel = btn.getAttribute('aria-label') || '';
+        rec.headerTitle = btn.getAttribute('title') || '';
+        rec.headerDisabled = btn.disabled;
+        rec.headerHasSpinner = Boolean(btn.querySelector('svg'));
+      }
+      for (const el of document.querySelectorAll('[data-testid="miniapp-tab-suspend"][aria-busy="true"]')) {
+        const rec = window.__suspendingSeen;
+        rec.busyDock = true;
+        rec.dockLabel = el.getAttribute('aria-label') || '';
+        rec.dockTitle = el.getAttribute('title') || '';
+        rec.dockDisabled = el.disabled;
+        rec.dockVisible = getComputedStyle(el).opacity !== '0';
+      }
+      for (const el of document.querySelectorAll('[data-testid="miniapp-split-suspend"][aria-busy="true"]')) {
+        const rec = window.__suspendingSeen;
+        rec.busyTab = true;
+        rec.tabLabel = el.getAttribute('aria-label') || '';
+        rec.tabDisabled = el.disabled;
+      }
+    };
+    window.__suspendingObserver = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        if (m.type === 'childList') {
+          for (const n of m.addedNodes) sample(n);
+          for (const n of m.removedNodes) if (n.nodeType === 1) sample(n);
+        } else if (m.type === 'attributes') {
+          sample(m.target);
+        }
+      }
+    });
+    window.__suspendingObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-testid', 'aria-busy', 'aria-label', 'title', 'disabled', 'data-suspending'] });
+    return true;
+  })()`)
+  assert.equal(suspendingObserverReady, true, '挂起中 MutationObserver 已安装')
   // 真实点击挂起按钮（非工具注入）触发挂起：先截屏（异步 PNG）→ 释放 iframe → suspended 占位
+  // 挂起中窗口由 SnapDOM 异步截屏撑开但很短：捕获期间 CPU 降速（6x）确保覆盖层可见时完成截图
+  await send('Emulation.setCPUThrottlingRate', { rate: 6 })
   await clickTestId('miniapp-suspend-button')
+  // 挂起中状态应立即出现（覆盖层 + 挂起按钮 aria-busy + spinner；此时实例尚未 suspended）
+  let suspendingShot = null
+  for (let i = 0; i < 200; i += 1) {
+    const visible = await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-suspending"]'))`)
+    if (visible) {
+      suspendingShot = await screenshotState('suspending-zh')
+      writeFileSync(path.join(shotDir, '06a-desktop-miniapp-suspending.png'), readFileSync(suspendingShot))
+      shotFiles.push(path.join(shotDir, '06a-desktop-miniapp-suspending.png'))
+      break
+    }
+    if (await evaluate(`window.__suspendingSeen.overlay > 0 || Boolean(document.querySelector('[data-testid="miniapp-suspended"]'))`)) {
+      break
+    }
+    await sleep(20)
+  }
+  await send('Emulation.setCPUThrottlingRate', { rate: 1 })
+  await waitFor(
+    `Boolean(document.querySelector('[data-testid="miniapp-suspending"]')) || window.__suspendingSeen.overlay > 0`,
+    5_000,
+    'suspending indicator visible while screenshot in flight'
+  )
+  const suspendingLive = await evaluate(`(() => {
+    const ov = document.querySelector('[data-testid="miniapp-suspending"]');
+    const header = document.querySelector('[data-testid="miniapp-suspend-button"]');
+    const dock = document.querySelector('[data-testid="miniapp-tab-suspend"][aria-busy="true"]');
+    const tabBusy = document.querySelector('[data-testid="miniapp-split-suspend"][aria-busy="true"]');
+    return {
+      overlayNow: Boolean(ov),
+      overlayText: ov ? (ov.textContent || '').trim() : '',
+      overlayRole: ov ? ov.getAttribute('role') : '',
+      overlayLive: ov ? ov.getAttribute('aria-live') : '',
+      overlayHasSpinner: ov ? Boolean(ov.querySelector('svg')) : false,
+      overlayRect: ov ? (() => { const r = ov.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height) }; })() : null,
+      headerBusy: header ? header.getAttribute('aria-busy') : null,
+      headerLabel: header ? header.getAttribute('aria-label') : '',
+      headerTitle: header ? header.getAttribute('title') : '',
+      headerDisabled: header ? header.disabled : null,
+      headerHasSpinner: header ? Boolean(header.querySelector('svg')) : false,
+      dockBusy: Boolean(dock),
+      dockLabel: dock ? dock.getAttribute('aria-label') : '',
+      tabBusy: Boolean(tabBusy),
+      tabLabel: tabBusy ? tabBusy.getAttribute('aria-label') : '',
+      suspendedNow: Boolean(document.querySelector('[data-testid="miniapp-suspended"]')),
+      runningNow: Boolean(document.querySelector('[data-testid="miniapp-frame-holder"]')),
+    };
+  })()`)
+  const suspendingSeen = await evaluate(`(() => {
+    window.__suspendingObserver.disconnect();
+    window.__suspendingSeen.overlayNowSeen = Boolean(document.querySelector('[data-testid="miniapp-suspending"]'));
+    return window.__suspendingSeen;
+  })()`)
+  assert.ok(suspendingSeen.overlay > 0, `MutationObserver 捕获「挂起中」覆盖层出现（次数 ${suspendingSeen.overlay}）`)
+  assert.ok(suspendingSeen.overlayText.includes('挂起中') || suspendingSeen.overlayText.includes('Suspending'), `挂起中覆盖层文案（${suspendingSeen.overlayText}）`)
+  assert.equal(suspendingSeen.overlayRole, 'status', '挂起中覆盖层 role=status')
+  assert.equal(suspendingSeen.overlayLive, 'polite', '挂起中覆盖层 aria-live=polite')
+  assert.equal(suspendingSeen.overlayHasSpinner, true, '挂起中覆盖层含 spinner svg')
+  assert.ok(suspendingSeen.overlayRect && suspendingSeen.overlayRect.w > 100 && suspendingSeen.overlayRect.h > 100, `挂起中覆盖层有可见尺寸（${JSON.stringify(suspendingSeen.overlayRect)}）`)
+  assert.equal(suspendingSeen.busyHeader, true, 'header 挂起按钮挂起中出现 aria-busy=true')
+  assert.ok(suspendingSeen.headerLabel.includes('挂起中') || suspendingSeen.headerLabel.includes('Suspending'), `header 挂起按钮 aria-label=挂起中…（${suspendingSeen.headerLabel}）`)
+  assert.ok(suspendingSeen.headerTitle.includes('挂起中') || suspendingSeen.headerTitle.includes('Suspending'), `header 挂起按钮 title=挂起中…（${suspendingSeen.headerTitle}）`)
+  assert.equal(suspendingSeen.headerDisabled, true, 'header 挂起按钮挂起中禁用')
+  assert.equal(suspendingSeen.headerHasSpinner, true, 'header 挂起按钮挂起中显示 spinner')
+  assert.equal(suspendingSeen.busyDock, true, 'dock 挂起按钮挂起中出现 aria-busy=true')
+  assert.ok(suspendingSeen.dockLabel.includes('挂起中') || suspendingSeen.dockLabel.includes('Suspending'), `dock 挂起按钮 aria-label=挂起中…（${suspendingSeen.dockLabel}）`)
+  assert.equal(suspendingSeen.dockDisabled, true, 'dock 挂起按钮挂起中禁用')
+  assert.equal(suspendingSeen.dockVisible, true, 'dock 挂起按钮挂起中仍可见（不被 disabled opacity:0 隐藏）')
+  assert.ok(suspendingShot, `挂起中状态截图已捕获（${suspendingShot}）`)
   await waitFor(
     `Boolean(document.querySelector('[data-testid="miniapp-suspended"]'))`,
-    20_000,
+    30_000,
     'suspended placeholder rendered after clicking UI suspend button'
   )
   await waitFor(
@@ -1623,12 +1769,145 @@ try {
   assert.equal(suspendedState.holders, 1, `挂起后 iframe holder 减少为 1（实际 ${suspendedState.holders}）`)
   assert.equal(suspendedState.iframes, 1, '挂起后仅剩另一实例 iframe')
   assert.ok(suspendedState.statuses.includes(`${suspendTarget.instanceId}:suspended`), `面板状态含 suspended: ${suspendedState.statuses}`)
+  // 挂起完成后「挂起中」覆盖层必须消失（不得残留）
+  await waitFor(`!document.querySelector('[data-testid="miniapp-suspending"]')`, 5_000, 'suspending overlay gone after suspended')
+  const afterSuspend = await evaluate(`(() => {
+    const header = document.querySelector('[data-testid="miniapp-suspend-button"]');
+    return {
+      suspending: Boolean(document.querySelector('[data-testid="miniapp-suspending"]')),
+      busyButtons: document.querySelectorAll('[data-testid="miniapp-suspend-button"][aria-busy="true"], [data-testid="miniapp-tab-suspend"][aria-busy="true"], [data-testid="miniapp-split-suspend"][aria-busy="true"]').length,
+      headerHidden: header === null,
+    };
+  })()`)
+  assert.equal(afterSuspend.suspending, false, '挂起完成覆盖层 [miniapp-suspending] 消失')
+  assert.equal(afterSuspend.busyButtons, 0, '挂起完成后无 aria-busy 残留')
+  assert.equal(afterSuspend.headerHidden, true, 'suspended 后 header 挂起按钮隐藏')
   shotFiles.push(await screenshot('06-desktop-miniapp-suspended'))
 
   // 仅挂起（另一实例仍 ready）时 beforeunload 仍拦截；若全挂起则不拦截（单独验证纯函数由 agent-runtime 覆盖）
-  // 点击「运行」按钮恢复：重新装载 → loading → ready，holder 回到 2，占位消失
+  // 点击「运行」按钮恢复：立即出现「启动中」状态（开始前先断言恢复按钮图标是播放三角而非喇叭）
+  const resumeIcon = await evaluate(`(() => {
+    const btn = document.querySelector('[data-testid="miniapp-resume-button"]');
+    if (!btn) return null;
+    const svg = btn.querySelector('svg');
+    return {
+      hasSvg: Boolean(svg),
+      dataIcon: svg ? svg.getAttribute('data-icon') : null,
+      isSpeakerShape: svg ? svg.querySelectorAll('path').length >= 3 && (svg.innerHTML || '').includes('13.4306') : null,
+      html: svg ? svg.innerHTML.slice(0, 120) : '',
+      text: (btn.textContent || '').trim(),
+      aria: btn.getAttribute('aria-label') || '',
+      ariaBusyBefore: btn.getAttribute('aria-busy'),
+    };
+  })()`)
+  assert.ok(resumeIcon && resumeIcon.hasSvg, '挂起占位「运行」按钮含 svg 图标')
+  assert.equal(resumeIcon.dataIcon, 'play', '恢复按钮图标为播放三角 data-icon=play')
+  assert.equal(resumeIcon.isSpeakerShape, false, '恢复按钮不是喇叭/声波图标（IconPlayMediaOutline16 特征路径）')
+  assert.ok(resumeIcon.text.includes('运行') || resumeIcon.text.includes('Run'), `恢复按钮文案（${resumeIcon.text}）`)
+  assert.equal(resumeIcon.ariaBusyBefore, null, '恢复前按钮无 aria-busy')
+
+  // 安装 MutationObserver 捕获「启动中」状态（miniapp-starting / 按钮文案/aria-busy）
+  await evaluate(`(() => {
+    window.__startingSeen = { starting: 0, buttonBusy: 0, buttonText: '', buttonDisabled: false, startingText: '', startingHasSpinner: false, startingRole: '', startingLive: '' };
+    const rec = () => window.__startingSeen;
+    const sample = (node) => {
+      if (!node || !node.querySelector) return;
+      const st = node.matches && node.matches('[data-testid="miniapp-starting"]') ? node : (node.querySelector ? node.querySelector('[data-testid="miniapp-starting"]') : null);
+      if (st) {
+        const r = rec();
+        r.starting += 1;
+        if (!r.firstAt) r.firstAt = Date.now();
+        r.startingText = (st.textContent || '').trim();
+        r.startingHasSpinner = Boolean(st.querySelector('svg'));
+        r.startingRole = st.getAttribute('role') || '';
+        r.startingLive = st.getAttribute('aria-live') || '';
+      }
+      const btn = document.querySelector('[data-testid="miniapp-resume-button"]');
+      if (btn && btn.getAttribute('aria-busy') === 'true') {
+        const r = rec();
+        r.buttonBusy += 1;
+        r.buttonText = (btn.textContent || '').trim();
+        r.buttonDisabled = btn.disabled;
+        r.buttonLabel = btn.getAttribute('aria-label') || '';
+        r.buttonHasSpinner = Boolean(btn.querySelector('svg'));
+      }
+    };
+    window.__startingObserver = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        if (m.type === 'childList') {
+          for (const n of m.addedNodes) sample(n);
+        } else if (m.type === 'attributes') {
+          sample(m.target);
+        }
+      }
+    });
+    window.__startingObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-testid', 'aria-busy', 'aria-label', 'title', 'disabled', 'data-starting'] });
+    return true;
+  })()`)
   await clickTestId('miniapp-resume-button')
+  let startingShot = null
+  for (let i = 0; i < 200; i += 1) {
+    const visible = await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-starting"]'))`)
+    if (visible) {
+      // 启动中窗口极短（已缓存预设 ~150ms 即 ready）：立即截图（不再用 Emulation.setScriptExecutionDisabled
+      // 冻结——冻结会卡住新 iframe 的 data: 引导页脚本，恢复后文档永远不 ready、实例卡在 loading）
+      startingShot = await screenshotState('starting-zh')
+      writeFileSync(path.join(shotDir, '06b-desktop-miniapp-starting.png'), readFileSync(startingShot))
+      shotFiles.push(path.join(shotDir, '06b-desktop-miniapp-starting.png'))
+      break
+    }
+    if (await evaluate(`window.__startingSeen.starting > 0 || window.__startingSeen.buttonBusy > 0 || Boolean(document.querySelector('[data-testid="miniapp-suspended"]') === false && document.querySelector('[data-testid="miniapp-instance-tab"][data-status="ready"]'))`)) {
+      if (await evaluate(`window.__startingSeen.starting > 0 || window.__startingSeen.buttonBusy > 0`)) {
+        break
+      }
+    }
+    await sleep(20)
+  }
+  await waitFor(
+    `Boolean(document.querySelector('[data-testid="miniapp-starting"]')) || window.__startingSeen.starting > 0 || window.__startingSeen.buttonBusy > 0`,
+    5_000,
+    'starting indicator visible after clicking resume'
+  )
+  const startingLive = await evaluate(`(() => {
+    const st = document.querySelector('[data-testid="miniapp-starting"]');
+    const btn = document.querySelector('[data-testid="miniapp-resume-button"]');
+    return {
+      startingNow: Boolean(st),
+      startingText: st ? (st.textContent || '').trim() : '',
+      startingRole: st ? st.getAttribute('role') : '',
+      startingLive: st ? st.getAttribute('aria-live') : '',
+      startingHasSpinner: st ? Boolean(st.querySelector('svg')) : false,
+      startingRect: st ? (() => { const r = st.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height) }; })() : null,
+      buttonBusy: btn ? btn.getAttribute('aria-busy') : null,
+      buttonText: btn ? (btn.textContent || '').trim() : '',
+      buttonDisabled: btn ? btn.disabled : null,
+      suspendedNow: Boolean(document.querySelector('[data-testid="miniapp-suspended"]')),
+    };
+  })()`)
+  const startingSeen = await evaluate(`(() => {
+    window.__startingObserver.disconnect();
+    return window.__startingSeen;
+  })()`)
+  assert.ok(startingSeen.starting > 0 || startingSeen.buttonBusy > 0, `MutationObserver 捕获「启动中」状态（starting=${startingSeen.starting} buttonBusy=${startingSeen.buttonBusy}）`)
+  assert.ok(
+    (startingSeen.startingText || startingSeen.buttonText || '').includes('启动中') ||
+      (startingSeen.startingText || startingSeen.buttonText || '').includes('Starting'),
+    `启动中文案（startingText=${startingSeen.startingText} buttonText=${startingSeen.buttonText}）`
+  )
+  if (startingSeen.buttonBusy > 0) {
+    assert.equal(startingSeen.buttonDisabled, true, '启动中「运行」按钮禁用')
+    assert.ok(startingSeen.buttonText.includes('启动中') || startingSeen.buttonText.includes('Starting'), `启动中按钮文案=启动中…（${startingSeen.buttonText}）`)
+    assert.equal(startingSeen.buttonHasSpinner, true, '启动中按钮含 spinner')
+    assert.ok((startingSeen.buttonLabel || '').includes('启动中') || (startingSeen.buttonLabel || '').includes('Starting'), `启动中按钮 aria-label（${startingSeen.buttonLabel}）`)
+  }
+  if (startingSeen.starting > 0) {
+    assert.equal(startingSeen.startingRole, 'status', '启动中覆盖层 role=status')
+    assert.equal(startingSeen.startingLive, 'polite', '启动中覆盖层 aria-live=polite')
+    assert.equal(startingSeen.startingHasSpinner, true, '启动中覆盖层含 spinner')
+  }
+  assert.ok(startingShot, `启动中状态截图已捕获（${startingShot}）`)
   await waitFor(`!document.querySelector('[data-testid="miniapp-suspended"]')`, 10_000, 'suspended placeholder gone after resume')
+  await waitFor(`!document.querySelector('[data-testid="miniapp-starting"]')`, 10_000, 'starting overlay gone after ready')
   await waitFor(`document.querySelectorAll('[data-testid="miniapp-frame-holder"]').length === 2`, 15_000, 'holder restored after resume')
   await waitFor(
     `document.querySelector('[data-testid="miniapp-instance-tab"][data-instance-id="${suspendTarget.instanceId}"][data-status="ready"]')`,
@@ -2219,6 +2498,110 @@ try {
     assert.equal(recovered.error, false, '重试后错误态消失')
     assert.equal(recovered.presets, 6, '重试后预设区恢复（6）')
     shotFiles.push(await screenshot('16-desktop-load-recovered'))
+  }
+
+  // -----------------------------------------------------------------------
+  // 7e) Owner 2026-12-31：桌面「启动中」状态——预设按钮与我的小程序「运行」按钮 aria-busy + 文案 启动中…
+  //     MutationObserver 在点击前安装，捕获瞬时 busy 态；失败路径复位（disabled/aria-busy 消失）
+  // -----------------------------------------------------------------------
+  {
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false })
+    await sleep(400)
+    if (await evaluate(`document.querySelector('[data-testid="miniapp-panel"]')?.getAttribute('data-open') !== '1'`)) {
+      await clickSelector('button[aria-label="小程序"]')
+      await waitFor(`document.querySelector('[data-testid="miniapp-panel"][data-open="1"]')`, 8_000, 'panel open for desktop starting')
+    }
+    if (await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-desktop"]'))`) === false) {
+      if (await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-toggle-list"]'))`)) {
+        await clickTestId('miniapp-toggle-list')
+      }
+    }
+    await waitFor(`document.querySelector('[data-testid="miniapp-desktop"]')`, 8_000, 'desktop for starting state')
+    await evaluate(`(() => {
+      window.__desktopBusySeen = { presetBusy: 0, presetText: '', presetLabel: '', presetDisabled: false, runBusy: 0, runText: '', runLabel: '', runDisabled: false };
+      const rec = () => window.__desktopBusySeen;
+      const sample = () => {
+        for (const btn of document.querySelectorAll('[data-testid^="miniapp-preset-"] button[aria-busy="true"]')) {
+          const r = rec();
+          r.presetBusy += 1;
+          r.presetText = (btn.querySelector('[class*="iconName"]')?.textContent || btn.textContent || '').trim();
+          r.presetLabel = btn.getAttribute('aria-label') || '';
+          r.presetDisabled = btn.disabled;
+        }
+        for (const btn of document.querySelectorAll('[data-testid="miniapp-run-button"][aria-busy="true"]')) {
+          const r = rec();
+          r.runBusy += 1;
+          r.runText = (btn.querySelector('[class*="iconName"]')?.textContent || btn.textContent || '').trim();
+          r.runLabel = btn.getAttribute('aria-label') || '';
+          r.runDisabled = btn.disabled;
+        }
+      };
+      window.__desktopBusyObserver = new MutationObserver(sample);
+      window.__desktopBusyObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-busy', 'disabled', 'class'] });
+      return true;
+    })()`)
+    // 预设按钮：点击 dice-3d（已导入过则复用记录并幂等运行）→ 立即 aria-busy + 图标名处「启动中…」
+    await clickSelector('[data-testid="miniapp-preset-dice-3d"] button')
+    await waitFor(
+      `Boolean(document.querySelector('[data-testid^="miniapp-preset-"] button[aria-busy="true"]')) || window.__desktopBusySeen.presetBusy > 0`,
+      5_000,
+      'desktop preset busy state observed'
+    )
+    await waitFor(`document.querySelector('[data-testid="miniapp-dock"]')`, 15_000, 'dock after preset starting')
+    await sleep(400)
+    const presetBusy = await evaluate(`(() => { const r = window.__desktopBusySeen; return { presetBusy: r.presetBusy, presetText: r.presetText, presetLabel: r.presetLabel, presetDisabled: r.presetDisabled }; })()`)
+    assert.ok(presetBusy.presetBusy > 0, `MutationObserver 捕获预设按钮 aria-busy（次数 ${presetBusy.presetBusy}）`)
+    assert.ok(presetBusy.presetText.includes('启动中') || presetBusy.presetText.includes('Starting'), `预设按钮 busy 文案=启动中…（${presetBusy.presetText}）`)
+    assert.ok(presetBusy.presetLabel.length > 0, `预设按钮 busy 时 aria-label 可读（${presetBusy.presetLabel}）`)
+    assert.equal(presetBusy.presetDisabled, true, '预设按钮 busy 时禁用')
+    // 预设完成后无 aria-busy 残留
+    await sleep(300)
+    const presetAfter = await evaluate(`document.querySelectorAll('[data-testid^="miniapp-preset-"] button[aria-busy="true"]').length`)
+    assert.equal(presetAfter, 0, '预设完成后 aria-busy 复位')
+
+    // 我的小程序「运行」按钮：选一个未运行 app（data-running=0）点击 → aria-busy + 图标名处「启动中…」
+    await clickTestId('miniapp-toggle-list')
+    await waitFor(`document.querySelector('[data-testid="miniapp-desktop"]')`, 8_000, 'desktop again for run button')
+    await sleep(300)
+    const runTarget = await evaluate(`(() => {
+      const items = [...document.querySelectorAll('[data-testid="miniapp-app-item"]')];
+      const idle = items.find((el) => el.getAttribute('data-running') === '0') || items.find((el) => !el.querySelector('[data-testid="miniapp-run-button"]')?.disabled);
+      if (!idle) return null;
+      const btn = idle.querySelector('[data-testid="miniapp-run-button"]');
+      const r = btn ? btn.getBoundingClientRect() : null;
+      return { appId: idle.getAttribute('data-app-id'), x: r ? Math.round(r.left + r.width / 2) : 0, y: r ? Math.round(r.top + 40) : 0 };
+    })()`)
+    assert.ok(runTarget && runTarget.appId, `可找到未运行的我的小程序（${JSON.stringify(runTarget)}）`)
+    const runClicked = await evaluate(`(() => {
+      const targetId = ${JSON.stringify(runTarget.appId)};
+      const item = [...document.querySelectorAll('[data-testid="miniapp-app-item"]')].find((el) => el.getAttribute('data-app-id') === targetId);
+      const btn = item ? item.querySelector('[data-testid="miniapp-run-button"]') : null;
+      if (!btn) return false;
+      btn.click();
+      return true;
+    })()`)
+    assert.equal(runClicked, true, '点击我的小程序「运行」按钮')
+    await waitFor(
+      `Boolean(document.querySelector('[data-testid="miniapp-run-button"][aria-busy="true"]')) || window.__desktopBusySeen.runBusy > 0`,
+      5_000,
+      'desktop run button busy state observed'
+    )
+    await waitFor(`document.querySelectorAll('[data-testid="miniapp-instance"]').length >= 2`, 15_000, 'second instance after run button')
+    await sleep(400)
+    const runBusy = await evaluate(`(() => { const r = window.__desktopBusySeen; return { runBusy: r.runBusy, runText: r.runText, runLabel: r.runLabel, runDisabled: r.runDisabled }; })()`)
+    assert.ok(runBusy.runBusy > 0, `MutationObserver 捕获运行按钮 aria-busy（次数 ${runBusy.runBusy}）`)
+    assert.ok(runBusy.runText.includes('启动中') || runBusy.runText.includes('Starting'), `运行按钮 busy 文案=启动中…（${runBusy.runText}）`)
+    assert.ok(runBusy.runLabel.includes('启动中') || runBusy.runLabel.includes('Starting'), `运行按钮 busy aria-label=启动中…（${runBusy.runLabel}）`)
+    assert.equal(runBusy.runDisabled, true, '运行按钮 busy 时禁用')
+    // 运行完成后回到实例视图；再回桌面确认 aria-busy 复位
+    if (await evaluate(`Boolean(document.querySelector('[data-testid="miniapp-desktop"]'))`) === false) {
+      await clickTestId('miniapp-toggle-list')
+      await waitFor(`document.querySelector('[data-testid="miniapp-desktop"]')`, 8_000, 'desktop after run complete')
+    }
+    await sleep(300)
+    const runAfter = await evaluate(`document.querySelectorAll('[data-testid="miniapp-run-button"][aria-busy="true"]').length`)
+    assert.equal(runAfter, 0, '运行完成后 aria-busy 复位')
+    await evaluate(`window.__desktopBusyObserver.disconnect()`)
   }
 
   // 页面不应有致命脚本错误（忽略 mock 未实现的端点和图标/字体资源 404）

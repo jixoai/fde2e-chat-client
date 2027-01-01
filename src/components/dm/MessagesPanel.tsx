@@ -365,7 +365,7 @@ const MessagesPanelBody = ({ mobile }: { mobile: boolean }) => {
                     size="s"
                     variant="outlined"
                     data-testid="dm-unlock"
-                    onClick={() => openUnlock({ reason: '收发加密消息需要输入交易密码解锁' })}
+                    onClick={() => openUnlock({ reason: '收发加密消息前需要验证交易密码' })}
                   >
                     {t('dmUnlockAction')}
                   </Button>
@@ -593,7 +593,7 @@ const ThreadView = ({
     const code = dmErrorCode(error)
     if (code === 'E2EE_LOCKED') {
       setComposerError(t('dmComposerErrorLocked'))
-      openUnlock({ reason: '发送加密消息需要先解锁交易密码' })
+      openUnlock({ reason: '发送加密消息需要先验证交易密码' })
       return
     }
     setComposerError(dmErrorMessage(error, fallback))
@@ -659,7 +659,7 @@ const ThreadView = ({
     const code = dmErrorCode(error)
     if (code === 'E2EE_LOCKED') {
       setComposerError(t('dmComposerErrorLocked'))
-      openUnlock({ reason: '发送加密消息需要先解锁交易密码' })
+      openUnlock({ reason: '发送加密消息需要先验证交易密码' })
       return
     }
     showToast(dmErrorMessage(error, t('dmComposerErrorFailed', { message: '' })))
@@ -748,7 +748,7 @@ const ThreadView = ({
             size="s"
             variant="outlined"
             data-testid="dm-thread-unlock"
-            onClick={() => openUnlock({ reason: '收发加密消息需要输入交易密码解锁' })}
+            onClick={() => openUnlock({ reason: '收发加密消息前需要验证交易密码' })}
           >
             {t('dmUnlockAction')}
           </Button>

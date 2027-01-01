@@ -17,39 +17,10 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
 .label {
   font-size: 13px;
   line-height: 20px;
   color: var(--dsw-alias-label-secondary);
-}
-
-.input {
-  box-sizing: border-box;
-  width: 100%;
-  height: 40px;
-  padding: 0 14px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 12px;
-  background: var(--dsw-specific-login-input);
-  color: var(--dsw-alias-label-primary);
-  font: inherit;
-  font-size: 14px;
-  outline: none;
-  transition: border-color var(--ds-transition-duration) var(--ds-ease-in-out);
-
-  &::placeholder {
-    color: var(--dsw-alias-label-caption);
-  }
-
-  &:focus {
-    border-color: var(--dsw-alias-brand-primary);
-  }
 }
 
 .error {
@@ -251,7 +222,6 @@
 }
 
 .confirmPanel,
-.manualPanel,
 .orderPanel {
   display: flex;
   flex-direction: column;

@@ -64,7 +64,14 @@ application backend.
   `data-testid="miniapp-instance-tab"`/`data-instance-id`/`data-app-id`/`data-status`/
   `aria-selected`, a hover suspend button (`miniapp-tab-suspend`, `IconPauseOutline16`), a
   hover close (`miniapp-instance-close`), a suspended grey dot
-  (`miniapp-tab-suspended-dot`), and a `+` (`miniapp-open-list`).
+  (`miniapp-tab-suspended-dot`), and a `+` (`miniapp-open-list`). A always-visible desktop
+  home button sits at the left of the Dock (`data-testid="miniapp-dock-desktop"`) and a
+  matching home button in the panel header on desktop (`miniapp-open-desktop`); both switch
+  to the desktop without stopping or unloading running instances (iframes stay stashed). The
+  panel **defaults to the desktop when opened** (including re-opening with running instances;
+  explicit focus requests such as `miniapp_run`/notice cards still jump to the target
+  instance view). The header toggle button (`miniapp-toggle-list`) reads "桌面" in the
+  instance view and "返回运行" on the desktop; the desktop title is "小程序桌面".
   Overflow scrolls horizontally with hidden scrollbars and MagicUI-style edge fade masks driven by
   `data-can-scroll-left/right`; order defaults to join order and long-press (~500 ms) drag
   reorders (pointer move swap, pointer up persists `localStorage['chat-demo:miniapp-dock-order']`
@@ -75,7 +82,15 @@ application backend.
   64px squircle icons + names, top search, import, presets section, my-apps section with
   run-on-click and hover/long-press menu to edit icon (`IconDesigner`), edit metadata, delete;
   empty/loading/error states; a later `loadMiniApps` failure does not mask an already-loaded
-  list — the error state only shows when the app list is still empty).
+  list — the error state only shows when the app list is still empty). The app menu is
+  rendered via `createPortal(..., document.body)` with `position: fixed` and viewport
+  clamp/flip from `useAnchoredPosition`/`useDismiss` (`base/anchored.ts`) so it is never
+  clipped by the desktop `.scrollArea` or panel (left/right/bottom rows all stay inside the
+  viewport); it is keyboard accessible (first item focused on open, ArrowUp/Down/Home/End
+  cycle, Esc closes and returns focus to the trigger, outside click dismisses). The menu
+  trigger is an always-visible low-opacity ellipsis button on each app card; testids
+  `miniapp-app-menu`, `miniapp-app-menu-trigger`, `miniapp-edit-icon-button`,
+  `miniapp-edit-button`, `miniapp-delete-button` are preserved.
 - Before rendering, the host injects the bridge runtime script (id
   `fde2e-miniapp-bridge`) and strips any previous copy so reloads are
   idempotent.

@@ -239,7 +239,7 @@ const { getState: getTrade, setState: setTrade } = useTradeStore
 export const TRADE_ERROR_MESSAGES: Record<string, string> = {
   E_TRADE_ACTIVE_PENDING: '已有未完成交易',
   E_INSUFFICIENT_POINTS: '积分不足',
-  TRADE_LOCKED: '交易密码未解锁，请先解锁',
+  TRADE_LOCKED: '请先验证交易密码',
   E_TRADE_KEY_NOT_SET: '尚未设置交易密码，请先设置交易密码',
   E_TRADE_PASSWORD_INVALID: '交易密码不正确',
   E_TRADE_INTENT_EXPIRED: '交易已过期，请重新发起',
@@ -771,7 +771,7 @@ export const setTradePassword = async (
       })
       return { ok: true }
     }
-    return { ok: false, error: '该账号已设置过交易密码；如需更换请使用「修改交易密码」，或输入原密码解锁' }
+    return { ok: false, error: '该账号已设置过交易密码；如需更换请使用「修改交易密码」，或先验证原交易密码' }
   }
   try {
     const verifier = await createTradeVerifier(accountId, password)
@@ -1937,9 +1937,16 @@ export const createOrder = async (
   }
 }
 
+/**
+ * 刷新本地订单到 store.orders：始终加载当前账号的全部可见订单（买+卖），不用 role 参数过滤覆盖
+ * （商户信号 isMerchant 依赖 store.orders 包含卖家订单；按角色展示由各 Tab 自行过滤）。
+ * role 参数仅为兼容旧调用保留（已忽略）。
+ */
 export const refreshOrders = async (
   role: 'all' | 'buyer' | 'seller' = 'all'
 ): Promise<{ ok: boolean; error?: string }> => {
+  // role 仅保留兼容旧调用（始终加载全部可见订单，避免买方刷新清掉卖家订单影响商户信号）
+  void role
   try {
     const me = (await resolveAccountId()) ?? null
     if (!me) {
@@ -1948,15 +1955,9 @@ export const refreshOrders = async (
       return { ok: true }
     }
     const orders = await localListOrders()
-    const visible = orders.filter((item) => {
-      if (role === 'buyer') {
-        return item.role === 'buyer' && item.buyerAccountId === me
-      }
-      if (role === 'seller') {
-        return item.role === 'seller' && item.sellerAccountId === me
-      }
-      return item.buyerAccountId === me || item.sellerAccountId === me
-    })
+    const visible = orders.filter(
+      (item) => item.buyerAccountId === me || item.sellerAccountId === me
+    )
     setTrade({ orders: visible.map((item) => toOrderDto(item)) })
     return { ok: true }
   } catch (error) {
@@ -2065,7 +2066,7 @@ export const deliverOrder = async (
   }
   if (!isTradeUnlocked()) {
     openUnlock({
-      reason: '发货需要输入交易密码解锁',
+      reason: '发货前需要验证交易密码',
       pendingAction: 'deliver_order',
       orderId: order.id,
     })

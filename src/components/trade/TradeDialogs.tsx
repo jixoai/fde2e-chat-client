@@ -205,7 +205,7 @@ const ConfirmLayer = () => {
             </div>
             {summary ? <p className={styles.confirmNotice}>{summary}</p> : null}
             <p className={styles.confirmNotice}>
-              交易密码由本地校验（服务端只保存不可逆校验值，不保存明文密码）。
+              交易密码只在本机校验，不会上传；用于保护这台设备上的交易密钥。
             </p>
           </>
         ) : (
@@ -276,7 +276,7 @@ const ConfirmLayer = () => {
             </div>
 
             <p className={styles.confirmNotice}>
-              交易密码由本地校验（服务端只保存不可逆校验值，不保存明文密码）；请核对收款方与金额后再确认。
+              交易密码只在本机校验，不会上传；请核对收款方与金额后再确认。
             </p>
           </>
         )}
@@ -402,7 +402,7 @@ const continueAfterUnlock = async (pending: {
     return
   }
   if (pendingAction === 'deliver_order') {
-    showToast('已解锁，请再次点击发货')
+    showToast('已验证，请再次点击发货')
   }
 }
 
@@ -569,7 +569,7 @@ const PasswordDialog = () => {
       setLocalError(normalizePasswordError(result.error))
       return
     }
-    showToast('交易密码已解锁')
+    showToast('交易密码已验证')
     await finishAndContinue({ ...passwordDialog })
   }
 
@@ -580,7 +580,7 @@ const PasswordDialog = () => {
         ? '修改交易密码'
         : mode === 'confirm'
           ? '输入交易密码确认交易'
-          : '解锁交易密码'
+          : '验证交易密码'
 
   return createPortal(
     <div className={`${styles.overlay} ${styles.overlayPassword}`} data-testid="trade-password-dialog-layer">
@@ -612,7 +612,7 @@ const PasswordDialog = () => {
         {mode === 'set' ? (
           <>
             <p className={styles.notice}>
-              交易密码设置后校验值随账号同步（跨设备可用），仅存不可逆校验值、不存明文密码；本地私钥仍由密码在设备上派生的密钥包裹。密码至少 6 位。
+              交易密码只在本机校验，不会上传；用于保护这台设备上的交易密钥。刷新页面或切换账号后需要重新输入。密码至少 6 位。
             </p>
             <label className={styles.field}>
               <span className={styles.fieldLabel}>交易密码（至少 6 位）</span>
@@ -654,7 +654,7 @@ const PasswordDialog = () => {
         {mode === 'rotate' ? (
           <>
             <p className={styles.notice}>
-              修改交易密码会先用旧密码校验，并用新密码重新包裹本地私钥，成功后立即用新密码解锁。
+              修改交易密码需要先验证旧密码，修改成功后立即生效。
             </p>
             <label className={styles.field}>
               <span className={styles.fieldLabel}>旧交易密码</span>
@@ -697,7 +697,7 @@ const PasswordDialog = () => {
 
         {mode === 'unlock' || mode === 'confirm' ? (
           <>
-            <p className={styles.notice}>交易密码由本地校验（服务端只保存不可逆校验值），用于解锁本地私钥。</p>
+            <p className={styles.notice}>交易密码只在本机校验，不会上传；用于保护这台设备上的交易密钥。</p>
             <label className={styles.field}>
               <span className={styles.fieldLabel}>交易密码</span>
               <input
@@ -743,7 +743,7 @@ const PasswordDialog = () => {
                   ? '确认修改'
                   : mode === 'confirm'
                     ? '确认交易'
-                    : '解锁'}
+                    : '验证'}
           </Button>
         </div>
       </div>

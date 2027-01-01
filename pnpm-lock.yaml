@@ -50,6 +50,9 @@ importers:
       idb:
         specifier: 8.0.3
         version: 8.0.3
+      jsqr:
+        specifier: 1.4.0
+        version: 1.4.0
       katex:
         specifier: 0.16.22
         version: 0.16.22
@@ -1113,6 +1116,9 @@ packages:
 
   json-schema-traverse@1.0.0:
     resolution: {integrity: sha512-NM8/P9n3XjXhIZn1lLhkFaACTOURQXjWhV4BA/RnOv8xvgqtqpAX9IO4mRQxSx1Rlo4tqzeqb0sOlruaOy3dug==}
+
+  jsqr@1.4.0:
+    resolution: {integrity: sha512-dxLob7q65Xg2DvstYkRpkYtmKm2sPJ9oFhrhmudT1dZvNFFTlroai3AWSpLey/w5vMcLBXRgOJsbXpdN9HzU/A==}
 
   katex@0.16.22:
     resolution: {integrity: sha512-XCHRdUw4lf3SKBaJe4EvgqIuWwkPSo9XoeO8GjQW94Bp7TWv9hNhzZjZ+OH9yf1UmLygb7DIT5GSFQiyt16zYg==}
@@ -2289,6 +2295,8 @@ snapshots:
   js-tokens@3.0.0: {}
 
   json-schema-traverse@1.0.0: {}
+
+  jsqr@1.4.0: {}
 
   katex@0.16.22:
     dependencies:

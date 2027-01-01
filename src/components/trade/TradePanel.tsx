@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useHiveSession, HIVE_ENABLED } from '../../services/hive.js'
 import {
@@ -14,7 +14,14 @@ import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
 import { IconCloseOutline16, IconLoadingOutline16, IconRefreshOutline16 } from '../base/icons.js'
 import { openHiveLogin } from '../auth/hiveAuthState.js'
-import { closeTradePanel, setTradeTab, useTradeUiState, type TradeTab } from './tradeUiState.js'
+import {
+  closeTradePanel,
+  setTradeRole,
+  setTradeTab,
+  useTradeUiState,
+  type BuyerTab,
+  type SellerTab,
+} from './tradeUiState.js'
 import { TransferTab } from './TransferTab.js'
 import { IntentsTab } from './IntentsTab.js'
 import { LedgerTab } from './LedgerTab.js'
@@ -23,12 +30,18 @@ import { OrdersTab } from './OrdersTab.js'
 import { SubscriptionsTab } from './SubscriptionsTab.js'
 import styles from './Trade.module.css'
 
-const TABS: { key: TradeTab; label: string }[] = [
-  { key: 'transfer', label: '转账' },
+const BUYER_TABS: { key: BuyerTab; label: string }[] = [
+  { key: 'products', label: '逛商品' },
+  { key: 'orders', label: '我的订单' },
   { key: 'intents', label: '交易记录' },
   { key: 'ledger', label: '积分流水' },
-  { key: 'products', label: '商品' },
+  { key: 'transfer', label: '转账' },
+]
+
+const SELLER_TABS: { key: SellerTab; label: string }[] = [
+  { key: 'products', label: '商品管理' },
   { key: 'orders', label: '订单' },
+  { key: 'ledger', label: '销售流水' },
   { key: 'subscriptions', label: '订阅' },
 ]
 
@@ -68,7 +81,7 @@ const KeyCard = () => {
             {unlocked ? (
               <>
                 <span className={styles.badge} data-testid="trade-key-status">
-                  已解锁
+                  已验证 · 本次使用有效
                 </span>
                 <Button
                   size="s"
@@ -76,20 +89,20 @@ const KeyCard = () => {
                   data-testid="trade-lock-password"
                   onClick={() => lockTrade()}
                 >
-                  锁定
+                  退出验证
                 </Button>
               </>
             ) : (
               <>
                 <span className={styles.badge} data-testid="trade-key-status">
-                  未解锁
+                  未验证
                 </span>
                 <Button
                   size="s"
                   data-testid="trade-unlock-password"
-                  onClick={() => openUnlock({ reason: '输入交易密码解锁后即可确认交易、解密与发货' })}
+                  onClick={() => openUnlock({ reason: '确认交易、查看内容和发货前需要验证交易密码' })}
                 >
-                  解锁
+                  验证交易密码
                 </Button>
               </>
             )}
@@ -121,7 +134,11 @@ const KeyCard = () => {
 
 export const TradePanel = () => {
   const panelOpen = useTradeUiState((state) => state.panelOpen)
-  const tab = useTradeUiState((state) => state.tab)
+  const role = useTradeUiState((state) => state.role)
+  const buyerTab = useTradeUiState((state) => state.buyerTab)
+  const sellerTab = useTradeUiState((state) => state.sellerTab)
+  const tab = role === 'seller' ? sellerTab : buyerTab
+  const tabs: { key: string; label: string }[] = role === 'seller' ? SELLER_TABS : BUYER_TABS
   const loading = useTradeStore((state) => state.loading)
   const lastError = useTradeStore((state) => state.lastError)
   const account = useTradeStore((state) => state.account)
@@ -165,6 +182,95 @@ export const TradePanel = () => {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [panelOpen])
 
+  // 焦点：打开时移入视图（标题容器），关闭时归还给触发元素（若仍在 DOM）
+  const panelRef = useRef<HTMLDivElement>(null)
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  const previousFocusRef = useRef<HTMLElement | null>(null)
+  const wasOpenRef = useRef(false)
+  useEffect(() => {
+    if (panelOpen && !wasOpenRef.current) {
+      const active = document.activeElement
+      previousFocusRef.current = active instanceof HTMLElement ? active : null
+      headingRef.current?.focus()
+    }
+    if (!panelOpen && wasOpenRef.current) {
+      const previous = previousFocusRef.current
+      previousFocusRef.current = null
+      if (previous && document.contains(previous)) {
+        previous.focus()
+      }
+    }
+    wasOpenRef.current = panelOpen
+  }, [panelOpen])
+
+  // 交易视图挂 body 顶层（createPortal + position:fixed），覆盖 <main> 区域：
+  // <768px 时 .frame 为 position:fixed 会形成 stacking context，若视图留在 .content 内，z70 会被
+  // 困在 .frame(z0) 内、低于 body 直挂的 frameHost 层(z35)，运行中小程序 iframe 会穿透盖住交易视图。
+  // 挂到 body 后 z70 直接参与根层叠：高于 frameHost(35)/MiniAppDebug(≤61)，低于侧栏移动抽屉(800)、
+  // SearchPanel(700)、MessagesPanel(990)、Modal(1000)、确认 1200、密码 1300、Toast 2000。
+  const [panelRect, setPanelRect] = useState<{
+    left: number
+    top: number
+    width: number
+    height: number
+  } | null>(null)
+  useLayoutEffect(() => {
+    if (!panelOpen) {
+      return
+    }
+    const measure = () => {
+      const main = document.querySelector<HTMLElement>('main')
+      const rect = main?.getBoundingClientRect()
+      if (!rect || rect.width <= 0 || rect.height <= 0) {
+        setPanelRect(null)
+        return
+      }
+      setPanelRect({
+        left: Math.round(rect.left),
+        top: Math.round(rect.top),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+      })
+    }
+    measure()
+    const main = document.querySelector<HTMLElement>('main')
+    let observer: ResizeObserver | null = null
+    if (main && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(measure)
+      observer.observe(main)
+    }
+    window.addEventListener('resize', measure)
+    window.addEventListener('orientationchange', measure)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', measure)
+      window.removeEventListener('orientationchange', measure)
+    }
+  }, [panelOpen])
+
+  // 底层内容禁交互/焦点（仅 inert 属性；不隐藏、不卸载、不触碰 frameHost 的 iframe 层）。
+  // 交易视图已 portal 到 body，故直接 inert <main>（覆盖 chatColumn + MiniAppPanel，侧栏仍可导航）。
+  useEffect(() => {
+    if (!panelOpen) {
+      return
+    }
+    const main = document.querySelector<HTMLElement>('main')
+    const nodes = main
+      ? [main]
+      : [
+          document.querySelector<HTMLElement>('[data-testid="app-chat-column"]'),
+          document.querySelector<HTMLElement>('#miniapp-panel'),
+        ].filter((node): node is HTMLElement => node !== null)
+    for (const node of nodes) {
+      node.setAttribute('inert', '')
+    }
+    return () => {
+      for (const node of nodes) {
+        node.removeAttribute('inert')
+      }
+    }
+  }, [panelOpen])
+
   if (!panelOpen) {
     return null
   }
@@ -179,24 +285,31 @@ export const TradePanel = () => {
   const initialLoading = !account && !lastError && (loading || loggedIn)
   const initialError = !account && Boolean(lastError)
 
-  return createPortal(
-    <div
-      className={styles.overlay}
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) {
-          closeTradePanel()
-        }
-      }}
-    >
+  const panel = (
       <div
+        ref={panelRef}
         className={styles.panel}
-        role="dialog"
-        aria-modal="true"
+        style={
+          panelRect
+            ? {
+                left: panelRect.left,
+                top: panelRect.top,
+                width: panelRect.width,
+                height: panelRect.height,
+              }
+            : { inset: 0 }
+        }
+        role="region"
         aria-label="积分与交易"
         data-testid="trade-panel"
+        data-presentation="main-panel"
+        data-role={role}
+        data-tab={tab}
       >
         <div className={styles.panelHeader}>
-          <h2 className={styles.panelTitle}>积分与交易</h2>
+          <h2 className={styles.panelTitle} tabIndex={-1} ref={headingRef}>
+            积分与交易
+          </h2>
           <div className={styles.panelHeaderActions}>
             {loggedIn ? (
               <IconButton
@@ -218,13 +331,11 @@ export const TradePanel = () => {
         </div>
 
         {noPermission ? (
-          <div className={styles.tabBody}>
+          <div className={styles.panelBody}>
             <div className={styles.state} data-testid="trade-no-permission">
               <div className={styles.stateTitle}>需要登录 FDE2E 账号</div>
               <p className={styles.stateText}>
-                {HIVE_ENABLED
-                  ? '积分与交易使用 FDE2E 账号与积分，请先登录 FDE2E 账号后使用。'
-                  : '当前站点未配置 FDE2E 登录，无法使用积分与交易。'}
+                {HIVE_ENABLED ? '登录 FDE2E 账号后使用积分与交易。' : '当前站点未配置 FDE2E 登录。'}
               </p>
               {HIVE_ENABLED ? (
                 <div className={styles.stateActions}>
@@ -242,16 +353,15 @@ export const TradePanel = () => {
             </div>
           </div>
         ) : initialLoading ? (
-          <div className={styles.tabBody}>
+          <div className={styles.panelBody}>
             <div className={styles.state} role="status" data-testid="trade-loading">
-              <div className={styles.stateTitle}>正在加载交易信息…</div>
-              <p className={styles.stateText}>正在读取账号、积分、交易密码与商品订单数据。</p>
+              <div className={styles.stateTitle}>正在加载…</div>
             </div>
           </div>
         ) : initialError ? (
-          <div className={styles.tabBody}>
+          <div className={styles.panelBody}>
             <div className={styles.state} role="alert" data-testid="trade-error">
-              <div className={styles.stateTitle}>交易信息加载失败</div>
+              <div className={styles.stateTitle}>加载失败</div>
               <p className={styles.error}>{lastError}</p>
               <div className={styles.stateActions}>
                 <Button size="m" onClick={() => void refreshTrade()}>
@@ -262,103 +372,139 @@ export const TradePanel = () => {
           </div>
         ) : (
           <>
-            <div className={styles.summary}>
-              <div className={styles.summaryCard}>
-                <span className={styles.summaryLabel}>当前账号</span>
-                <span className={styles.summaryValue} data-testid="trade-account">
-                  {accountName}
-                  {account ? `（@${account.username}）` : ''}
-                </span>
-                <span className={styles.itemMeta}>分组：{groupText}</span>
+            <div className={styles.panelBody}>
+              <div className={styles.summary}>
+                <div className={styles.summaryCard}>
+                  <span className={styles.summaryLabel}>当前账号</span>
+                  <span className={styles.summaryValue} data-testid="trade-account">
+                    {accountName}
+                    {account ? `（@${account.username}）` : ''}
+                  </span>
+                  <span className={styles.itemMeta}>分组：{groupText}</span>
+                </div>
+                <div className={styles.summaryCard}>
+                  <span className={styles.summaryLabel}>积分</span>
+                  <span className={styles.summaryPoints} data-testid="trade-points">
+                    {points ? points.balanceCents : '—'}
+                    {points ? <span className={styles.itemMeta}> 积分</span> : null}
+                  </span>
+                </div>
+                <KeyCard />
               </div>
-              <div className={styles.summaryCard}>
-                <span className={styles.summaryLabel}>积分</span>
-                <span className={styles.summaryPoints} data-testid="trade-points">
-                  {points ? points.balanceCents : '—'}
-                  {points ? <span className={styles.itemMeta}> 积分</span> : null}
-                </span>
-                <span className={styles.itemMeta}>积分可用于转账与购买商品</span>
-              </div>
-              <KeyCard />
-            </div>
 
-            {notices.length > 0 ? (
-              <div className={styles.notice} role="status" data-testid="trade-notices">
-                {notices.slice(0, 3).map((notice) => (
-                  <div key={notice.id} className={styles.noticeRow} data-testid="trade-notice-item" data-order-id={notice.orderId ?? ''}>
-                    <span>{notice.text}</span>
-                    <span className={styles.noticeActions}>
-                      {notice.orderId ? (
+              {notices.length > 0 ? (
+                <div className={styles.notice} role="status" data-testid="trade-notices">
+                  {notices.slice(0, 3).map((notice) => (
+                    <div key={notice.id} className={styles.noticeRow} data-testid="trade-notice-item" data-order-id={notice.orderId ?? ''}>
+                      <span>{notice.text}</span>
+                      <span className={styles.noticeActions}>
+                        {notice.orderId ? (
+                          <Button
+                            size="s"
+                            variant="outlined"
+                            data-testid="trade-notice-open-order"
+                            onClick={() => setTradeTab('orders')}
+                          >
+                            查看订单
+                          </Button>
+                        ) : null}
                         <Button
                           size="s"
                           variant="outlined"
-                          data-testid="trade-notice-open-order"
-                          onClick={() => setTradeTab('orders')}
+                          data-testid="trade-notice-dismiss"
+                          onClick={() => dismissNotice(notice.id)}
                         >
-                          查看订单
+                          知道了
                         </Button>
-                      ) : null}
-                      <Button
-                        size="s"
-                        variant="outlined"
-                        data-testid="trade-notice-dismiss"
-                        onClick={() => dismissNotice(notice.id)}
-                      >
-                        知道了
-                      </Button>
-                    </span>
-                  </div>
-                ))}
-              </div>
-            ) : null}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
 
-            {lastError ? (
-              <div className={styles.tabBodyCompact} role="alert">
-                <div className={styles.errorBox}>
+              {lastError ? (
+                <div className={styles.errorBox} role="alert">
                   <p className={styles.error}>{lastError}</p>
                   <Button size="s" variant="outlined" onClick={() => void refreshTrade()}>
                     重试
                   </Button>
                 </div>
-              </div>
-            ) : null}
-
-            <div className={styles.tabs} role="tablist" aria-label="积分与交易标签页">
-              {TABS.map((item) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  role="tab"
-                  id={`trade-tab-${item.key}`}
-                  aria-selected={tab === item.key}
-                  aria-controls={`trade-tabpanel-${item.key}`}
-                  className={`${styles.tab}${tab === item.key ? ` ${styles.tabActive}` : ''}`}
-                  data-testid={`trade-tab-${item.key}`}
-                  onClick={() => setTradeTab(item.key)}
-                >
-                  {item.label}
-                </button>
-              ))}
+              ) : null}
             </div>
 
-            <div
-              className={styles.tabBody}
-              role="tabpanel"
-              id={`trade-tabpanel-${tab}`}
-              aria-labelledby={`trade-tab-${tab}`}
-              data-testid="trade-tab-body"
-            >
-              {tab === 'transfer' ? <TransferTab /> : null}
-              {tab === 'intents' ? <IntentsTab /> : null}
-              {tab === 'ledger' ? <LedgerTab /> : null}
-              {tab === 'products' ? <ProductsTab /> : null}
-              {tab === 'orders' ? <OrdersTab /> : null}
-              {tab === 'subscriptions' ? <SubscriptionsTab /> : null}
+            <div className={styles.roleRow}>
+              <div className={styles.tabs} role="tablist" aria-label="积分与交易标签页">
+                {tabs.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    role="tab"
+                    id={`trade-tab-${item.key}`}
+                    aria-selected={tab === item.key}
+                    aria-controls={`trade-tabpanel-${item.key}`}
+                    className={`${styles.tab}${tab === item.key ? ` ${styles.tabActive}` : ''}`}
+                    data-testid={`trade-tab-${item.key}`}
+                    onClick={() => setTradeTab(item.key)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              {role === 'buyer' ? (
+                <Button
+                  size="s"
+                  variant="outlined"
+                  className={styles.roleEntry}
+                  data-testid="trade-seller-entry"
+                  onClick={() => setTradeRole('seller')}
+                >
+                  卖家中心
+                </Button>
+              ) : (
+                <Button
+                  size="s"
+                  variant="outlined"
+                  className={styles.roleEntry}
+                  data-testid="trade-buyer-entry"
+                  onClick={() => setTradeRole('buyer')}
+                >
+                  返回买家
+                </Button>
+              )}
+            </div>
+
+            <div className={styles.tabBody}>
+              <div className={styles.tabInner}>
+                <div
+                  className={styles.tabContent}
+                  role="tabpanel"
+                  id={`trade-tabpanel-${tab}`}
+                  aria-labelledby={`trade-tab-${tab}`}
+                  data-testid="trade-tab-body"
+                >
+                  {role === 'buyer' ? (
+                    <>
+                      {tab === 'products' ? <ProductsTab role="buyer" /> : null}
+                      {tab === 'orders' ? <OrdersTab role="buyer" /> : null}
+                      {tab === 'intents' ? <IntentsTab /> : null}
+                      {tab === 'ledger' ? <LedgerTab mode="buyer" /> : null}
+                      {tab === 'transfer' ? <TransferTab /> : null}
+                    </>
+                  ) : (
+                    <>
+                      {tab === 'products' ? <ProductsTab role="seller" /> : null}
+                      {tab === 'orders' ? <OrdersTab role="seller" /> : null}
+                      {tab === 'ledger' ? <LedgerTab mode="seller" /> : null}
+                      {tab === 'subscriptions' ? <SubscriptionsTab /> : null}
+                    </>
+                  )}
+                </div>
+              </div>
             </div>
           </>
         )}
       </div>
-    </div>,
-    document.body
   )
+
+  return createPortal(panel, document.body)
 }

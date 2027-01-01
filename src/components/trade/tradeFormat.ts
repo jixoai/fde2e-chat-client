@@ -85,12 +85,16 @@ export type SchemaField = {
   name: string
   label: string
   type: 'number' | 'string'
+  /** 缺省 true（兼容旧 `{name,label,type}`） */
+  required: boolean
+  defaultValue?: string
+  description?: string
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
 
-/** 解析商品 inputSchema：支持 `{fields:[{name,label,type}]}` 轻量描述；其他形态返回 null */
+/** 解析商品 inputSchema：支持 `{fields:[{name,label,type,required?,defaultValue?,description?}]}`；其他形态返回 null */
 export const parseInputSchema = (schema: unknown): SchemaField[] | null => {
   if (!isRecord(schema)) {
     return null
@@ -110,7 +114,21 @@ export const parseInputSchema = (schema: unknown): SchemaField[] | null => {
     }
     const label = typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim() : name
     const type: SchemaField['type'] = raw.type === 'number' ? 'number' : 'string'
-    parsed.push({ name, label, type })
+    const required = raw.required !== false
+    const defaultValue =
+      typeof raw.defaultValue === 'string' || typeof raw.defaultValue === 'number'
+        ? String(raw.defaultValue)
+        : undefined
+    const description =
+      typeof raw.description === 'string' && raw.description.trim() ? raw.description.trim() : undefined
+    parsed.push({
+      name,
+      label,
+      type,
+      required,
+      ...(defaultValue !== undefined ? { defaultValue } : {}),
+      ...(description !== undefined ? { description } : {}),
+    })
   }
   return parsed.length > 0 ? parsed : null
 }

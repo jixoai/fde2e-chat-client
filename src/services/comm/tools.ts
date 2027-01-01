@@ -4,7 +4,7 @@
  *   channel_set_allowlist / channel_recent（7）+ host_status / host_routes_list / host_route_set /
  *   host_route_delete / host_invoke（5）；
  * - source: `'comm'`；iframe 一律不可调用（缺省白名单之外 → FORBIDDEN；AI 工具循环可调）；
- * - `channel_create`/`channel_set_allowlist` 需已解锁（KEK），否则返回可读 `TRADE_LOCKED`；
+ * - `channel_create`/`channel_set_allowlist` 需已验证（KEK），否则返回可读 `TRADE_LOCKED`；
  * - `host_invoke` 本机自测调用已注册 host 处理器（走网关相同分发，不发起网络请求）。
  */
 import { registerTool, WebMcpToolError, type WebMcpTool } from '../webmcp/registry.js'
@@ -113,7 +113,7 @@ export const createCommTools = (): ChannelMcpTool[] => {
       name: 'channel_create',
       source: 'comm',
       description:
-        '创建本地频道身份（随机 ML-DSA-65 签名密钥对，私钥用交易密码 KEK 包裹存本地 IndexedDB channels；channelId = base64url(sha3_256(signPubRaw))；按当前账号隔离）。需先解锁交易密码，未解锁返回 TRADE_LOCKED。参数 label?（可选频道标签，≤128 字符）。返回 {channelId, signPubKey, label?, createdAt, updatedAt}。',
+        '创建本地频道身份（随机 ML-DSA-65 签名密钥对，私钥用交易密码 KEK 包裹存本地 IndexedDB channels；channelId = base64url(sha3_256(signPubRaw))；按当前账号隔离）。需先验证交易密码，未验证返回 TRADE_LOCKED。参数 label?（可选频道标签，≤128 字符）。返回 {channelId, signPubKey, label?, createdAt, updatedAt}。',
       inputSchema: {
         type: 'object',
         properties: { label: { type: 'string', maxLength: 128 } },
@@ -158,7 +158,7 @@ export const createCommTools = (): ChannelMcpTool[] => {
       name: 'channel_publish',
       source: 'comm',
       description:
-        '用本地频道身份私钥构造并签名频道帧（fde2e-channel-v1）后经 WS channel.publish 发布。参数 channel（本地 channelId）、payload（任意 JSON）。返回 {channel, seq, delivered, online}。未解锁返回 TRADE_LOCKED；非本地频道返回 CHANNEL_NOT_FOUND。',
+        '用本地频道身份私钥构造并签名频道帧（fde2e-channel-v1）后经 WS channel.publish 发布。参数 channel（本地 channelId）、payload（任意 JSON）。返回 {channel, seq, delivered, online}。未验证返回 TRADE_LOCKED；非本地频道返回 CHANNEL_NOT_FOUND。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -216,7 +216,7 @@ export const createCommTools = (): ChannelMcpTool[] => {
       name: 'channel_set_allowlist',
       source: 'comm',
       description:
-        '频道主发布并签名 channel.settings 帧（payload {type:"channel.settings", allow:[...], ts}）→ WS publishChannel，同时本地立即生效并持久化（channels.allow）。allow 是**监听者公钥白名单**（ML-DSA-65 公钥 base64url 数组，元素 ≤256 个、每个 ≤4096 字符；空数组=不限制）：订阅方本地 allow 非空时，只有其本机监听者公钥（联系人配对本端公钥 ownSignPub + 本机频道公钥）在 allow 中才接受该频道普通帧。参数 channel（本地频道）、allow。返回 {channel, allow, seq, delivered, online}。未解锁返回 TRADE_LOCKED。',
+        '频道主发布并签名 channel.settings 帧（payload {type:"channel.settings", allow:[...], ts}）→ WS publishChannel，同时本地立即生效并持久化（channels.allow）。allow 是**监听者公钥白名单**（ML-DSA-65 公钥 base64url 数组，元素 ≤256 个、每个 ≤4096 字符；空数组=不限制）：订阅方本地 allow 非空时，只有其本机监听者公钥（联系人配对本端公钥 ownSignPub + 本机频道公钥）在 allow 中才接受该频道普通帧。参数 channel（本地频道）、allow。返回 {channel, allow, seq, delivered, online}。未验证返回 TRADE_LOCKED。',
       inputSchema: {
         type: 'object',
         properties: {

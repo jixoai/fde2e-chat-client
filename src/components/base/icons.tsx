@@ -115,6 +115,16 @@ export const IconEditOutline16 = () => (
   </svg>
 )
 
+/** 小程序桌面 / 首页：四宫格（单色 16px currentColor） */
+export const IconDesktopOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect x="2" y="2" width="5" height="5" rx="1.6" fill="currentColor" />
+    <rect x="9" y="2" width="5" height="5" rx="1.6" fill="currentColor" />
+    <rect x="2" y="9" width="5" height="5" rx="1.6" fill="currentColor" />
+    <rect x="9" y="9" width="5" height="5" rx="1.6" fill="currentColor" />
+  </svg>
+)
+
 export const IconEllipsisOutline16 = () => (
   <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
     <path
@@ -511,6 +521,16 @@ export const IconMicFill16 = () => (
   </svg>
 )
 
+/** 播放/恢复：实心三角（单色 16px currentColor；lucide play 风格；区别于喇叭 IconPlayMediaOutline16） */
+export const IconPlayOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" data-icon="play">
+    <path
+      d="M4.2 2.4c0-.9 1-1.5 1.8-1l8.2 5.6c.7.5.7 1.5 0 2L6 14.6c-.8.5-1.8-.1-1.8-1V2.4Z"
+      fill="currentColor"
+    />
+  </svg>
+)
+
 export const IconPlayMediaOutline16 = () => (
   <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
     <path
@@ -582,6 +602,32 @@ export const IconTradeOutline16 = () => (
       strokeLinecap="round"
       strokeLinejoin="round"
     />
+  </svg>
+)
+
+/** 卖家中心：店铺遮阳棚（单色 16px currentColor） */
+export const IconStoreOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path
+      d="M2.2 6.1 2.9 2.9c.1-.45.5-.78.96-.78h8.28c.46 0 .86.33.96.78l.7 3.2"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M2.2 6.1a1.9 1.9 0 0 0 3.8 0 1.9 1.9 0 0 0 3.8 0 1.9 1.9 0 0 0 3.8 0"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M3.35 9.05V13.1c0 .44.36.8.8.8h7.7c.44 0 .8-.36.8-.8V9.05"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path d="M6.4 13.9v-2.6h3.2v2.6" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
   </svg>
 )
 

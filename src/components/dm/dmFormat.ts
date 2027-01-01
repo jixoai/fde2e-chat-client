@@ -89,6 +89,9 @@ export const dmFailedReasonText = (reason: string | undefined): string => {
   }
 }
 
+/** 用户可读文案含中文（业务 DmError 均为中文）；纯英文/技术栈文案（IDB、DOMException、Failed to fetch）不得直出 */
+const CJK_TEXT_RE = /[\u3400-\u9fff]/
+
 /** 条目错误：E_CONNECT_OFFLINE / CONTACT_REJECTED / NOT_FOUND / E_HANDSHAKE_TIMEOUT 等稳定码 → 可读文案（zh/en 同步） */
 export const dmAddErrorText = (error: unknown, fallback: string): string => {
   const code = dmErrorCode(error)
@@ -114,7 +117,9 @@ export const dmAddErrorText = (error: unknown, fallback: string): string => {
   if (code === 'UNAUTHENTICATED' || message.includes('请先登录')) {
     return translate('dmAddErrorLoginRequired')
   }
-  return message || translate('dmAddErrorOffline')
+  // 兜底：原始浏览器/IndexedDB 英文错误（如 `Failed to execute 'transaction' on 'IDBDatabase'...`）
+  // 不直接透出，统一可读文案；业务中文提示（含锁定/校验等）保留原文。
+  return CJK_TEXT_RE.test(message) ? message : translate('dmAddErrorFailed')
 }
 
 export const dmErrorCode = (error: unknown): string | null => {

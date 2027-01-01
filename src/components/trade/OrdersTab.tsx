@@ -27,11 +27,13 @@ import {
 import { setDecryptedInput, setDeliveryResult, useTradeUiState } from './tradeUiState.js'
 import styles from './Trade.module.css'
 
-type OrderPanelProps = { order: TradeOrderDTO; meId: string | null }
+type OrderRole = 'buyer' | 'seller'
 
-const OrderCard = ({ order, meId }: OrderPanelProps) => {
-  const isBuyer = order.role === 'buyer' || (meId !== null && order.buyerAccountId === meId)
-  const isSeller = order.role === 'seller' || (meId !== null && order.sellerAccountId === meId)
+type OrderPanelProps = { order: TradeOrderDTO; meId: string | null; role: OrderRole }
+
+const OrderCard = ({ order, meId, role }: OrderPanelProps) => {
+  const isBuyer = role === 'buyer'
+  const isSeller = role === 'seller'
   const decryptedInput = useTradeUiState((state) => state.decryptedInput)
   const delivery = useTradeUiState((state) => state.delivery)
   const [busy, setBusy] = useState<string | null>(null)
@@ -127,7 +129,7 @@ const OrderCard = ({ order, meId }: OrderPanelProps) => {
     const result = await decryptOrderInput(fresh)
     if (!result.ok) {
       if (result.locked) {
-        showToast('已打开解锁对话框，输入交易密码后自动解密')
+        showToast('已打开验证对话框，输入交易密码后自动解密')
       } else {
         setError(result.error)
       }
@@ -156,7 +158,7 @@ const OrderCard = ({ order, meId }: OrderPanelProps) => {
     const result = await deliverOrder(fresh, payload)
     if (!result.ok) {
       if (result.locked) {
-        showToast('已打开解锁对话框，输入交易密码后请再次点击发货')
+        showToast('已打开验证对话框，输入交易密码后请再次点击发货')
       } else {
         setError(result.error)
       }
@@ -171,7 +173,7 @@ const OrderCard = ({ order, meId }: OrderPanelProps) => {
     const result = await readOrderDelivery(order.id)
     if (!result.ok) {
       if (result.locked) {
-        showToast('已打开解锁对话框，输入交易密码后自动读取交付结果')
+        showToast('已打开验证对话框，输入交易密码后自动读取交付结果')
       } else {
         setError(result.error)
       }
@@ -187,7 +189,7 @@ const OrderCard = ({ order, meId }: OrderPanelProps) => {
       data-testid="trade-order-item"
       data-order-id={order.id}
       data-order-status={order.status}
-      data-order-role={isBuyer ? 'buyer' : 'seller'}
+      data-order-role={role}
     >
       <div className={styles.itemHeader}>
         <span className={styles.itemTitle}>{order.productName}</span>
@@ -212,7 +214,7 @@ const OrderCard = ({ order, meId }: OrderPanelProps) => {
       <span className={styles.itemBody}>{orderCounterparty(order, meId)}</span>
       <span className={styles.itemMeta}>
         订单 ID：{order.id} · 商品 ID：{order.productId}
-        {order.refIntentId ? ` · 支付意图：${order.refIntentId}` : ''}
+        {order.refIntentId ? ` · 关联交易：${order.refIntentId}` : ''}
       </span>
 
       {isBuyer ? (
@@ -344,26 +346,33 @@ const OrderCard = ({ order, meId }: OrderPanelProps) => {
   )
 }
 
-export const OrdersTab = () => {
+export const OrdersTab = ({ role = 'buyer' }: { role?: OrderRole }) => {
   const account = useTradeStore((state) => state.account)
   const orders = useTradeStore((state) => state.orders)
   const loading = useTradeStore((state) => state.loading)
 
   // 打开订单 Tab 时拉取最新订单状态（买家可能在别处已收到卖家发货 -> delivered）
   useEffect(() => {
-    void refreshOrders()
-  }, [])
+    void refreshOrders(role)
+  }, [role])
 
   const meId = account?.id ?? null
-  const sorted = [...orders].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
+  const visible = orders.filter((order) =>
+    role === 'buyer'
+      ? order.role === 'buyer' && (meId === null || order.buyerAccountId === meId)
+      : order.role === 'seller' && (meId === null || order.sellerAccountId === meId)
+  )
+  const sorted = [...visible].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
 
   return (
-    <div className={styles.section}>
+    <div className={styles.section} data-orders-role={role}>
       <div className={styles.sectionHeader}>
         <div>
-          <h3 className={styles.sectionTitle}>订单</h3>
+          <h3 className={styles.sectionTitle}>{role === 'buyer' ? '我的订单' : '订单'}</h3>
           <p className={styles.sectionHint}>
-            我买入与卖出的商品订单。卖家可解密买家输入并发货，买家可查看发货结果。
+            {role === 'buyer'
+              ? '我买入的商品订单，可查看发货结果或取消待支付订单。'
+              : '买家下的订单，可解密买家输入、发货与核验付款。'}
           </p>
         </div>
         <Button
@@ -371,7 +380,7 @@ export const OrdersTab = () => {
           variant="outlined"
           data-testid="trade-orders-refresh"
           disabled={loading}
-          onClick={() => void refreshOrders()}
+          onClick={() => void refreshOrders(role)}
         >
           {loading ? '刷新中…' : '刷新'}
         </Button>
@@ -379,12 +388,14 @@ export const OrdersTab = () => {
 
       {sorted.length === 0 ? (
         <div className={styles.empty} data-testid="trade-orders-empty">
-          暂无订单。购买商品后会在这里显示订单状态。
+          {role === 'buyer'
+            ? '暂无订单。购买商品后会在这里显示订单状态。'
+            : '暂无订单。买家下单后会在这里显示。'}
         </div>
       ) : (
         <div className={styles.list}>
           {sorted.map((order) => (
-            <OrderCard key={order.id} order={order} meId={meId} />
+            <OrderCard key={order.id} order={order} meId={meId} role={role} />
           ))}
         </div>
       )}

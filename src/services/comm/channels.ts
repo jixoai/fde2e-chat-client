@@ -38,7 +38,7 @@ import {
 import { publishChannel } from './client.js'
 import type { ChannelFrame, ChannelPublishResult } from './types.js'
 
-const TRADE_LOCKED_MESSAGE = '交易密码未解锁，请先解锁'
+const TRADE_LOCKED_MESSAGE = '请先验证交易密码'
 /** settings payload ts 与本地时钟允许偏差（±5 分钟，与 Hive 发布校验一致） */
 export const CHANNEL_SETTINGS_TS_WINDOW_MS = 5 * 60 * 1000
 

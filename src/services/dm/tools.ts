@@ -136,7 +136,7 @@ const requireUnlockedForRead = (): void => {
   const ownAccountId = getDmOwnAccountId()
   const vault = getUnlockedVault()
   if (!vault || !ownAccountId || vault.accountId !== ownAccountId) {
-    throw new WebMcpToolError('E2EE_LOCKED', '端到端加密未解锁，请先输入交易密码解锁后查看消息内容')
+    throw new WebMcpToolError('E2EE_LOCKED', '请先验证交易密码后查看消息内容')
   }
 }
 
@@ -410,7 +410,7 @@ export const createDmTools = (): WebMcpTool[] => {
       name: 'dm_list_threads',
       source: 'dm',
       description:
-        '列出消息线程（最近消息时间倒序）。返回 {items:[{accountId,username,displayName,lastMessageAt,lastPreview?,unread}],total,unreadTotal}。未解锁时 lastPreview 省略（不返回明文预览）。',
+        '列出消息线程（最近消息时间倒序）。返回 {items:[{accountId,username,displayName,lastMessageAt,lastPreview?,unread}],total,unreadTotal}。未验证时 lastPreview 省略（不返回明文预览）。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true },
       execute: async () => {
@@ -436,7 +436,7 @@ export const createDmTools = (): WebMcpTool[] => {
       name: 'dm_get_messages',
       source: 'dm',
       description:
-        '读取某个联系人的最近消息（createdAt 升序最后 N 条；limit 1..50 默认 20）。需先解锁交易密码（未解锁返回 E2EE_LOCKED，不返回明文）。返回 {items:[{id,direction,state,type,text?,miniapp?:{name,description?,appId?},createdAt,updatedAt,failedReason?}],total,contactId}。文本过长由注册表截断到 8KB。',
+        '读取某个联系人的最近消息（createdAt 升序最后 N 条；limit 1..50 默认 20）。需先验证交易密码（未验证返回 E2EE_LOCKED，不返回明文）。返回 {items:[{id,direction,state,type,text?,miniapp?:{name,description?,appId?},createdAt,updatedAt,failedReason?}],total,contactId}。文本过长由注册表截断到 8KB。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -465,7 +465,7 @@ export const createDmTools = (): WebMcpTool[] => {
       name: 'dm_send_message',
       source: 'dm',
       description:
-        '向已添加的联系人发送端到端加密文本消息（用配对公钥加密 DM 信封 fde2e-dm-v1 + 配对 sign 私钥签日志锚点 + relay 中继）。参数 contactId、text（1..4096 字符）。需先解锁交易密码（未解锁返回 E2EE_LOCKED，并打开解锁对话框）；未加好友返回 CONTACT_NOT_FOUND。对方在线返回 {ok:true,message:{id,state},pendingAck?}（已投递但 8 秒内未回 ack 时 state=sending + pendingAck:true，稍后自动变 sent/read 或 failed NO_ACK）；离线/丢弃返回 {ok:false,error:"DM_OFFLINE"|"DM_DROPPED",message:{id,state:"failed",failedReason}}（本地保留，可 dm_retry_message 重试）。',
+        '向已添加的联系人发送端到端加密文本消息（用配对公钥加密 DM 信封 fde2e-dm-v1 + 配对 sign 私钥签日志锚点 + relay 中继）。参数 contactId、text（1..4096 字符）。需先验证交易密码（未验证返回 E2EE_LOCKED，并打开验证对话框）；未加好友返回 CONTACT_NOT_FOUND。对方在线返回 {ok:true,message:{id,state},pendingAck?}（已投递但 8 秒内未回 ack 时 state=sending + pendingAck:true，稍后自动变 sent/read 或 failed NO_ACK）；离线/丢弃返回 {ok:false,error:"DM_OFFLINE"|"DM_DROPPED",message:{id,state:"failed",failedReason}}（本地保留，可 dm_retry_message 重试）。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -498,7 +498,7 @@ export const createDmTools = (): WebMcpTool[] => {
       name: 'dm_send_miniapp',
       source: 'dm',
       description:
-        `向已添加的联系人发送本地小程序（类型 miniapp，payload 含 name/description/html；HTML ≤4MB）。参数 contactId、appId（本地小程序记录 id，可先用 miniapp_list 查询）。未解锁返回 E2EE_LOCKED；本地无该小程序返回 MINIAPP_NOT_FOUND；HTML 超 4MB 或消息帧超中继上限返回 DM_FRAME_TOO_LARGE。返回同 dm_send_message（{ok,message:{id,state,failedReason?},reason?}）。`,
+        `向已添加的联系人发送本地小程序（类型 miniapp，payload 含 name/description/html；HTML ≤4MB）。参数 contactId、appId（本地小程序记录 id，可先用 miniapp_list 查询）。未验证返回 E2EE_LOCKED；本地无该小程序返回 MINIAPP_NOT_FOUND；HTML 超 4MB 或消息帧超中继上限返回 DM_FRAME_TOO_LARGE。返回同 dm_send_message（{ok,message:{id,state,failedReason?},reason?}）。`,
       inputSchema: {
         type: 'object',
         properties: {

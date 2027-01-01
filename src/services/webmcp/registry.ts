@@ -146,14 +146,38 @@ export type WebMcpRegistryState = {
   version: number
 }
 
-const hasNativeModelContext = (): boolean => {
-  if (typeof document === 'undefined') {
-    return false
-  }
-  const candidate = (document as unknown as { modelContext?: { registerTool?: unknown } })
-    .modelContext
-  return !!candidate && typeof candidate.registerTool === 'function'
+const MODEL_CONTEXT_SHIM_FLAG = '__fde2eModelContextShim'
+
+type NativeModelContext = {
+  registerTool?: (tool: Record<string, unknown>, options?: { signal?: AbortSignal }) => unknown
 }
+
+/**
+ * 原生 document.modelContext（排除本模块安装的兼容垫片）。
+ *
+ * 垫片自身也挂在 document.modelContext 上：若把它当作原生再次调用 registerTool，
+ * 会形成 registerTool → 垫片.registerTool → registerTool 的无限递归（浏览器里每次
+ * 注册工具都栈溢出一次，拖死主线程数秒）。垫片带标记，这里永远跳过它。
+ */
+const getNativeModelContext = (): NativeModelContext | null => {
+  if (typeof document === 'undefined') {
+    return null
+  }
+  const candidate = (
+    document as unknown as {
+      modelContext?: (NativeModelContext & { [MODEL_CONTEXT_SHIM_FLAG]?: unknown }) | undefined
+    }
+  ).modelContext
+  if (!candidate || typeof candidate.registerTool !== 'function') {
+    return null
+  }
+  if (candidate[MODEL_CONTEXT_SHIM_FLAG] === true) {
+    return null
+  }
+  return candidate
+}
+
+const hasNativeModelContext = (): boolean => getNativeModelContext() !== null
 
 /** 缺省 iframe 白名单单一来源：仅 html_* / app_*；trade_* / someevents_* / custom 一律禁止 */
 const iframeCallableForSource = (source: WebMcpToolSource): boolean =>
@@ -313,16 +337,10 @@ const normaliseTool = (input: WebMcpTool): WebMcpTool => {
 }
 
 const registerNative = (tool: WebMcpTool): AbortController | undefined => {
-  if (!hasNativeModelContext()) {
+  const nativeContext = getNativeModelContext()
+  if (!nativeContext) {
     return undefined
   }
-  const nativeContext = (
-    document as unknown as {
-      modelContext: {
-        registerTool?: (tool: Record<string, unknown>, options?: { signal?: AbortSignal }) => unknown
-      }
-    }
-  ).modelContext
   const controller = new AbortController()
   try {
     const result = nativeContext.registerTool?.(
@@ -615,6 +633,8 @@ export const executeTool = async (
 // ---------------------------------------------------------------------------
 
 type ModelContextLike = {
+  /** 垫片标记：getNativeModelContext 据此排除垫片，避免 registerTool ↔ 垫片.registerTool 递归 */
+  __fde2eModelContextShim?: boolean
   registerTool: (
     tool: WebMcpTool | Record<string, unknown>,
     options?: { signal?: AbortSignal }
@@ -624,6 +644,7 @@ type ModelContextLike = {
 }
 
 const createShim = (): ModelContextLike => ({
+  __fde2eModelContextShim: true,
   registerTool: (tool, options) => {
     const candidate = tool as WebMcpTool
     if (typeof candidate.execute !== 'function') {

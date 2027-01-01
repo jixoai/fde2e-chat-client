@@ -127,7 +127,7 @@ export const IntentsTab = () => {
                 ) : null}
                 <span className={styles.itemMeta}>
                   交易 ID：{intent.id}
-                  {intent.refId ? ` · 订单 ref：${intent.refId}` : ''}
+                  {intent.refId ? ` · 关联订单：${intent.refId}` : ''}
                 </span>
                 {intent.status === 'pending' ? (
                   isPendingPayer ? (

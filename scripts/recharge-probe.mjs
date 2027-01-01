@@ -2,7 +2,13 @@
  * 充值队列探针（Node，无浏览器；与 trade-ui-probe.mjs 同款 rspack 打包 + Node stub）：
  *   node scripts/recharge-probe.mjs
  * 验证：
- * - queueCountdownText / formatEtaClock / tailCentsText（zh/en）；
+ * - queueCountdownText / formatEtaClock / tailCentsText（zh/en）；orderActiveTransition（同单确认面板保留）；
+ * - rechargeAmounts 纯函数：候选金额顺序（原价 → -1..-10 → +1..+10）、范围过滤、去重；isAmountBusyError
+ *   只匹配 409「该金额正在被占用或冷却中」（不误伤 activeOrder/其它 409/非 409）；extractPayableRange 只解析
+ *   400 manualAmountRequired；createRechargeOrderAutoAmount 编排：池空自动带 amountCents 下单（成功返回
+ *   checkoutUrl）、409 金额占用换下一候选、全部占用返回 busy-exhausted、400 manualAmountRequired 自动选金额、
+ *   replace 每次尝试都带 replace、409 activeOrder 不重试、取消立即中止、每次尝试幂等键 tag 唯一；
+ * - rechargeCategories：单分类隐藏标签行、chat-points 友好名称（zh/en）与其它分类回退原文；
  * - createHiveRechargeOrder 请求体（productId/amountCents/replace/idempotencyKey）、409 details.activeOrder、
  *   400 details.minPayableCents/maxPayableCents、商品分页查询与取消订单端点；
  * - checkoutQrUrl 由 checkoutUrl 推导 qr.svg；rechargeWsUrl 由 HIVE_API_ORIGIN 推导 ws/wss；
@@ -25,6 +31,8 @@ writeFileSync(
   entry,
   `export * as hive from '../src/services/hive.js'
 export * as queue from '../src/services/rechargeQueue.js'
+export * as amounts from '../src/services/rechargeAmounts.js'
+export * as categories from '../src/services/rechargeCategories.js'
 export * as settings from '../src/services/settings.js'
 `
 )
@@ -97,7 +105,7 @@ globalThis.window = {
 
 const requireProbe = createRequire(import.meta.url)
 const mod = requireProbe(path.join(outDir, 'probe.cjs'))
-const { hive, queue, settings } = mod
+const { hive, queue, amounts, categories, settings } = mod
 
 const eq = (actual, expected, label) => {
   assert.deepEqual(actual, expected, `${label}: got ${JSON.stringify(actual)} want ${JSON.stringify(expected)}`)
@@ -146,29 +154,24 @@ try {
         prevOrder: null,
         pushedOrder: pushed,
         confirmOrderId: null,
-        manualProductId: null,
       })
       eq(first.changed, true, '首次 order_active 视为变化（刷新最近订单）')
       eq(first.clearConfirm, false, '无确认面板时不清')
-      eq(first.clearManual, false, '无手动面板时不清')
+      eq('clearManual' in first, false, '手动金额面板已移除，transition 不再返回 clearManual')
       const sameWithConfirm = queue.orderActiveTransition({
         prevOrder: pushed,
         pushedOrder: { ...pushed },
         confirmOrderId: 'o1',
-        manualProductId: 'p1',
       })
       eq(sameWithConfirm.changed, false, '同单每 tick 快照不算变化（不刷最近订单/不清到期计数）')
       eq(sameWithConfirm.clearConfirm, false, '同单快照保留确认面板（重复充值提示可用）')
-      eq(sameWithConfirm.clearManual, false, '同商品替换的手动面板保留')
       const diffWithConfirm = queue.orderActiveTransition({
         prevOrder: pushed,
         pushedOrder: { ...pushed, id: 'o2', activatedAt: '2026-12-31T12:01:00Z' },
         confirmOrderId: 'o1',
-        manualProductId: 'p2',
       })
       eq(diffWithConfirm.changed, true, '换单/激活时间变化算变化')
       eq(diffWithConfirm.clearConfirm, true, '确认面板指向的旧单与推送单不同时清')
-      eq(diffWithConfirm.clearManual, true, '手动面板属于其它商品时清')
     }
     // 本地倒计时递减（P1-5）：同一快照随本地时刻变化，不依赖服务端再次推送
     const serverNow = Date.UTC(2026, 11, 31, 12, 0, 0)
@@ -206,6 +209,244 @@ try {
     )
     eq(queue.tailCentsText(-1), 'Lucky red packet −¥0.01', 'tail<0 en 文案')
     eq(queue.tailCentsText(1), 'Fee +¥0.01', 'tail>0 en 文案')
+    settings.useSettings.setState({ locale: 'zh-CN' })
+  }
+
+  // 1b. 自动选金额纯函数 / 重试编排 / 分类显示
+  {
+    // 候选金额顺序：原价 → -1..-10 → +1..+10（范围 [990, 1010] 全量）
+    const product = { id: 'p100', priceCents: 1000, minPayableCents: 990, maxPayableCents: 1010, qrPoolCount: 0 }
+    eq(
+      amounts.rechargeAmountCandidates(product),
+      [1000, 999, 998, 997, 996, 995, 994, 993, 992, 991, 990, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010],
+      '候选金额顺序：原价 → -1..-10 → +1..+10'
+    )
+    // 范围过滤：min 只允许 -2..+2
+    eq(
+      amounts.rechargeAmountCandidates({ ...product, minPayableCents: 998, maxPayableCents: 1002 }),
+      [1000, 999, 998, 1001, 1002],
+      '候选金额按 [min,max] 过滤'
+    )
+    // 缺省 range → 原价 ±0.10；下界仍 ≥1（避免 0/负数金额）
+    eq(
+      amounts.rechargeAmountCandidates({ priceCents: 5 }),
+      [5, 4, 3, 2, 1, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+      '缺省范围按原价 ±10 且金额 ≥1'
+    )
+    // 去重：极窄范围下不产生重复
+    const dedup = amounts.rechargeAmountCandidates({ ...product, minPayableCents: 1000, maxPayableCents: 1000 })
+    eq(dedup, [1000], '窄范围候选去重且只留原价')
+    eq(amounts.rechargeAmountCandidates({ ...product, minPayableCents: 2000, maxPayableCents: 2001 }), [], '范围不含任何候选时返回空')
+
+    // resolvePayableRange：override 优先；min 至少 1
+    eq(amounts.resolvePayableRange(product, { minPayableCents: 0, maxPayableCents: 1001 }), { minPayableCents: 1, maxPayableCents: 1001 }, 'override 范围下界夹到 1')
+
+    // isAmountBusyError：只认 409 + 金额占用/冷却（不误伤 activeOrder 或其它 409/非 409）
+    class FakeApiError extends Error {
+      constructor(message, status, details) {
+        super(message)
+        this.status = status
+        this.details = details
+      }
+    }
+    eq(amounts.isAmountBusyError(new FakeApiError('该金额正在被占用或冷却中，请稍后重试或换一个金额', 409)), true, '409 金额占用 → busy')
+    eq(amounts.isAmountBusyError(new FakeApiError('该金额正在被占用或冷却中，请稍后重试或换一个金额', 400)), false, '非 409 不算 busy')
+    eq(amounts.isAmountBusyError(new FakeApiError('已有充值中的订单', 409, { activeOrder: { id: 'o1', status: 'pending' } })), false, '409 activeOrder 不算 busy')
+    eq(amounts.isAmountBusyError(new FakeApiError('The payment amount is busy; try another amount', 409)), true, '英文 amount busy 也能识别')
+    eq(amounts.isAmountBusyError(new FakeApiError('参数校验失败', 409)), false, '其它 409 文案不算 busy')
+    eq(amounts.isAmountBusyError(new Error('该金额正在被占用或冷却中')), false, '无 status 字段不算 busy')
+
+    // extractPayableRange 只解析 400 manualAmountRequired
+    eq(
+      amounts.extractPayableRange(new FakeApiError('需要手动金额', 400, { manualAmountRequired: true, minPayableCents: 990, maxPayableCents: 1010 })),
+      { minPayableCents: 990, maxPayableCents: 1010 },
+      '400 manualAmountRequired → 范围'
+    )
+    eq(amounts.extractPayableRange(new FakeApiError('x', 400, { minPayableCents: 990, maxPayableCents: 1010 })), null, '无 manualAmountRequired 标记不算')
+    eq(amounts.extractPayableRange(new FakeApiError('x', 409, { manualAmountRequired: true, minPayableCents: 990, maxPayableCents: 1010 })), null, '非 400 不算')
+
+    // extractActiveOrder
+    eq(amounts.extractActiveOrder(new FakeApiError('已有充值中的订单', 409, { activeOrder: { id: 'o1', status: 'pending' } }))?.id, 'o1', 'extractActiveOrder 取出 activeOrder')
+
+    // createRechargeOrderAutoAmount：池空自动带 amountCents（第一次原价即成功）
+    {
+      const calls = []
+      const res = await amounts.createRechargeOrderAutoAmount({
+        product,
+        tryPoolFirst: false,
+        createOrder: async (attempt) => {
+          calls.push(attempt)
+          return { id: 'ord-1', productId: 'p100', status: 'pending', checkoutUrl: 'https://pay.fde2e.com/checkout/tok1' }
+        },
+      })
+      eq(res.status, 'created', '池空直接下单成功')
+      eq(calls, [{ amountCents: 1000, replace: false, attempt: 0 }], '首次尝试带原价 amountCents')
+      eq(hive.checkoutQrUrl(res.order.checkoutUrl), 'https://pay.fde2e.com/api/public/v1/checkouts/tok1/qr.svg', '成功订单 checkoutUrl 可推导二维码')
+    }
+
+    // 池空 + 409 金额占用：换下一个候选（原价被占 → price-1 成功），幂等键 tag 每次不同
+    {
+      const calls = []
+      const tags = []
+      const busyErr = new FakeApiError('该金额正在被占用或冷却中，请稍后重试或换一个金额', 409)
+      const res = await amounts.createRechargeOrderAutoAmount({
+        product,
+        tryPoolFirst: false,
+        createOrder: async (attempt) => {
+          calls.push(attempt)
+          tags.push(amounts.rechargeIdempotencyTag('p100', attempt))
+          if (attempt.amountCents === 1000) {
+            throw busyErr
+          }
+          return { id: 'ord-2', productId: 'p100', status: 'pending', checkoutUrl: 'https://pay.fde2e.com/checkout/tok2' }
+        },
+      })
+      eq(res.status, 'created', '409 金额占用后换金额成功')
+      eq(res.amountCents, 999, '第一次原价被占 → 第二次用 price-1')
+      eq(calls.map((c) => c.amountCents), [1000, 999], '按候选顺序重试')
+      assert.equal(new Set(tags).size, tags.length, '每次候选尝试幂等键 tag 唯一（含 amountCents）')
+    }
+
+    // 池空 + 全部候选被占用：busy-exhausted（可读错误由调用方翻译）
+    {
+      let calls = 0
+      const busyErr = new FakeApiError('该金额正在被占用或冷却中，请稍后重试或换一个金额', 409)
+      const res = await amounts.createRechargeOrderAutoAmount({
+        product,
+        tryPoolFirst: false,
+        createOrder: async () => {
+          calls += 1
+          throw busyErr
+        },
+      })
+      eq(res.status, 'failed', '全部占用 → failed')
+      eq(res.reason, 'busy-exhausted', '全部占用 → busy-exhausted')
+      eq(calls, 21, '候选总数 21（原价 + 10 下 + 10 上）')
+    }
+
+    // 400 manualAmountRequired（池可用但服务端要求金额 / 或商品 qrPoolCount 误报）：自动按服务端 range 选金额
+    {
+      const calls = []
+      const rangeErr = new FakeApiError('该商品未配置收款二维码，请填写支付金额', 400, {
+        manualAmountRequired: true,
+        minPayableCents: 990,
+        maxPayableCents: 1010,
+      })
+      const res = await amounts.createRechargeOrderAutoAmount({
+        product: { ...product, qrPoolCount: 3 },
+        tryPoolFirst: true,
+        createOrder: async (attempt) => {
+          calls.push(attempt)
+          if (calls.length === 1) {
+            throw rangeErr
+          }
+          return { id: 'ord-3', productId: 'p100', status: 'pending', checkoutUrl: 'https://pay.fde2e.com/checkout/tok3' }
+        },
+      })
+      eq(res.status, 'created', '400 manualAmountRequired 后自动带金额成功')
+      eq(calls[0].amountCents, undefined, '先不带金额让服务端池分配')
+      eq(calls[1].amountCents, 1000, '400 后自动按原价带 amountCents')
+    }
+
+    // 池可用（无 amountCents 一次成功）不额外重试
+    {
+      const calls = []
+      const res = await amounts.createRechargeOrderAutoAmount({
+        product: { ...product, qrPoolCount: 3 },
+        tryPoolFirst: true,
+        createOrder: async (attempt) => {
+          calls.push(attempt)
+          return { id: 'ord-4', productId: 'p100', status: 'queued' }
+        },
+      })
+      eq(res.status, 'created', '池可用一次成功')
+      eq(calls, [{ amountCents: undefined, replace: false, attempt: 0 }], '池可用不带 amountCents')
+    }
+
+    // replace 路径：每次候选尝试都带 replace（后端先校验后取消，唯一成功那次才取消旧单）
+    {
+      const calls = []
+      const busyErr = new FakeApiError('该金额正在被占用或冷却中，请稍后重试或换一个金额', 409)
+      const res = await amounts.createRechargeOrderAutoAmount({
+        product,
+        replace: true,
+        tryPoolFirst: false,
+        createOrder: async (attempt) => {
+          calls.push(attempt)
+          if (attempt.amountCents === 1000) {
+            throw busyErr
+          }
+          return { id: 'ord-5', productId: 'p100', status: 'pending', checkoutUrl: 'https://pay.fde2e.com/checkout/tok5' }
+        },
+      })
+      eq(res.status, 'created', 'replace 池空换金额成功')
+      eq(calls.map((c) => c.replace), [true, true], 'replace 每次候选尝试都带 replace')
+      eq(calls.map((c) => c.amountCents), [1000, 999], 'replace 按候选顺序')
+    }
+
+    // 409 activeOrder 不重试，直接返回 active-order（UI 展示确认面板）
+    {
+      let calls = 0
+      const activeErr = new FakeApiError('已有充值中的订单', 409, {
+        activeOrder: { id: 'ord-active', productId: 'p100', status: 'pending' },
+      })
+      const res = await amounts.createRechargeOrderAutoAmount({
+        product,
+        tryPoolFirst: false,
+        createOrder: async () => {
+          calls += 1
+          throw activeErr
+        },
+      })
+      eq(res.status, 'active-order', '409 activeOrder → active-order')
+      eq(res.order.id, 'ord-active', '返回 activeOrder')
+      eq(calls, 1, 'activeOrder 不重试')
+    }
+
+    // 其它错误立即失败（不换金额）
+    {
+      let calls = 0
+      const res = await amounts.createRechargeOrderAutoAmount({
+        product,
+        tryPoolFirst: false,
+        createOrder: async () => {
+          calls += 1
+          throw new FakeApiError('服务器繁忙', 500)
+        },
+      })
+      eq(res.status, 'failed', '其它错误 → failed')
+      eq(res.reason, 'error', '其它错误 reason=error')
+      eq(calls, 1, '其它错误不重试')
+    }
+
+    // 取消（seq 变更）立即中止，不再发下一次尝试
+    {
+      let calls = 0
+      let cancelled = false
+      const busyErr = new FakeApiError('该金额正在被占用或冷却中，请稍后重试或换一个金额', 409)
+      const res = await amounts.createRechargeOrderAutoAmount({
+        product,
+        tryPoolFirst: false,
+        isCancelled: () => cancelled,
+        createOrder: async () => {
+          calls += 1
+          cancelled = true
+          throw busyErr
+        },
+      })
+      eq(res.status, 'cancelled', '取消后返回 cancelled')
+      eq(calls, 1, '取消后不再重试候选')
+    }
+
+    // rechargeCategories：单分类隐藏标签行；chat-points 友好名称（zh/en），其它分类回退原文
+    eq(categories.shouldShowRechargeCategoryTabs(0), false, '0 分类不渲染标签行')
+    eq(categories.shouldShowRechargeCategoryTabs(1), false, '单分类隐藏标签行（不暴露 chat-points）')
+    eq(categories.shouldShowRechargeCategoryTabs(2), true, '多分类渲染标签行')
+    settings.useSettings.setState({ locale: 'zh-CN' })
+    eq(categories.rechargeCategoryLabel('chat-points'), '积分充值', 'zh chat-points 友好名')
+    eq(categories.rechargeCategoryLabel('other-pack'), 'other-pack', '未知分类回退原文')
+    settings.useSettings.setState({ locale: 'en-US' })
+    eq(categories.rechargeCategoryLabel('chat-points'), 'Points', 'en chat-points 友好名')
     settings.useSettings.setState({ locale: 'zh-CN' })
   }
 
@@ -525,7 +766,7 @@ try {
     }
   }
 
-  console.log('RECHARGE PROBE PASS: 倒计时/尾差文案 + 下单/409/400 details + checkoutQrUrl/rechargeWsUrl + WS 客户端全部通过')
+  console.log('RECHARGE PROBE PASS: 倒计时/尾差文案 + 自动选金额候选/重试 + 分类显示 + 下单/409/400 details + checkoutQrUrl/rechargeWsUrl + WS 客户端全部通过')
 } finally {
   globalThis.fetch = savedFetch
   delete globalThis.localStorage

@@ -90,15 +90,14 @@ export const etaSecondsOf = (
 /**
  * WS `order_active` 快照到达时的状态迁移决策（纯函数，可单测）：
  * - changed：订单 id/激活时间/状态变化 → 需要刷新最近订单并重置到期重试计数；
- * - clearConfirm：确认面板里的旧单与推送订单不是同一单才清（同单每 tick 快照不得清掉用户正在做的「取消旧单并新建 / 继续原订单」选择）；
- * - clearManual：手动金额面板只在非「替换旧单」流程时清空。
+ * - clearConfirm：确认面板里的旧单与推送订单不是同一单才清（同单每 tick 快照不得清掉用户正在做的「取消旧单并新建 / 继续原订单」选择）。
+ * 池为空时客户端自动选金额下单（不再有手输金额面板，因此没有 clearManual）。
  */
 export const orderActiveTransition = (params: {
   prevOrder: { id: string; productId?: string; activatedAt?: string; status?: string } | null
   pushedOrder: { id: string; productId?: string; activatedAt?: string; status?: string }
   confirmOrderId: string | null
-  manualProductId: string | null
-}): { changed: boolean; clearConfirm: boolean; clearManual: boolean } => {
+}): { changed: boolean; clearConfirm: boolean } => {
   const prev = params.prevOrder
   const pushed = params.pushedOrder
   const changed =
@@ -106,13 +105,10 @@ export const orderActiveTransition = (params: {
     prev.id !== pushed.id ||
     prev.activatedAt !== pushed.activatedAt ||
     prev.status !== pushed.status
-  // 确认面板里的旧单与推送订单是同一单时保留（用户正在选择替换/继续）；
-  // 手动金额面板只在它属于另一个商品时清（替换流程的同一商品保留）。
+  // 确认面板里的旧单与推送订单是同一单时保留（用户正在选择替换/继续）。
   const clearConfirm =
     params.confirmOrderId !== null && params.confirmOrderId !== pushed.id
-  const clearManual =
-    params.manualProductId !== null && params.manualProductId !== pushed.productId
-  return { changed, clearConfirm, clearManual }
+  return { changed, clearConfirm }
 }
 
 /**

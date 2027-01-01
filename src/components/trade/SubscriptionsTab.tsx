@@ -88,9 +88,9 @@ export const SubscriptionsTab = () => {
     <div className={styles.section}>
       <div className={styles.sectionHeader}>
         <div>
-          <h3 className={styles.sectionTitle}>事件订阅</h3>
+          <h3 className={styles.sectionTitle}>订阅</h3>
           <p className={styles.sectionHint}>
-            本地事件总线订阅（无服务端请求）：product:&lt;商品ID&gt;:orders 为本地商品订单事件（订单写入时本地发布，订阅后在本机提示）；session: 主题为本地/跨会话事件。from 为当前会话或 miniapp:trade-desk。
+            订阅订单等事件，在本机接收通知。商品订单事件主题格式为 product:&lt;商品ID&gt;:orders。
           </p>
         </div>
         <div className={styles.rowWrap}>

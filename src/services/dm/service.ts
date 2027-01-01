@@ -175,11 +175,11 @@ const requireUnlockedVaultKek = async (accountId: string): Promise<Uint8Array> =
   if (!vault || vault.accountId !== accountId) {
     try {
       const tradeStore = await import('../trade/store.js')
-      tradeStore.openUnlock({ reason: '收发加密消息需要输入交易密码解锁' })
+      tradeStore.openUnlock({ reason: '收发加密消息前需要验证交易密码' })
     } catch {
       // 无 UI 环境（探针）忽略
     }
-    throw new DmError('E2EE_LOCKED', '端到端加密未解锁，请先输入交易密码解锁')
+    throw new DmError('E2EE_LOCKED', '请先验证交易密码')
   }
   return vault.kek
 }
@@ -549,7 +549,7 @@ const handleDmMessageFrame = async (params: {
   try {
     ownKeys = await resolveContactKeys(contact)
   } catch {
-    dmSetError('E2EE_LOCKED: 端到端加密未解锁或联系人密钥无效，无法处理消息')
+    dmSetError('E2EE_LOCKED: 请先验证交易密码，或联系人密钥无效，无法处理消息')
     return
   }
   const keys = ownKeys
@@ -846,7 +846,7 @@ const applyStatusLogFrame = async (params: {
   try {
     ownKeys = await resolveContactKeys(contactRecord)
   } catch {
-    dmSetError('E2EE_LOCKED: 端到端加密未解锁或联系人密钥无效，无法处理状态日志')
+    dmSetError('E2EE_LOCKED: 请先验证交易密码，或联系人密钥无效，无法处理状态日志')
     return
   }
   const keys = ownKeys
@@ -1179,7 +1179,7 @@ export const sendTextMessage = async (contactId: string, text: string): Promise<
   return runSerial(async () => {
     // 串行段内重新确认保险库仍解锁
     if (!isVaultUnlockedFor(ownAccountId)) {
-      throw new DmError('E2EE_LOCKED', '端到端加密未解锁，请先输入交易密码解锁')
+      throw new DmError('E2EE_LOCKED', '请先验证交易密码')
     }
     const keysNow = await resolveContactKeys(contact)
     const messageId = randomUuidV4()
@@ -1260,7 +1260,7 @@ export const sendMiniAppMessage = async (contactId: string, appId: string): Prom
   const contact = await requireContactForSend(contactId)
   return runSerial(async () => {
     if (!isVaultUnlockedFor(ownAccountId)) {
-      throw new DmError('E2EE_LOCKED', '端到端加密未解锁，请先输入交易密码解锁')
+      throw new DmError('E2EE_LOCKED', '请先验证交易密码')
     }
     const keysNow = await resolveContactKeys(contact)
     const messageId = randomUuidV4()
@@ -1474,7 +1474,7 @@ export const markThreadRead = async (
   const { accountId: ownAccountId } = await requireUnlockedKeys()
   return runSerial(async () => {
     if (!isVaultUnlockedFor(ownAccountId)) {
-      throw new DmError('E2EE_LOCKED', '端到端加密未解锁，请先输入交易密码解锁')
+      throw new DmError('E2EE_LOCKED', '请先验证交易密码')
     }
     const thread = await resolveThread(contactId)
     if (thread) {
@@ -1759,7 +1759,7 @@ export const retryMessage = async (messageId: string): Promise<DmSendResult> => 
   const { accountId: ownAccountId } = await requireUnlockedKeys()
   return runSerial(async () => {
     if (!isVaultUnlockedFor(ownAccountId)) {
-      throw new DmError('E2EE_LOCKED', '端到端加密未解锁，请先输入交易密码解锁')
+      throw new DmError('E2EE_LOCKED', '请先验证交易密码')
     }
     const message = await dbGetMessage(messageId)
     if (!message) {

@@ -19,6 +19,7 @@ export const Select = <T extends string>({
   ariaLabel,
   className,
   disabled = false,
+  dataTestId,
 }: {
   value: T
   options: SelectOption<T>[]
@@ -27,6 +28,8 @@ export const Select = <T extends string>({
   ariaLabel?: string
   className?: string
   disabled?: boolean
+  /** 触发器 data-testid；下拉选项自动派生 `<testid>-option-<value>` */
+  dataTestId?: string
 }) => {
   const [open, setOpen] = useState(false)
   const current = options.find((option) => option.value === value)
@@ -48,6 +51,7 @@ export const Select = <T extends string>({
         aria-haspopup="listbox"
         aria-expanded={open}
         disabled={disabled}
+        data-testid={dataTestId}
         onClick={() => setOpen((value) => !value)}
       >
         {current ? (
@@ -74,6 +78,7 @@ export const Select = <T extends string>({
                   role="option"
                   lang={option.lang}
                   aria-selected={option.value === value}
+                  data-testid={dataTestId ? `${dataTestId}-option-${option.value}` : undefined}
                   className={styles.option}
                   onClick={() => {
                     setOpen(false)

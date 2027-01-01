@@ -1,7 +1,7 @@
 import clsx from 'clsx'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import { IconAccountOutline16, IconMessageOutline16, IconPanelLeftOutline16, IconSettingsOutline16, IconTradeOutline16, NewChatIcon } from '../base/icons.js'
+import { IconAccountOutline16, IconMessageOutline16, IconPanelLeftOutline16, IconSettingsOutline16, IconStoreOutline16, IconTradeOutline16, NewChatIcon } from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
 import { newChat, removeSession, useChatStore } from '../../services/chat/store.js'
@@ -16,6 +16,8 @@ import { openSettings } from '../settings/settingsDialogState.js'
 import { HIVE_ENABLED, useRuntimeConfig } from '../../services/config.js'
 import { openHiveAccount, openHiveLogin } from '../auth/hiveAuthState.js'
 import { closeTradePanel, openTradePanel } from '../trade/tradeUiState.js'
+import { isMerchant } from '../trade/merchant.js'
+import { useTradeStore } from '../../services/trade/store.js'
 import { closeMessagesPanel, openMessagesPanel } from '../dm/dmUiState.js'
 import { BrandMark } from '../base/BrandMark.js'
 import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
@@ -30,6 +32,16 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const streamingMap = useChatStore((state) => state.streaming)
   const backgroundIds = useBackgroundSessions((state) => state.ids)
   const instancesBySession = useMiniApp((state) => state.instances)
+  const tradeAccount = useTradeStore((state) => state.account)
+  const tradeMyProducts = useTradeStore((state) => state.myProducts)
+  const tradeOrders = useTradeStore((state) => state.orders)
+  const tradeLedger = useTradeStore((state) => state.ledger)
+  const merchant = isMerchant({
+    myProducts: tradeMyProducts,
+    orders: tradeOrders,
+    ledger: tradeLedger,
+    accountId: tradeAccount?.id ?? null,
+  })
   const [now, setNow] = useState(Date.now)
   const backgroundSet = useMemo(() => new Set(backgroundIds), [backgroundIds])
   const normalSessions = useMemo(
@@ -95,6 +107,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         type="button"
         className={styles.newChat}
         onClick={() => {
+          closeTradePanel()
           newChat()
           closeMobileSider()
         }}
@@ -167,7 +180,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
           data-testid="open-trade-panel"
           onClick={() => {
             closeMessagesPanel()
-            openTradePanel()
+            openTradePanel({ role: 'buyer' })
             if (mobile) {
               closeMobileSider()
             }
@@ -178,6 +191,25 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
           </span>
           <span className={styles.settingsLabel}>{t('tradePanelEntry')}</span>
         </button>
+        {merchant ? (
+          <button
+            type="button"
+            className={styles.settings}
+            data-testid="open-seller-panel"
+            onClick={() => {
+              closeMessagesPanel()
+              openTradePanel({ role: 'seller' })
+              if (mobile) {
+                closeMobileSider()
+              }
+            }}
+          >
+            <span className={styles.settingsIcon}>
+              <IconStoreOutline16 />
+            </span>
+            <span className={styles.settingsLabel}>{t('tradeSellerPanelEntry')}</span>
+          </button>
+        ) : null}
         <button type="button" className={styles.settings} onClick={() => openSettings('general')}>
           <span className={styles.settingsIcon}>
             <IconSettingsOutline16 />

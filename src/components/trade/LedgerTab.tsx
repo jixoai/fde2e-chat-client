@@ -4,16 +4,28 @@ import { refreshTrade } from '../../services/trade/store.js'
 import { ledgerReasonLabel, formatPoints, formatTime } from './tradeFormat.js'
 import styles from './Trade.module.css'
 
-export const LedgerTab = () => {
-  const ledger = useTradeStore((state) => state.ledger)
+/** 流水过滤模式：买方=全部流水 / 卖方=销售入账（支付且为正） */
+export type LedgerMode = 'buyer' | 'seller'
+
+export const filterLedger = <T extends { reason: string; deltaCents: number }>(
+  ledger: readonly T[],
+  mode: LedgerMode
+): T[] =>
+  mode === 'seller'
+    ? ledger.filter((entry) => entry.reason === 'payment' && entry.deltaCents > 0)
+    : [...ledger]
+
+export const LedgerTab = ({ mode = 'buyer' }: { mode?: LedgerMode }) => {
+  const allLedger = useTradeStore((state) => state.ledger)
   const loading = useTradeStore((state) => state.loading)
+  const ledger = filterLedger(allLedger, mode)
 
   return (
-    <div className={styles.section}>
+    <div className={styles.section} data-ledger-mode={mode}>
       <div className={styles.sectionHeader}>
         <div>
-          <h3 className={styles.sectionTitle}>积分流水</h3>
-          <p className={styles.sectionHint}>共 {ledger.length} 条积分变动记录（最新在前）。</p>
+          <h3 className={styles.sectionTitle}>{mode === 'seller' ? '销售流水' : '积分流水'}</h3>
+          <p className={styles.sectionHint}>共 {ledger.length} 条记录（最新在前）</p>
         </div>
         <Button
           size="s"
@@ -28,7 +40,9 @@ export const LedgerTab = () => {
 
       {ledger.length === 0 ? (
         <div className={styles.empty} data-testid="trade-ledger-empty">
-          暂无积分流水。完成转账或支付后会记录积分变动。
+          {mode === 'seller'
+            ? '暂无销售流水。买家付款后会在这里显示入账。'
+            : '暂无积分流水。完成转账或支付后会记录积分变动。'}
         </div>
       ) : (
         <div className={styles.list}>
@@ -56,8 +70,8 @@ export const LedgerTab = () => {
                   <span className={styles.itemMeta}>结余：{formatPoints(entry.balanceAfterCents)}</span>
                 </div>
                 <span className={styles.itemMeta}>
-                  {entry.counterpartyAccountId ? `对方 ID：${entry.counterpartyAccountId} · ` : ''}
-                  {entry.refId ? `refId：${entry.refId}` : 'refId：—'}
+                  {entry.counterpartyAccountId ? `对方 ID：${entry.counterpartyAccountId}` : ''}
+                  {entry.refId ? `${entry.counterpartyAccountId ? ' · ' : ''}关联单号：${entry.refId}` : ''}
                   {entry.memo ? ` · 备注：${entry.memo}` : ''}
                 </span>
               </div>

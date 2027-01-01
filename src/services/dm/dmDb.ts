@@ -1,5 +1,10 @@
 /**
- * IndexedDB `fde2e-dm:<ownerAccountId>`（v1，按登录账号分库）：contacts / threads / messages / logs / inbox / handshakes。
+ * IndexedDB `fde2e-dm:<ownerAccountId>`（按登录账号分库）：
+ * - v1：contacts / threads / messages / logs / inbox
+ * - v2：增加 handshakes（历史 v1 已发布的浏览器库只含前 5 个 store，因此加 store 必须升版本）
+ *
+ * 注意：以后新增 object store 必须同步提升 DM_DB_VERSION —— 同版本 open 不会触发 upgrade，
+ * 访问旧库中不存在的 store 会抛 `NotFoundError: ... object store was not found`。
  *
  * - contacts：key accountId（联系人本地目录 + 本次配对公钥 + 交易密码 KEK 包裹私钥；服务端不存关系）
  * - threads：key accountId（每个联系人一条线程，未读/最近消息时间）
@@ -26,7 +31,7 @@ import type {
  * 未登录时使用 `fde2e-dm:__anonymous__` 隔离库（服务层正常流程要求登录）。
  */
 export const DM_DB_NAME = 'fde2e-dm'
-export const DM_DB_VERSION = 1
+export const DM_DB_VERSION = 2
 
 /** 当前登录账号 id（owner 维度）；未登录返回 null */
 export const dmOwnerAccountId = (): string | null => {

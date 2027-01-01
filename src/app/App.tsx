@@ -30,7 +30,7 @@ import { setMiniAppPanelOpen, stopAllMiniApps, useMiniApp } from '../services/mi
 import { resetBackgroundSessions } from '../services/chat/backgroundSessions.js'
 import { useBeforeUnloadGuard } from '../services/chat/runningGuard.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
-import { closeSearchPanel } from '../components/search/searchPanelState.js'
+import { closeSearchPanel, useSearchPanel } from '../components/search/searchPanelState.js'
 import { SessionView } from '../components/session/SessionView.js'
 import { MobileHeader } from '../components/session/MobileHeader.js'
 import { Welcome } from '../components/session/Welcome.js'
@@ -42,6 +42,7 @@ import { MiniAppPanel } from '../components/miniapp/MiniAppPanel.js'
 import { MiniAppDebug } from '../components/miniapp/MiniAppDebug.js'
 import { TradePanel } from '../components/trade/TradePanel.js'
 import { TradeDialogs } from '../components/trade/TradeDialogs.js'
+import { closeTradePanel, useTradeUiState } from '../components/trade/tradeUiState.js'
 import { MessagesPanel } from '../components/dm/MessagesPanel.js'
 import { Toast } from '../components/base/Toast.js'
 import { Function } from 'kubai-icons-react'
@@ -124,6 +125,24 @@ export const App = () => {
 
   // 搜索结果面板只属于当前会话
   useEffect(closeSearchPanel, [activeId])
+  // 侧栏切换会话时关闭交易视图（登录/启动恢复 activeId 不算切换：仅比较挂载后的实际变化）
+  const previousActiveIdRef = useRef(activeId)
+  useEffect(() => {
+    if (previousActiveIdRef.current === activeId) {
+      return
+    }
+    previousActiveIdRef.current = activeId
+    if (useTradeUiState.getState().panelOpen) {
+      closeTradePanel()
+    }
+  }, [activeId])
+  // 打开搜索结果面板时关闭交易视图（面板层级 700 低于交易视图，避免被遮盖）
+  const searchEntry = useSearchPanel((state) => state.entry)
+  useEffect(() => {
+    if (searchEntry !== null && useTradeUiState.getState().panelOpen) {
+      closeTradePanel()
+    }
+  }, [searchEntry])
   // 回到 Hive 登录引导时收起小程序面板、停止运行实例并重置后台运行集合，避免未登录状态下残留在右侧
   useEffect(() => {
     if (showHiveGate) {
@@ -258,7 +277,7 @@ export const App = () => {
             </div>
           ) : null}
           <div className={styles.content}>
-            <div className={styles.chatColumn}>
+            <div className={styles.chatColumn} data-testid="app-chat-column">
               {siderCollapsed ? <CollapsedSider /> : null}
               {oidcChecking ? (
                 <div className={styles.loadingView}>
@@ -308,6 +327,7 @@ export const App = () => {
                     <button
                       type="button"
                       className={styles.miniAppButton}
+                      data-testid="miniapp-launcher"
                       aria-label={t('miniAppButton')}
                       onClick={() => setMiniAppPanelOpen(true)}
                     >
@@ -318,6 +338,7 @@ export const App = () => {
               ) : null}
             </div>
             <MiniAppPanel />
+            <TradePanel />
           </div>
         </main>
         <SearchPanel />
@@ -326,7 +347,6 @@ export const App = () => {
       <HiveLoginDialog />
       <HiveAccountDialog />
       <MiniAppDebug />
-      <TradePanel />
       <TradeDialogs />
       <MessagesPanel />
       <Toast />

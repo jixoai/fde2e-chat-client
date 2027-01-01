@@ -7,7 +7,9 @@
  * `miniapp-edit-description` / `miniapp-edit-save` / `miniapp-delete-button` / `miniapp-import` /
  * `miniapp-notice`。
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
 import clsx from 'clsx'
 import { useTranslate } from '../../i18n/index.js'
 import {
@@ -34,8 +36,9 @@ import {
 } from '../../services/miniapp/storage.js'
 import { AppIcon } from './AppIcon.js'
 import { IconDesigner } from './IconDesigner.js'
+import { useAnchoredPosition, useDismiss } from '../base/anchored.js'
 import {
-  IconEditOutline16,
+  IconEllipsisOutline16,
   IconLoadingOutline16,
   IconSearchOutline16,
   IconUploadOutline14,
@@ -80,6 +83,22 @@ export const MiniAppDesktop = ({
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** 长按已弹出菜单：抑制随后的 click（不运行 app） */
   const longPressedRef = useRef(false)
+  /** 长按/右键触发菜单时的卡片运行按钮（无菜单 trigger 元素时的定位锚点） */
+  const longPressAnchorRef = useRef<HTMLElement | null>(null)
+  // 应用菜单：portal 到 body + fixed 定位 + 视口 clamp/翻面（挂在滚动容器内会被裁剪）
+  const menuOpen = menuOpenId !== null
+  const {
+    anchorRef: menuAnchorRef,
+    floatingRef: menuFloatingRef,
+    position: menuPosition,
+  } = useAnchoredPosition<HTMLElement, HTMLDivElement>(menuOpen, {
+    side: 'bottom',
+    align: 'start',
+    offset: 4,
+    measureKey: menuOpenId,
+  })
+  const closeMenu = useCallback(() => setMenuOpenId(null), [])
+  useDismiss(menuOpen, [menuAnchorRef, menuFloatingRef], closeMenu)
 
   useEffect(() => {
     if (!loaded) {
@@ -92,31 +111,6 @@ export const MiniAppDesktop = ({
       setMiniAppNotice(null)
     }
   }, [loaded])
-
-  // 菜单点击外部关闭 / Esc 关闭
-  useEffect(() => {
-    if (!menuOpenId) {
-      return
-    }
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as HTMLElement | null
-      if (target && target.closest('[data-miniapp-menu-root]')) {
-        return
-      }
-      setMenuOpenId(null)
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setMenuOpenId(null)
-      }
-    }
-    document.addEventListener('pointerdown', onPointerDown, true)
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown, true)
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [menuOpenId])
 
   useEffect(() => {
     return () => {
@@ -272,12 +266,20 @@ export const MiniAppDesktop = ({
     })
   }, [query])
 
-  const openLongPressMenu = (appId: string) => {
+  const openMenuAt = (appId: string, anchor: HTMLElement | null) => {
+    if (anchor) {
+      menuAnchorRef.current = anchor
+    }
+    setMenuOpenId(appId)
+  }
+
+  const openLongPressMenu = (appId: string, anchor: HTMLElement) => {
     cancelLongPressMenu()
+    longPressAnchorRef.current = anchor
     longPressTimerRef.current = setTimeout(() => {
       longPressTimerRef.current = null
       longPressedRef.current = true
-      setMenuOpenId(appId)
+      openMenuAt(appId, longPressAnchorRef.current)
     }, 500)
   }
 
@@ -296,6 +298,68 @@ export const MiniAppDesktop = ({
       return
     }
     void onRunApp(appId)
+  }
+
+  const toggleMenuFor = (appId: string, trigger: HTMLElement | null) => {
+    if (menuOpenId === appId) {
+      setMenuOpenId(null)
+      return
+    }
+    openMenuAt(appId, trigger)
+  }
+
+  // 键盘可达：打开（或换到另一个应用）时聚焦第一项；ArrowUp/Down 循环；Esc 由 useDismiss 关闭
+  const menuFocusedForRef = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (!menuOpenId) {
+      menuFocusedForRef.current = null
+      return
+    }
+    // 定位测量完成（position 非 null，元素不再 visibility:hidden）后才可聚焦
+    if (!menuPosition) {
+      return
+    }
+    if (menuFocusedForRef.current === menuOpenId) {
+      return
+    }
+    const menu = menuFloatingRef.current
+    const first = menu?.querySelector<HTMLButtonElement>('[role="menuitem"]')
+    if (first) {
+      menuFocusedForRef.current = menuOpenId
+      first.focus()
+    }
+  }, [menuOpenId, menuPosition, menuFloatingRef])
+
+  const onMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      setMenuOpenId(null)
+      menuAnchorRef.current?.focus()
+      return
+    }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') {
+      return
+    }
+    const menu = menuFloatingRef.current
+    if (!menu) {
+      return
+    }
+    const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+    if (items.length === 0) {
+      return
+    }
+    event.preventDefault()
+    const current = items.indexOf(document.activeElement as HTMLButtonElement)
+    let next = 0
+    if (event.key === 'ArrowDown') {
+      next = current < 0 ? 0 : (current + 1) % items.length
+    } else if (event.key === 'ArrowUp') {
+      next = current <= 0 ? items.length - 1 : current - 1
+    } else if (event.key === 'End') {
+      next = items.length - 1
+    }
+    items[next]?.focus()
   }
 
   return (
@@ -369,6 +433,7 @@ export const MiniAppDesktop = ({
                       type="button"
                       className={styles.iconButtonCard}
                       disabled={importing || openingPreset !== null}
+                      aria-busy={busy ? 'true' : undefined}
                       aria-label={`${t('miniAppOpen')} ${preset.name}`}
                       title={`${preset.name}\n${preset.description}`}
                       onClick={() => void onOpenPreset(preset)}
@@ -381,7 +446,9 @@ export const MiniAppDesktop = ({
                           </span>
                         ) : null}
                       </span>
-                      <span className={styles.iconName}>{preset.name}</span>
+                      <span className={styles.iconName}>
+                        {busy ? t('miniAppStarting') : preset.name}
+                      </span>
                       <span className={styles.iconMeta}>
                         {t('miniAppActionCount', { count: preset.actionCount })}
                       </span>
@@ -435,7 +502,6 @@ export const MiniAppDesktop = ({
                     data-testid="miniapp-app-item"
                     data-app-id={app.id}
                     data-running={running ? '1' : '0'}
-                    {...(menuOpen ? { 'data-miniapp-menu-root': '1' } : {})}
                   >
                     {editing ? (
                       <div className={styles.editForm}>
@@ -484,12 +550,17 @@ export const MiniAppDesktop = ({
                           className={styles.iconButtonCard}
                           data-testid="miniapp-run-button"
                           disabled={runningId === app.id}
-                          aria-label={`${t('miniAppRun')} ${app.name}`}
-                          title={app.name}
+                          aria-busy={runningId === app.id ? 'true' : undefined}
+                          aria-label={
+                            runningId === app.id
+                              ? t('miniAppStarting')
+                              : `${t('miniAppRun')} ${app.name}`
+                          }
+                          title={runningId === app.id ? t('miniAppStarting') : app.name}
                           onClick={() => onRunClick(app.id)}
-                          onPointerDown={() => {
+                          onPointerDown={(event) => {
                             longPressedRef.current = false
-                            openLongPressMenu(app.id)
+                            openLongPressMenu(app.id, event.currentTarget)
                           }}
                           onPointerUp={() => {
                             cancelLongPressMenu()
@@ -504,7 +575,7 @@ export const MiniAppDesktop = ({
                             event.preventDefault()
                             cancelLongPressMenu()
                             longPressedRef.current = false
-                            setMenuOpenId(app.id)
+                            openMenuAt(app.id, event.currentTarget)
                           }}
                         >
                           <span className={styles.iconWrap}>
@@ -516,60 +587,22 @@ export const MiniAppDesktop = ({
                               </span>
                             ) : null}
                           </span>
-                          <span className={styles.iconName}>{app.name}</span>
+                          <span className={styles.iconName}>
+                            {runningId === app.id ? t('miniAppStarting') : app.name}
+                          </span>
                         </button>
                         <button
                           type="button"
                           className={styles.menuTrigger}
                           aria-label={t('miniAppMoreActions')}
                           title={t('miniAppMoreActions')}
+                          aria-haspopup="menu"
                           aria-expanded={menuOpen}
                           data-testid="miniapp-app-menu-trigger"
-                          onClick={() => setMenuOpenId(menuOpen ? null : app.id)}
+                          onClick={(event) => toggleMenuFor(app.id, event.currentTarget)}
                         >
-                          <IconEditOutline16 />
+                          <IconEllipsisOutline16 />
                         </button>
-                        {menuOpen ? (
-                          <div
-                            className={styles.menu}
-                            role="menu"
-                            aria-label={`${app.name} ${t('miniAppMoreActions')}`}
-                            data-testid="miniapp-app-menu"
-                          >
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className={styles.menuItem}
-                              data-testid="miniapp-edit-icon-button"
-                              onClick={() => void openDesigner(app)}
-                            >
-                              {t('miniAppEditIcon')}
-                            </button>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className={styles.menuItem}
-                              data-testid="miniapp-edit-button"
-                              onClick={() => startEdit(app)}
-                            >
-                              {t('miniAppEditMeta')}
-                            </button>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className={clsx(styles.menuItem, styles.menuItemDanger)}
-                              data-testid="miniapp-delete-button"
-                              onClick={() => {
-                                setMenuOpenId(null)
-                                void deleteMiniAppById(app.id).then(() => {
-                                  setMiniAppNotice({ text: t('miniAppDeleted') })
-                                })
-                              }}
-                            >
-                              {t('delete')}
-                            </button>
-                          </div>
-                        ) : null}
                       </>
                     )}
                   </li>
@@ -579,6 +612,61 @@ export const MiniAppDesktop = ({
           )}
         </section>
       </div>
+
+      {menuOpen && menuOpenId && typeof document !== 'undefined'
+        ? (() => {
+            const menuApp = apps.find((app) => app.id === menuOpenId)
+            if (!menuApp) {
+              return null
+            }
+            return createPortal(
+              <div
+                ref={menuFloatingRef}
+                className={styles.menu}
+                style={menuPosition ?? { visibility: 'hidden' }}
+                role="menu"
+                aria-label={`${menuApp.name} ${t('miniAppMoreActions')}`}
+                data-testid="miniapp-app-menu"
+                data-app-id={menuApp.id}
+                onKeyDown={onMenuKeyDown}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.menuItem}
+                  data-testid="miniapp-edit-icon-button"
+                  onClick={() => void openDesigner(menuApp)}
+                >
+                  {t('miniAppEditIcon')}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.menuItem}
+                  data-testid="miniapp-edit-button"
+                  onClick={() => startEdit(menuApp)}
+                >
+                  {t('miniAppEditMeta')}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={clsx(styles.menuItem, styles.menuItemDanger)}
+                  data-testid="miniapp-delete-button"
+                  onClick={() => {
+                    setMenuOpenId(null)
+                    void deleteMiniAppById(menuApp.id).then(() => {
+                      setMiniAppNotice({ text: t('miniAppDeleted') })
+                    })
+                  }}
+                >
+                  {t('delete')}
+                </button>
+              </div>,
+              document.body
+            )
+          })()
+        : null}
 
       {designing ? (
         <IconDesigner

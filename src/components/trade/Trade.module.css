@@ -27,22 +27,19 @@
 }
 
 .panel {
+  /* body 顶层 portal（见 TradePanel）：固定定位 + inset 0 兜底；打开时按 <main> 的 rect 内联覆盖 */
+  position: fixed;
+  z-index: 70;
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  width: min(860px, calc(100vw - 32px));
-  /* 明确高度（非仅 max-height）以便内部 flex 滚动区正确收缩，避免底部按钮被面板裁切 */
-  height: min(88vh, 860px);
-  max-height: min(88vh, 860px);
-  min-height: min(560px, calc(100vh - 32px));
+  width: 100%;
+  height: 100%;
+  min-height: 0;
   overflow: hidden;
-  border-radius: 24px;
+  border-radius: 0;
   color: var(--dsw-alias-label-primary);
-  background-color: var(--dsw-alias-bg-layer-2);
-  box-shadow:
-    inset 0 0 0 1px var(--dsw-alias-border-inverted),
-    0 1px 1px rgba(0, 0, 0, 0.2),
-    0 12px 32px rgba(0, 0, 0, 0.12);
+  background-color: var(--dsw-alias-bg-base);
 }
 
 .panelHeader {
@@ -51,7 +48,11 @@
   justify-content: space-between;
   gap: 12px;
   flex-shrink: 0;
-  padding: 20px 24px 10px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 18px 24px 8px;
 }
 
 .panelTitle {
@@ -59,6 +60,7 @@
   font-size: 18px;
   line-height: 26px;
   font-weight: 600;
+  outline: none;
 }
 
 .panelHeaderActions {
@@ -67,12 +69,23 @@
   gap: 6px;
 }
 
-.summary {
-  display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr);
+.panelBody {
+  display: flex;
+  flex-direction: column;
   gap: 10px;
   flex-shrink: 0;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
   padding: 4px 24px 12px;
+}
+
+.summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 10px;
+  min-width: 0;
 }
 
 .summaryCard {
@@ -132,19 +145,39 @@
   word-break: break-all;
 }
 
+.roleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+  min-width: 0;
+}
+
+.roleEntry {
+  flex-shrink: 0;
+  margin: 0 0 6px 8px;
+}
+
 .tabs {
   display: flex;
   gap: 4px;
-  flex-shrink: 0;
-  padding: 0 24px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
   overflow-x: auto;
-  border-bottom: 1px solid var(--dsw-alias-border-l1);
   scrollbar-width: none;
 }
 
 .tab {
   flex-shrink: 0;
-  padding: 8px 12px 10px;
+  padding: 10px 12px;
   border: none;
   border-bottom: 2px solid transparent;
   background: none;
@@ -152,6 +185,7 @@
   font-size: 14px;
   line-height: 22px;
   color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
   cursor: pointer;
   outline: none;
   user-select: none;
@@ -176,9 +210,23 @@
 .tabBody {
   flex: 1;
   min-height: 0;
-  padding: 16px 24px 22px;
   overflow-y: auto;
   color: var(--dsw-alias-label-secondary);
+}
+
+.tabInner {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 16px 24px 24px;
+}
+
+.tabContent {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
 }
 
 .tabBodyCompact {
@@ -750,43 +798,54 @@
 }
 
 @media (max-width: 720px) {
-  .overlay {
-    padding: 0;
-    align-items: stretch;
+  /* 移动端触控热区 ≥44px（按钮/选择器/输入框） */
+  .panel button,
+  .panel input:not([type='checkbox']),
+  .panel select,
+  .panel textarea {
+    min-height: 44px;
   }
 
-  .panel {
-    width: 100vw;
-    max-width: 100vw;
-    height: 100dvh;
-    max-height: 100dvh;
-    min-height: 0;
-    border-radius: 0;
+  .panel input[type='checkbox'] {
+    min-width: 22px;
+    min-height: 22px;
   }
 
   .panelHeader {
-    padding: 14px 16px 8px;
+    padding: 14px 16px 6px;
+  }
+
+  .panelBody {
+    padding: 4px 16px 10px;
   }
 
   .summary {
     grid-template-columns: 1fr;
-    padding: 4px 16px 10px;
-    max-height: 38vh;
-    overflow-y: auto;
+  }
+
+  .roleRow {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 0 16px;
+    gap: 0;
   }
 
   .tabs {
-    flex-wrap: wrap;
-    row-gap: 2px;
-    padding: 0 12px;
+    width: 100%;
+    padding: 0;
   }
 
   .tab {
-    padding: 7px 9px 9px;
+    padding: 9px 8px;
     font-size: 13px;
   }
 
-  .tabBody {
+  .roleEntry {
+    align-self: flex-end;
+    margin: 4px 0 6px;
+  }
+
+  .tabInner {
     padding: 12px 16px 20px;
   }
 
@@ -802,12 +861,6 @@
   .confirmArrow {
     justify-content: center;
     transform: rotate(90deg);
-  }
-
-  .overlayConfirm,
-  .overlayPassword {
-    align-items: center;
-    padding: 12px;
   }
 
   .confirmCard,
@@ -837,4 +890,187 @@
   display: inline-flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+/* ------------------------------------------------------------------ */
+/* 结构化字段编辑器（上架表单）与购买输入辅助                          */
+/* ------------------------------------------------------------------ */
+
+.schemaEditor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 16px;
+  background-color: var(--dsw-alias-bg-layer-3);
+}
+
+.schemaHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.jsonToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  outline: none;
+
+  &:hover {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+  }
+
+  &:focus-visible {
+    box-shadow: 0 0 0 2px var(--dsw-alias-button-primary-fill);
+  }
+}
+
+.jsonToggleOn {
+  border-color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-label-primary);
+}
+
+.jsonToggleLabel {
+  white-space: nowrap;
+}
+
+.jsonToggleTrack {
+  position: relative;
+  display: inline-block;
+  width: 34px;
+  height: 18px;
+  border-radius: 9px;
+  background-color: var(--dsw-alias-border-l2);
+  transition: background-color var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.jsonToggleOn .jsonToggleTrack {
+  background-color: var(--dsw-alias-brand-primary);
+}
+
+.jsonToggleThumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background-color: var(--dsw-alias-bg-layer-2);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transition: transform var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.jsonToggleOn .jsonToggleThumb {
+  transform: translateX(16px);
+}
+
+.schemaEmpty {
+  padding: 12px 4px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.schemaRows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.schemaRow {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  background-color: var(--dsw-alias-bg-base);
+}
+
+.schemaRowMain {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(96px, 0.7fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: end;
+}
+
+.schemaRowMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.schemaRowActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.checkboxField {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.checkbox {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--dsw-alias-brand-primary);
+  cursor: pointer;
+}
+
+.fieldError {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-state-error-primary);
+  overflow-wrap: anywhere;
+}
+
+.schemaJson {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.inputInvalid {
+  border-color: var(--dsw-alias-state-error-primary);
+}
+
+.requiredMark {
+  margin-left: 3px;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.iconRotate180 {
+  display: inline-flex;
+  transform: rotate(180deg);
+}
+
+@media (max-width: 720px) {
+  .schemaRowMain {
+    grid-template-columns: 1fr;
+  }
 }

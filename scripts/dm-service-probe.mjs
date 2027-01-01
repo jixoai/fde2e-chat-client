@@ -15,13 +15,54 @@
  * 8) 旧端点零调用（/api/chat/message-keys*、/api/chat/dm/relay、/api/chat/dm/online 一律不请求）。
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+// ---------------------------------------------------------------------------
+// 反向突变自证：改源码 → 子探针必须失败 → 还原
+// ---------------------------------------------------------------------------
+const MUTATIONS = {
+  // 缺陷 1 回归：DM_DB_VERSION 退回 1（v1 旧库不触发 upgrade → handshakes 缺失）
+  'dm-db-version': {
+    file: 'src/services/dm/dmDb.ts',
+    from: 'export const DM_DB_VERSION = 2',
+    to: 'export const DM_DB_VERSION = 1',
+  },
+}
+const mutateArg = process.argv.find((arg) => arg.startsWith('--mutate='))
+const mutateName = mutateArg?.slice('--mutate='.length)
+if (mutateName) {
+  const mutation = MUTATIONS[mutateName]
+  assert.ok(mutation, `未知突变: ${mutateName}`)
+  const filePath = path.join(root, mutation.file)
+  const original = readFileSync(filePath, 'utf8')
+  assert.ok(original.includes(mutation.from), `突变锚点不存在: ${mutation.file}`)
+  writeFileSync(filePath, original.replace(mutation.from, mutation.to))
+  let failed = false
+  let output = ''
+  try {
+    execFileSync(process.execPath, [fileURLToPath(import.meta.url), '--inner'], {
+      cwd: root,
+      stdio: 'pipe',
+      encoding: 'utf8',
+    })
+  } catch (error) {
+    failed = true
+    output = `${error.stdout ?? ''}${error.stderr ?? ''}`
+  } finally {
+    writeFileSync(filePath, original)
+  }
+  assert.ok(failed, `突变 ${mutateName} 未被探针检出（应失败却通过）`)
+  console.log(`MUTATION OK: ${mutateName} → 子探针 exit 1（已还原 ${mutation.file}）`)
+  console.log(output.split('\n').filter((l) => l.includes('AssertionError') || l.includes('Error')).slice(0, 3).join('\n'))
+  process.exit(0)
+}
+
 const outDir = path.join(root, 'tmp', 'dm-service-probe-build')
 rmSync(outDir, { recursive: true, force: true })
 mkdirSync(outDir, { recursive: true })
@@ -88,6 +129,9 @@ void dbMock
 void e2ee
 void someevents
 idbMock.__resetIdb()
+// 全探针严格模式：未通过 upgrade/createObjectStore 创建的 store 访问即抛 NotFoundError
+// （与真实 IndexedDB 一致；防「缺 store 也绿」的假绿 —— 生产 P0 handshakes 缺 store 回归）。
+globalThis.__IDB_MOCK_STRICT__ = true
 hubMock.installFakeWebSocket()
 const hub = hubMock.resetCommHub()
 
@@ -647,6 +691,144 @@ const deliverToB = async (frame) => {
   assert.ok(!urls.some((u) => u.includes('/api/chat/events/')), 'no events API')
   console.log('OK 8: legacy endpoints never called')
 }
+
+// ---------------------------------------------------------------------------
+// 9. IndexedDB fde2e-dm 版本升级（v1 旧库只有 5 个 store → v2 新增 handshakes）严格模式
+//    复现生产 P0：旧 v1 库不触发 upgrade，db.put('handshakes') 抛 NotFoundError。
+// ---------------------------------------------------------------------------
+{
+  const LEGACY_DM_STORES = ['contacts', 'threads', 'messages', 'logs', 'inbox']
+  const dmDb = mod.dmDb
+  const legacyContact = (accountId, username) => ({
+    accountId,
+    username,
+    displayName: username,
+    kemPub: 'legacy-kem',
+    signPub: 'legacy-sign',
+    keyFingerprint: 'legacy-fp',
+    ownKemPub: 'legacy-own-kem',
+    ownSignPub: 'legacy-own-sign',
+    wrappedKemSecretKey: 'legacy-wrapped-kem',
+    wrappedSignSecretKey: 'legacy-wrapped-sign',
+    createdAt: 1000,
+    updatedAt: 1000,
+  })
+  const legacyThread = (accountId, preview) => ({
+    accountId,
+    lastMessageAt: 1000,
+    lastPreview: preview,
+    unread: 1,
+    updatedAt: 1000,
+  })
+  const legacyHandshake = (accountId) => ({
+    accountId,
+    username: 'legacy-peer',
+    displayName: 'LegacyPeer',
+    direction: 'out',
+    status: 'pending',
+    nonce: 'legacy-nonce',
+    wrappedLocalKemSecretKey: 'wrapped-kem',
+    wrappedLocalSignSecretKey: 'wrapped-sign',
+    localKemPub: 'local-kem-pub',
+    localSignPub: 'local-sign-pub',
+    peerKemPub: '',
+    peerSignPub: '',
+    ts: 1000,
+    createdAt: 1000,
+    updatedAt: 1000,
+  })
+  const seedLegacyV1 = async (dbName, accountId) => {
+    // 模拟历史 5f1e23e 之前的已发布 v1 库：仅 contacts/threads/messages/logs/inbox，无 handshakes
+    const legacy = await idbMock.openDB(dbName, 1, {
+      upgrade(db) {
+        for (const name of LEGACY_DM_STORES) {
+          if (!db.objectStoreNames.contains(name)) {
+            db.createObjectStore(name, {
+              keyPath:
+                name === 'contacts' || name === 'threads'
+                  ? 'accountId'
+                  : name === 'messages'
+                    ? 'id'
+                    : name === 'logs'
+                      ? 'key'
+                      : 'id',
+            })
+          }
+        }
+      },
+    })
+    await legacy.put('contacts', legacyContact(accountId, 'legacy-user'))
+    await legacy.put('threads', legacyThread(accountId, 'legacy preview'))
+    const info = idbMock.__databaseInfo(dbName)
+    assert.equal(info.version, 1, `${dbName} 预置旧库为 v1`)
+    assert.deepEqual([...info.stores].sort(), [...LEGACY_DM_STORES].sort(), `${dbName} v1 仅 5 个旧 store（无 handshakes）`)
+    assert.equal(info.counts.contacts, 1, `${dbName} v1 旧 contact 已种入`)
+  }
+  const verifyUpgraded = (dbName, label) => {
+    const info = idbMock.__databaseInfo(dbName)
+    assert.equal(info.version, 2, `${label}: 打开后升级为 v2`)
+    for (const store of [...LEGACY_DM_STORES, 'handshakes']) {
+      assert.ok(info.stores.includes(store), `${label}: v2 应有 ${store} store`)
+    }
+  }
+
+  // 严格模式已在文件头开启（全探针生效）
+  try {
+    // 9a) 登录账号的旧 v1 库 → 新代码打开 → 升 v2、旧数据保留、handshakes 可写可读
+    globalThis.__IDB_CLIENT__ = 'DM-LEGACY-V1'
+    globalThis.__LS_CLIENT__ = 'DM-LEGACY-V1'
+    hive.useHiveSession.setState({ token: TOKEN_A, account: A_ACCOUNT })
+    const accountDbName = `fde2e-dm:${A_ID}`
+    await seedLegacyV1(accountDbName, B_ID)
+    dmDb.resetDmDbConnection()
+    const upgraded = await dmDb.getDmDB()
+    assert.equal(upgraded.objectStoreNames.contains('handshakes'), true, '升级后 handshakes store 存在')
+    verifyUpgraded(accountDbName, '登录账号旧 v1 库')
+    const oldContact = await dmDb.dbGetContact(B_ID)
+    assert.equal(oldContact?.username, 'legacy-user', 'v1 旧 contact 保留')
+    const oldThread = await dmDb.dbGetThread(B_ID)
+    assert.equal(oldThread?.lastPreview, 'legacy preview', 'v1 旧 thread 保留')
+    await dmDb.dbPutHandshake(legacyHandshake(B_ID))
+    const handshakes = await dmDb.dbGetAllHandshakes()
+    assert.equal(handshakes.length, 1, '旧库升级后 dbPutHandshake/dbGetAllHandshakes 不抛错且可读回')
+    assert.equal(handshakes[0].accountId, B_ID)
+
+    // 9b) 未登录匿名库 fde2e-dm:__anonymous__ 同理
+    hive.useHiveSession.setState({ token: null, account: null })
+    const anonDbName = 'fde2e-dm:__anonymous__'
+    await seedLegacyV1(anonDbName, B_ID)
+    dmDb.resetDmDbConnection()
+    const anonDb = await dmDb.getDmDB()
+    assert.equal(anonDb.objectStoreNames.contains('handshakes'), true, '匿名库升级后 handshakes store 存在')
+    verifyUpgraded(anonDbName, '匿名旧 v1 库')
+    assert.equal((await dmDb.dbGetContact(B_ID))?.username, 'legacy-user', '匿名库旧 contact 保留')
+    await dmDb.dbPutHandshake(legacyHandshake(B_ID))
+    assert.equal((await dmDb.dbGetAllHandshakes()).length, 1, '匿名库升级后可写 handshakes')
+
+    // 9c) 全新安装（无旧库）严格模式：upgrade(0→2) 必须建齐 6 个 store；写 handshakes 不抛错
+    globalThis.__IDB_CLIENT__ = 'DM-FRESH'
+    globalThis.__LS_CLIENT__ = 'DM-FRESH'
+    hive.useHiveSession.setState({ token: TOKEN_A, account: A_ACCOUNT })
+    dmDb.resetDmDbConnection()
+    await dmDb.getDmDB()
+    verifyUpgraded(accountDbName, '全新安装库')
+    await dmDb.dbPutHandshake(legacyHandshake(B_ID))
+    assert.equal((await dmDb.dbGetAllHandshakes()).length, 1, '全新安装可写 handshakes')
+  } finally {
+    // 恢复 A 上下文，避免污染后续收尾
+    globalThis.__IDB_CLIENT__ = 'A'
+    globalThis.__LS_CLIENT__ = 'A'
+    hive.useHiveSession.setState({ token: TOKEN_A, account: A_ACCOUNT })
+    dmDb.resetDmDbConnection()
+    try {
+      await comm.startComm()
+      await tradeStore.unlockTrade(PASSWORD_A)
+    } catch {}
+  }
+  console.log('OK 9: fde2e-dm v1→v2 upgrade (account + anonymous legacy DBs + fresh install) 严格模式通过')
+}
+
+// 注：整个探针（含 OK 1~9 既有 DM 用例）全程在 __IDB_MOCK_STRICT__ = true 下运行（文件头 idbMock.__resetIdb() 之后设置）。
 
 for (const sock of virtualSockets.values()) {
   sock.close()

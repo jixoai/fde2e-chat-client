@@ -331,8 +331,8 @@ const ownKek = async (accountId: string, password?: string): Promise<Uint8Array>
   if (password) {
     return await deriveLocalVaultKek(accountId, password)
   }
-  await openUnlockForHandshake('添加好友/处理好友请求需要输入交易密码解锁')
-  throw new DmError('E2EE_LOCKED', '端到端加密未解锁，请先输入交易密码解锁')
+  await openUnlockForHandshake('添加好友或处理好友请求前需要验证交易密码')
+  throw new DmError('E2EE_LOCKED', '请先验证交易密码')
 }
 
 /** 解锁本地临时握手私钥（KEK 解包；包装串为明文时拒绝，Alpha 零兼容） */
@@ -352,7 +352,7 @@ const unlockHandshakePair = async (
     })
     return { kemSecretKey: pair.kemSecretKey, signSecretKey: pair.signSecretKey }
   } catch {
-    throw new DmError('E2EE_LOCKED', '握手私钥解包失败（请重新解锁交易密码）')
+    throw new DmError('E2EE_LOCKED', '请重新验证交易密码')
   }
 }
 
@@ -683,14 +683,14 @@ const handleAccept = async (fromAccountId: string, raw: unknown): Promise<void> 
       await refreshDmStore()
     }
     // 提示解锁：解锁后 processPendingHandshakes 重放该 accept；等待中的 addContact 立即提示解锁（不等 20s 超时）
-    void openUnlockForHandshake('收到好友同意结果，需要输入交易密码解锁以保存联系人')
+    void openUnlockForHandshake('收到好友同意结果，需要验证交易密码以保存联系人')
     const pendingAdd = pendingAdds.get(fromAccountId)
     if (pendingAdd) {
       pendingAdds.delete(fromAccountId)
       if (pendingAdd.timer) {
         clearTimeout(pendingAdd.timer)
       }
-      pendingAdd.reject(new DmError('E2EE_LOCKED', '端到端加密未解锁，请先输入交易密码解锁'))
+      pendingAdd.reject(new DmError('E2EE_LOCKED', '请先验证交易密码'))
     }
     return
   }
@@ -743,15 +743,15 @@ const handleAccept = async (fromAccountId: string, raw: unknown): Promise<void> 
       updatedAt: Date.now(),
     }).catch(() => {})
     await refreshDmStore().catch(() => {})
-    dmSetError(error instanceof Error ? error.message : '保存联系人失败，解锁后将自动重试')
+    dmSetError(error instanceof Error ? error.message : '保存联系人失败，验证后将自动重试')
     const pendingAdd = pendingAdds.get(fromAccountId)
     if (pendingAdd) {
       pendingAdds.delete(fromAccountId)
       if (pendingAdd.timer) {
         clearTimeout(pendingAdd.timer)
       }
-      await openUnlockForHandshake('收到好友同意结果，需要输入交易密码解锁以保存联系人')
-      pendingAdd.reject(new DmError('E2EE_LOCKED', '端到端加密未解锁，请先输入交易密码解锁'))
+      await openUnlockForHandshake('收到好友同意结果，需要验证交易密码以保存联系人')
+      pendingAdd.reject(new DmError('E2EE_LOCKED', '请先验证交易密码'))
     }
     return
   }

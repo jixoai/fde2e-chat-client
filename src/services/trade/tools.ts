@@ -102,7 +102,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
       name: 'trade_get_me',
       source: 'trade',
       description:
-        '读取当前登录账号的积分信息（GET /api/chat/points/me）：account、积分 points（balanceCents）以及交易密码是否已设置（账号属性 trade_password）/已解锁。无服务端密钥字段。',
+        '读取当前登录账号的积分信息（GET /api/chat/points/me）：account、积分 points（balanceCents）以及交易密码是否已设置（账号属性 trade_password）/已验证。无服务端密钥字段。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true },
       execute: async () => {
@@ -174,7 +174,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
       name: 'trade_unlock',
       source: 'trade',
       description:
-        '确保交易密码已解锁（服务端账号属性 trade_password 下发的 verifier 本地校验，仅内存保留 KEK）。已解锁返回 {unlocked:true}；未解锁时打开解锁对话框并返回 {unlocked:false, dialogOpened:true}。',
+        '确保交易密码已验证（服务端账号属性 trade_password 下发的 verifier 本地校验，仅内存保留 KEK）。已验证返回 {unlocked:true}；未验证时打开验证对话框并返回 {unlocked:false, dialogOpened:true}。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true },
       execute: async () => {
@@ -185,7 +185,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
           openSetPassword()
           return { unlocked: false, dialogOpened: true, mode: 'set' }
         }
-        openUnlock({ reason: '交易密码未解锁，请先输入交易密码' })
+        openUnlock({ reason: '请先验证交易密码' })
         return { unlocked: false, dialogOpened: true, mode: 'unlock' }
       },
     },
@@ -484,7 +484,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
       name: 'trade_create_product',
       source: 'trade',
       description:
-        '卖家上架/创建商品（写入本机 IndexedDB；子域 /goods/ 由本机 host 处理器应答）：需要交易密码已解锁（生成/读取商户口令密钥 kemPub）。参数 name（1..80）、priceCents（整数 1..100000000）、可选 description（≤500）、inputSchema（JSON 对象 ≤4KB）。返回 {product}。',
+        '卖家上架/创建商品（写入本机 IndexedDB；子域 /goods/ 由本机 host 处理器应答）：需要交易密码已验证（生成/读取商户口令密钥 kemPub）。参数 name（1..80）、priceCents（整数 1..100000000）、可选 description（≤500）、inputSchema（JSON 对象 ≤4KB）。返回 {product}。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -515,7 +515,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
           ...(inputSchema ? { inputSchema } : {}),
         })
         if (!result.ok) {
-          return { error: result.error === '交易密码未解锁，请先解锁' ? 'TRADE_LOCKED' : 'CREATE_PRODUCT_FAILED', message: result.error ?? '上架失败' }
+          return { error: result.error === '请先验证交易密码' ? 'TRADE_LOCKED' : 'CREATE_PRODUCT_FAILED', message: result.error ?? '上架失败' }
         }
         return { product: result.product }
       },
@@ -553,7 +553,10 @@ export const createTradeTools = (): TradeMcpTool[] => {
         const roleRaw = optionalString(args, 'role')
         const role = roleRaw === 'buyer' || roleRaw === 'seller' ? roleRaw : 'all'
         await refreshOrders(role)
-        return { items: useTradeStore.getState().orders }
+        const all = useTradeStore.getState().orders
+        const items =
+          role === 'all' ? all : all.filter((order) => order.role === role)
+        return { items }
       },
     },
     {
@@ -577,7 +580,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
       name: 'trade_order_decrypt',
       source: 'trade',
       description:
-        '卖家解密订单的买家输入密文（buyerInputCipher，用本地商户口令私钥）。需要交易密码已解锁；未解锁时打开解锁对话框并返回 {error:"TRADE_LOCKED"}。参数 orderId。返回 {orderId, data}（data 为原买家输入 JSON）。',
+        '卖家解密订单的买家输入密文（buyerInputCipher，用本地商户口令私钥）。需要交易密码已验证；未验证时打开验证对话框并返回 {error:"TRADE_LOCKED"}。参数 orderId。返回 {orderId, data}（data 为原买家输入 JSON）。',
       inputSchema: {
         type: 'object',
         properties: { orderId: { type: 'string', minLength: 1, maxLength: 128 } },
@@ -605,7 +608,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
       name: 'trade_order_deliver',
       source: 'trade',
       description:
-        '卖家发货：用订单里的 buyerKemPub 加密 deliveryPayload 并标记订单 delivered，同时经 relay 发 order.deliver 给买家（离线时本地保留，提示买家不在线）。需要已解锁交易密码；未解锁返回 {error:"TRADE_LOCKED"} 并打开解锁对话框。参数 orderId、deliveryPayload（任意 JSON 对象）。返回 {order, deliveredAt}。',
+        '卖家发货：用订单里的 buyerKemPub 加密 deliveryPayload 并标记订单 delivered，同时经 relay 发 order.deliver 给买家（离线时本地保留，提示买家不在线）。需要已验证交易密码；未验证返回 {error:"TRADE_LOCKED"} 并打开验证对话框。参数 orderId、deliveryPayload（任意 JSON 对象）。返回 {order, deliveredAt}。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -642,7 +645,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
       name: 'trade_order_read_delivery',
       source: 'trade',
       description:
-        '买家读取并解密本地订单的交付内容（deliveryCipher，用订单临时私钥）。需要已解锁交易密码；未解锁返回 {error:"TRADE_LOCKED"} 并打开解锁对话框。参数 orderId。返回 {orderId, data}。',
+        '买家读取并解密本地订单的交付内容（deliveryCipher，用订单临时私钥）。需要已验证交易密码；未验证返回 {error:"TRADE_LOCKED"} 并打开验证对话框。参数 orderId。返回 {orderId, data}。',
       inputSchema: {
         type: 'object',
         properties: { orderId: { type: 'string', minLength: 1, maxLength: 128 } },
