@@ -118,7 +118,7 @@ assert.ok(
   ),
   'onDoubleClick 必须 preventDefault + stopPropagation 并进入重命名'
 )
-assert.ok(sessionItem.includes("import { renameSession, selectSession, useChatStore }"), '复用 renameSession/selectSession')
+assert.ok(/import \{[^}]*renameSession[^}]*selectSession[^}]*useChatStore[^}]*\} from '\.\.\/\.\.\/services\/chat\/store\.js'/.test(sessionItem), '复用 renameSession/selectSession/useChatStore')
 assert.ok(sessionItem.includes('data-testid="session-rename-input"'), '行内重命名输入框 testid')
 assert.ok(/onKeyDown=\{\(event\) => \{[\s\S]*?event\.key === 'Enter' && !event\.nativeEvent\.isComposing[\s\S]*?event\.key === 'Escape'/.test(sessionItem), 'Enter（非 composing）提交 / Esc 取消')
 assert.ok(sessionItem.includes('onBlur={(event) => finish(event.target.value)}'), '失焦提交')
@@ -659,7 +659,19 @@ try {
   await evaluate(`document.querySelector('[data-session-id="S1"] [data-testid="session-title"]').click()`)
   assert.equal(await activeSessionId(), 'S1', '标题单击仍选中（已活跃）')
   await sleep(50)
-  console.log('OK 3.4: 单击会话项/标题选中不回归')
+  // 延迟选中竞态（复核发现）：点非活跃会话标题（320ms 延迟）后窗口内点另一会话行 → 窗口到期不得把会话切回前者
+  await evaluate(`(() => {
+    const title = document.querySelector('[data-session-id="S2"] [data-testid="session-title"]');
+    title.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }));
+    title.click();
+  })()`)
+  await sleep(60)
+  await evaluate(`document.querySelector('[data-session-id="S1"][data-testid="session-item"]').click()`)
+  await waitFor(`location.hash === '#/s/S1'`, 3_000, 'row click selects S1 before pending timer')
+  await sleep(500)
+  assert.equal(await activeSessionId(), 'S1', '延迟选中定时器不得覆盖之后的显式切换（仍 S1）')
+  assert.equal(await evaluate('location.hash'), '#/s/S1', 'hash 仍 S1（未被延迟定时器改写）')
+  console.log('OK 3.4: 单击会话项/标题选中不回归 + 延迟选中不覆盖后续切换')
 
   // ---- 3.5 右键菜单：portal/clamp/项集合/焦点/不选中 ----
   await openContextMenuOn('S2')
