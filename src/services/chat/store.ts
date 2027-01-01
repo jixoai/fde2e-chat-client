@@ -884,8 +884,14 @@ export const getWindowMeta = (sessionId: string): {
 
 export { MAX_WINDOW_CHUNKS }
 
+/** 显式选中意图世代号：任何显式切换入口（行点击/标题/路由/newChat）调用 selectSession/newChat 即自增，
+ *  供 SessionItem 的延迟选中定时器判断窗口期内是否已有其它显式切换并作废（防延后定时器把会话切回旧条目）。 */
+let selectionEpoch = 0
+export const getSelectionEpoch = (): number => selectionEpoch
+
 export const newChat = () => {
   if (!get().importingHistory) {
+    selectionEpoch += 1
     const alreadyNew = get().activeId === null
     const apply = () => {
       set({ activeId: null })
@@ -946,6 +952,7 @@ export const ensureActiveSession = async (titleHint?: string): Promise<string | 
 
 export const selectSession = (id: string) => {
   if (!get().importingHistory && get().sessions.some((session) => session.id === id)) {
+    selectionEpoch += 1
     touchSession(id)
     const alreadyActive = get().activeId === id
     const apply = () => {
