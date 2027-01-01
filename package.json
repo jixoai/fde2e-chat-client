@@ -22,6 +22,7 @@
     "@biomejs/wasm-web": "2.6.12",
     "@noble/hashes": "2.5.1",
     "@noble/post-quantum": "0.8.1",
+    "@paper-design/shaders": "0.0.84",
     "@types/katex": "^0.16.5",
     "@types/mdast": "~4.0.3",
     "@types/prismjs": "^1.26.1",

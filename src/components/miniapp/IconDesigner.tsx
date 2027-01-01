@@ -31,6 +31,25 @@ import styles from './IconDesigner.module.css'
 
 type BodyMode = 'kubai' | 'path' | 'svg'
 
+/** 两色混合（只处理 #rrggbb；其余原样回退），用于从 bgFrom/bgTo 派生 Paper mesh 的 5 色色场 */
+const mixHex = (a: string, b: string, t: number): string => {
+  const parse = (hex: string): [number, number, number] | null => {
+    const m = /^#([0-9a-f]{6})$/i.exec(hex.trim())
+    if (!m) {
+      return null
+    }
+    const v = parseInt(m[1] as string, 16)
+    return [(v >> 16) & 255, (v >> 8) & 255, v & 255]
+  }
+  const ca = parse(a)
+  const cb = parse(b)
+  if (!ca || !cb) {
+    return a
+  }
+  const ch = (i: number) => Math.round((ca[i] as number) + ((cb[i] as number) - (ca[i] as number)) * t)
+  return `#${[0, 1, 2].map((i) => ch(i).toString(16).padStart(2, '0')).join('').toUpperCase()}`
+}
+
 const BG_PALETTE: [string, string][] = [
   ['#7F1D1D', '#F59E0B'],
   ['#064E3B', '#34D399'],
@@ -49,7 +68,7 @@ const GLASS_DEFAULTS: Required<Pick<IconGlass, 'specular' | 'shadow' | 'transluc
   shadow: 0.34,
   translucency: 0.55,
   blur: 0.3,
-  refraction: 0.36,
+  refraction: 0.38,
 }
 
 const bodyLayerFrom = (base: IconLayer | undefined): IconLayer | undefined => {
@@ -197,7 +216,18 @@ export const IconDesigner = ({
       {
         id: 'bg',
         kind: 'background',
-        fill: { from: bgFrom, to: bgTo, angle: bgAngle },
+        fill: {
+          from: bgFrom,
+          to: bgTo,
+          angle: bgAngle,
+          // Paper Shaders mesh 渐变背景（5 色流动色场，确定性静态帧；from/to 为降级兜底）
+          mesh: [bgFrom, bgTo, mixHex(bgFrom, '#FFFFFF', 0.45), mixHex(bgFrom, '#000000', 0.28), mixHex(bgTo, '#000000', 0.22)],
+          meshDistortion: 0.55,
+          meshSwirl: 0.32,
+          meshGrainMixer: 0.1,
+          meshGrainOverlay: 0.04,
+          meshFrame: 1200,
+        },
       },
     ]
     if (effectiveBody) {

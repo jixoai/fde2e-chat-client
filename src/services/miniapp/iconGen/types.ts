@@ -24,6 +24,21 @@ export type IconGradient = {
   to: string
   /** 渐变角度（度，0=从左到右，90=从上到下） */
   angle?: number
+  /**
+   * Paper Shaders mesh 渐变（多色流动色场，确定性静态帧；来自 @paper-design/shaders meshGradientFragmentShader）。
+   * 提供 mesh 时优先用 mesh 渲染背景（最多 10 色）；from/to 仍作 Canvas2D/降级兜底。
+   */
+  mesh?: string[]
+  /** mesh 有机扭曲（0..1，默认 0.55） */
+  meshDistortion?: number
+  /** mesh 涡旋（0..1，默认 0.3） */
+  meshSwirl?: number
+  /** mesh 颗粒混合（0..1，默认 0.1） */
+  meshGrainMixer?: number
+  /** mesh 颗粒叠加（0..1，默认 0.04） */
+  meshGrainOverlay?: number
+  /** mesh 确定性时间帧（毫秒；同帧同图，默认 0） */
+  meshFrame?: number
 }
 
 export type IconFill = string | IconGradient

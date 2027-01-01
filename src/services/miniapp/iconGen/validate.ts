@@ -44,7 +44,7 @@ const rejectUnknownKeys = (
 const ICON_KEYS = ['generator', 'version', 'appearance', 'layers', 'png', 'thumb'] as const
 const LAYER_KEYS = ['id', 'kind', 'd', 'viewBox', 'fill', 'stroke', 'strokeWidth', 'opacity', 'glass'] as const
 const GLASS_KEYS = ['specular', 'shadow', 'translucency', 'blur', 'refraction', 'tint'] as const
-const GRADIENT_KEYS = ['from', 'to', 'angle'] as const
+const GRADIENT_KEYS = ['from', 'to', 'angle', 'mesh', 'meshDistortion', 'meshSwirl', 'meshGrainMixer', 'meshGrainOverlay', 'meshFrame'] as const
 
 const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i
 const FUNC_COLOR =
@@ -140,6 +140,35 @@ const validateFill = (fill: unknown, path: string): ValidationResult<IconFill> =
       from: String(raw.from).trim(),
       to: String(raw.to).trim(),
       ...(typeof raw.angle === 'number' ? { angle: raw.angle } : {}),
+    }
+    if (raw.mesh !== undefined) {
+      if (!Array.isArray(raw.mesh) || raw.mesh.length === 0 || raw.mesh.length > 10) {
+        return fail(`${path}.mesh 必须是 1..10 个合法颜色的数组`)
+      }
+      const mesh: string[] = []
+      for (const color of raw.mesh) {
+        if (!isValidColor(color)) {
+          return fail(`${path}.mesh 含非法颜色`)
+        }
+        mesh.push(String(color).trim())
+      }
+      gradient.mesh = mesh
+    }
+    for (const key of ['meshDistortion', 'meshSwirl', 'meshGrainMixer', 'meshGrainOverlay'] as const) {
+      const value = raw[key]
+      if (value === undefined) {
+        continue
+      }
+      if (!inUnitRange(value)) {
+        return fail(`${path}.${key} 必须是 0..1 的数字`)
+      }
+      gradient[key] = Math.round(value * 1000) / 1000
+    }
+    if (raw.meshFrame !== undefined) {
+      if (typeof raw.meshFrame !== 'number' || !Number.isFinite(raw.meshFrame) || raw.meshFrame < 0 || raw.meshFrame > 600000) {
+        return fail(`${path}.meshFrame 必须是 0..600000 的有限数字（毫秒）`)
+      }
+      gradient.meshFrame = Math.round(raw.meshFrame)
     }
     return { ok: true, value: gradient }
   }

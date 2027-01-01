@@ -1289,7 +1289,7 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
     name: 'miniapp_generate_icon',
     source: 'custom',
     description:
-      `按规格生成小程序图标并保存（背景渐变 + 主体 + 玻璃材质 → 渲染 PNG → 写库）。参数 {id, base: {kind:"kubai",name} | {kind:"path",d,viewBox?} | {kind:"svg",text}, palette?: [from,to] (1..3 颜色), glass?: IconGlass}；kubai name 按需加载（kubai-icons line 图标）；校验：name 合法/已知、path≤16KB、颜色合法、层数≤16。返回 {ok:true,id,icon,pngBytes}（icon 摘要不含 png/thumb，结果 <8KB 可解析）或 {error:"E_VALIDATION"|"MINIAPP_NOT_FOUND",message}。`,
+      `按规格生成小程序图标并保存（Paper Shaders mesh 渐变背景 + 主体 path + 玻璃材质 → 渲染 PNG → 写库）。优先自己写 path（SVG path d 或 <svg> 文本）设计贴合应用语义的主体；kubai 图标只是可选的参考/兜底素材（不是必须）。参数 {id, base: {kind:"kubai",name} | {kind:"path",d,viewBox?} | {kind:"svg",text}, palette?: [from,to] (1..3 颜色), glass?: IconGlass}；kubai name 按需加载（kubai-icons line 图标）；校验：name 合法/已知、path≤16KB、颜色合法、层数≤16。返回 {ok:true,id,icon,pngBytes}（icon 摘要不含 png/thumb，结果 <8KB 可解析）或 {error:"E_VALIDATION"|"MINIAPP_NOT_FOUND",message}。`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -1377,15 +1377,41 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
         shadow: 0.34,
         translucency: 0.55,
         blur: 0.3,
-        refraction: 0.36,
+        refraction: 0.38,
         ...(glassResult.value ?? {}),
+      }
+      // 背景用 @paper-design/shaders 的 mesh 渐变（5 色流动色场，确定性静态帧）；from/to 为降级兜底
+      const mixHex = (a: string, b: string, t: number): string => {
+        const p = /^#([0-9a-f]{6})$/i.exec(a.trim())
+        const q = /^#([0-9a-f]{6})$/i.exec(b.trim())
+        if (!p || !q) {
+          return a
+        }
+        const ca = parseInt(p[1] as string, 16)
+        const cb = parseInt(q[1] as string, 16)
+        const ch = (shift: number) => Math.round((((ca >> shift) & 255) * (1 - t)) + (((cb >> shift) & 255) * t))
+        return `#${((ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).padStart(6, '0').toUpperCase()}`
       }
       const icon: MiniAppIcon = {
         generator: 'vitro-web',
         version: 1,
         appearance: 'default',
         layers: [
-          { id: 'bg', kind: 'background', fill: { from, to, angle: 135 } },
+          {
+            id: 'bg',
+            kind: 'background',
+            fill: {
+              from,
+              to,
+              angle: 135,
+              mesh: [from, to, mixHex(from, '#FFFFFF', 0.45), mixHex(from, '#000000', 0.28), mixHex(to, '#000000', 0.22)],
+              meshDistortion: 0.55,
+              meshSwirl: 0.32,
+              meshGrainMixer: 0.1,
+              meshGrainOverlay: 0.04,
+              meshFrame: 2400,
+            },
+          },
           {
             id: 'glyph',
             kind: 'path',
