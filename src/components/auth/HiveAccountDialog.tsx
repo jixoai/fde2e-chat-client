@@ -844,13 +844,6 @@ export const HiveAccountDialog = () => {
                   {formatBalance(typeof key.usedCents === 'number' ? key.usedCents : 0)}
                 </span>
               </div>
-              <div className={styles.row}>
-                <span className={styles.label}>{t('hiveKeyCap')}</span>
-                <span className={styles.value} data-testid="account-points-cap">
-                  {formatBalance(key.balanceCents ?? 0)}
-                </span>
-              </div>
-              <p className={styles.note}>{t('hiveKeyTopUpHint')}</p>
               <IdentityQrBlock accountId={account.id} />
               {rechargeShowOpen ? (
                 <div className={styles.rechargeEntry}>

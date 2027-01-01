@@ -23,12 +23,10 @@ export type HiveKeyInfo = {
   baseUrl?: string
   groupKey?: string
   groupName?: string
-  /** 积分上限（分；Magpie total cost 上限），不是可花费余额 */
+  /** 积分余额（分；可花费积分，充值增加、对话/转账按用量与结算变化） */
   balanceCents?: number
-  /** 已用积分（分；来自 Magpie 用量缓存/刷新） */
+  /** 已使用积分（分；来自 Magpie 用量缓存/刷新） */
   usedCents?: number
-  /** 剩余积分（分；可空＝未知/无限；缺省时用 balanceCents - usedCents 回退） */
-  remainingCents?: number | null
   /** 用量缓存最近同步时间（可空） */
   usageSyncedAt?: string | null
   concurrency?: number
@@ -42,27 +40,17 @@ export type HiveKeyInfo = {
 export type HivePointsSource = {
   balanceCents?: number
   usedCents?: number
-  remainingCents?: number | null
 }
 
 /**
- * 可花费积分（剩余额度）纯函数：
- * 1) 优先 remainingCents（number 即采用，0 也有效）；
- * 2) 否则 balanceCents - usedCents（不小于 0）；
- * 3) 再否则 balanceCents（旧服务端只给上限）；
- * 无任何上限字段返回 null（界面显示占位，不崩溃）。
+ * 积分余额纯函数：直接取接口返回的 balanceCents（积分余额/可花费积分）；
+ * 无该字段或非有限数返回 null（界面显示占位，不崩溃）。
  */
 export const availablePoints = (key: HivePointsSource | null | undefined): number | null => {
   if (!key) {
     return null
   }
-  if (typeof key.remainingCents === 'number' && Number.isFinite(key.remainingCents)) {
-    return key.remainingCents
-  }
   if (typeof key.balanceCents === 'number' && Number.isFinite(key.balanceCents)) {
-    if (typeof key.usedCents === 'number' && Number.isFinite(key.usedCents)) {
-      return Math.max(0, key.balanceCents - key.usedCents)
-    }
     return key.balanceCents
   }
   return null
@@ -72,7 +60,6 @@ export const availablePoints = (key: HivePointsSource | null | undefined): numbe
 export type HivePoints = {
   balanceCents?: number
   usedCents?: number
-  remainingCents?: number | null
   usageSyncedAt?: string | null
   groupKey?: string
   groupName?: string
@@ -1051,7 +1038,6 @@ const pointsFromKey = (key: HiveKeyInfo | null): HivePoints | null => {
   return {
     balanceCents: key.balanceCents,
     usedCents: key.usedCents,
-    remainingCents: key.remainingCents ?? null,
     usageSyncedAt: key.usageSyncedAt ?? null,
     groupKey: key.groupKey,
     groupName: key.groupName,
@@ -1068,10 +1054,7 @@ export const syncHivePointsMeta = (points: HivePointsSource | null | undefined):
   if (!points || !useHiveSession.getState().key?.bound) {
     return
   }
-  const hasFields =
-    typeof points.balanceCents === 'number' ||
-    typeof points.usedCents === 'number' ||
-    typeof points.remainingCents === 'number'
+  const hasFields = typeof points.balanceCents === 'number' || typeof points.usedCents === 'number'
   if (!hasFields) {
     return
   }
@@ -1080,9 +1063,6 @@ export const syncHivePointsMeta = (points: HivePointsSource | null | undefined):
     bound: true,
     ...(typeof record.balanceCents === 'number' ? { balanceCents: record.balanceCents } : {}),
     ...(typeof record.usedCents === 'number' ? { usedCents: record.usedCents } : {}),
-    ...('remainingCents' in record
-      ? { remainingCents: typeof record.remainingCents === 'number' ? record.remainingCents : null }
-      : {}),
     ...('usageSyncedAt' in record
       ? { usageSyncedAt: typeof record.usageSyncedAt === 'string' ? record.usageSyncedAt : null }
       : {}),
@@ -1144,10 +1124,7 @@ export const refreshHivePoints = async (
       if (!raw || typeof raw !== 'object') {
         return null
       }
-      const hasUsageFields =
-        typeof raw.balanceCents === 'number' ||
-        typeof raw.usedCents === 'number' ||
-        typeof raw.remainingCents === 'number'
+      const hasUsageFields = typeof raw.balanceCents === 'number' || typeof raw.usedCents === 'number'
       if (!hasUsageFields) {
         return null
       }

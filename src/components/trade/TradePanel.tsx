@@ -280,7 +280,7 @@ export const TradePanel = () => {
   const groupText = points
     ? `${points.groupName || points.groupKey || '—'} · 并发 ${points.concurrency}`
     : '—'
-  const remainingPoints = points ? availablePoints(points) : null
+  const balancePoints = points ? availablePoints(points) : null
 
   const noPermission = !HIVE_ENABLED || !loggedIn
   const initialLoading = !account && !lastError && (loading || loggedIn)
@@ -384,10 +384,10 @@ export const TradePanel = () => {
                   <span className={styles.itemMeta}>分组：{groupText}</span>
                 </div>
                 <div className={styles.summaryCard}>
-                  <span className={styles.summaryLabel}>剩余积分</span>
+                  <span className={styles.summaryLabel}>积分余额</span>
                   <span className={styles.summaryPoints} data-testid="trade-points">
-                    {remainingPoints ?? '—'}
-                    {remainingPoints !== null ? <span className={styles.itemMeta}> 积分</span> : null}
+                    {balancePoints ?? '—'}
+                    {balancePoints !== null ? <span className={styles.itemMeta}> 积分</span> : null}
                   </span>
                 </div>
                 <KeyCard />

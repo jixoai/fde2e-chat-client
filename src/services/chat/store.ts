@@ -2283,7 +2283,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     if (sessionExists) {
       noteSessionActivity(sessionId)
     }
-    // 每轮对话结束（done/stopped/error）按需刷新剩余积分：触发生在 finally 之后，
+    // 每轮对话结束（done/stopped/error）按需刷新积分的已使用用量：触发生在 finally 之后，
     // 不阻塞流式收尾；客户端 2s 节流；失败静默保留现值，不改会话状态。
     if (HIVE_ENABLED) {
       void refreshHivePoints()

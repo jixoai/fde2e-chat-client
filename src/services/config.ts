@@ -62,7 +62,7 @@ type RuntimeConfigState = {
   modelInfos: ModelInfo[]
   /** Hive 账号登录态快照（与 services/hive.ts 同步，便于订阅） */
   hiveAccount: HiveChatAccount | null
-  /** 登录者专属 Key 的状态（不含明文；已绑定时带掩码/分组/余额上限） */
+  /** 登录者专属 Key 的状态（不含明文；已绑定时带掩码/分组/积分余额与已使用） */
   hiveKey: Omit<HiveKeyInfo, 'apiKey' | 'created'> | null
   /** 专属 Key 绑定/获取失败信息 */
   hiveKeyError: string | null
@@ -105,7 +105,6 @@ function ifKeyMeta(key: HiveKeyInfo | null): Omit<HiveKeyInfo, 'apiKey' | 'creat
     groupName: key.groupName,
     balanceCents: key.balanceCents,
     usedCents: key.usedCents,
-    remainingCents: key.remainingCents,
     usageSyncedAt: key.usageSyncedAt,
     concurrency: key.concurrency,
   }
