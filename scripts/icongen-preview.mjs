@@ -262,6 +262,13 @@ try {
       }
       const spans = { y0: rowSpanAt(0), y10: rowSpanAt(10), y40: rowSpanAt(40), y200: rowSpanAt(200) }
       const arcProbeAlpha = ctx.getImageData(60, 60, 1, 1).data[3]
+      // 背景 mesh 色场采样（排除中央主体区域：取四角附近背景点）：应有多色变化（不是单一纯色），
+      // 且渲染确定性（同 icon 二次渲染字节一致已由 deterministic 断言覆盖）
+      const bgSamples = [[96, 96], [928, 96], [96, 928], [928, 928], [512, 40], [40, 512]].map(([x, y]) => {
+        const d = ctx.getImageData(x, y, 1, 1).data
+        return [d[0], d[1], d[2]]
+      })
+      const bgSpread = Math.max(...bgSamples.map(c => Math.max(...c))) - Math.min(...bgSamples.map(c => Math.min(...c)))
       out.push({
         id: preset.id,
         name: preset.name,
@@ -279,6 +286,8 @@ try {
         diagFirst,
         spans,
         arcProbeAlpha,
+        bgSamples,
+        bgSpread,
       })
     }
     return { webgl: P.isWebGl2Available(), items: out }
@@ -302,6 +311,7 @@ try {
     assert.ok(item.spans.y200[0] >= 6 && item.spans.y200[0] <= 14, `${item.id} y=200 左缘≈9（实测 ${item.spans.y200[0]}）`)
     assert.ok(item.spans.y10[0] >= 188 && item.spans.y10[0] <= 204, `${item.id} y=10 左缘≈196（实测 ${item.spans.y10[0]}）`)
     assert.equal(item.arcProbeAlpha, 0, `${item.id} (60,60) 在连续圆角外（alpha=${item.arcProbeAlpha}；旧超椭圆 n=5 此处在内）`)
+    assert.ok(item.bgSpread > 60, `${item.id} Paper mesh 背景色场有真实空间变化（背景采样 RGB 极差=${item.bgSpread}；单色/错位色场会被拒）`)
     const base64 = item.png.slice('data:image/png;base64,'.length)
     writeFileSync(path.join(previewDir, `${item.id}.png`), Buffer.from(base64, 'base64'))
     console.log(

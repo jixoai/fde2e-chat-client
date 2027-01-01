@@ -21,15 +21,23 @@ import {
   defaultObjectSizing,
 } from '@paper-design/shaders'
 import type { MeshGradientUniforms, StaticMeshGradientUniforms } from '@paper-design/shaders'
-/** 最小顶点着色器：与 @paper-design/shaders 的输出（v_objectUV）契约一致（正方形/对象 cover 情形） */
+/**
+ * Paper Shaders 对象模式顶点着色器的等价实现（仅取 `v_objectUV`）：
+ * 与 @paper-design/shaders/dist/vertex-shader.js 一致——gl_Position.xy*0.5 ∈ [-0.5,0.5]，
+ * 再乘 objectWorldScale（cover：u_resolution / max(res.x,res.y)），fragment 内 `uv += .5` 才回到 [0,1]。
+ * 之前误写成 `uv + 0.5`，fragment 再 +0.5 让色点坐标落在 [0.5,1.5] → mesh 色场错乱。
+ */
 const PAPER_VERTEX_SHADER = `#version 300 es
 precision mediump float;
 layout(location = 0) in vec4 a_position;
+uniform vec2 u_resolution;
 out vec2 v_objectUV;
 void main() {
   gl_Position = a_position;
   vec2 uv = gl_Position.xy * .5;
-  v_objectUV = uv + 0.5;
+  float boxSide = max(u_resolution.x, u_resolution.y);
+  vec2 objectWorldScale = u_resolution / max(boxSide, 1.0);
+  v_objectUV = uv * objectWorldScale;
 }
 `
 

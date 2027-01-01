@@ -58,9 +58,9 @@ import {
   validateGlass,
   type ValidationResult,
 } from './iconGen/validate.js'
-import { loadKubaiPath } from './iconGen/kubai.js'
+import { loadKubaiLayers, loadKubaiPath } from './iconGen/kubai.js'
 import { iconSpecHash, ICON_CACHE_PNG_SIZE, ICON_THUMB_SIZE, renderIconToPng } from './iconGen/glrender.js'
-import type { IconGlass, MiniAppIcon } from './iconGen/types.js'
+import type { IconGlass, IconLayer, MiniAppIcon } from './iconGen/types.js'
 import { utf8ByteLength } from './utf8.js'
 
 const str = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
@@ -1289,7 +1289,7 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
     name: 'miniapp_generate_icon',
     source: 'custom',
     description:
-      `按规格生成小程序图标并保存（Paper Shaders mesh 渐变背景 + 主体 path + 玻璃材质 → 渲染 PNG → 写库）。优先自己写 path（SVG path d 或 <svg> 文本）设计贴合应用语义的主体；kubai 图标只是可选的参考/兜底素材（不是必须）。参数 {id, base: {kind:"kubai",name} | {kind:"path",d,viewBox?} | {kind:"svg",text}, palette?: [from,to] (1..3 颜色), glass?: IconGlass}；kubai name 按需加载（kubai-icons line 图标）；校验：name 合法/已知、path≤16KB、颜色合法、层数≤16。返回 {ok:true,id,icon,pngBytes}（icon 摘要不含 png/thumb，结果 <8KB 可解析）或 {error:"E_VALIDATION"|"MINIAPP_NOT_FOUND",message}。`,
+      `按规格生成小程序图标并保存（Paper Shaders mesh 渐变背景 + 主体/分层 path + 玻璃材质 → 渲染 PNG → 写库）。优先自己写 path（SVG path d 或 <svg> 文本）设计贴合应用语义的主体；想要真正的液态玻璃层次感时用分层方案（多层 path 各自设玻璃材质，可先以 kubai duotone 分层作参考再自己改写，或用 miniapp_set_icon 直接传完整 layers 数组）。base 支持 {kind:"kubai",name}（line 线稿，单层）| {kind:"kubai-layers",name}（duotone 分层：底层半透明玻璃板 + 前景玻璃，2..4 层，自动按层设玻璃）| {kind:"path",d,viewBox?} | {kind:"svg",text}；kubai 只是可选参考/兜底素材（不是必须）。参数 {id, base, palette?: [from,to] (1..3 颜色), glass?: IconGlass}；校验：name 合法/已知、path≤16KB、颜色合法、层数≤16。返回 {ok:true,id,icon,pngBytes}（icon 摘要不含 png/thumb，结果 <8KB 可解析）或 {error:"E_VALIDATION"|"MINIAPP_NOT_FOUND",message}。`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -1297,7 +1297,7 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
         base: {
           type: 'object',
           properties: {
-            kind: { type: 'string', enum: ['kubai', 'path', 'svg'] },
+            kind: { type: 'string', enum: ['kubai', 'kubai-layers', 'path', 'svg'] },
             name: { type: 'string', maxLength: 64 },
             d: { type: 'string' },
             viewBox: { type: 'string' },
@@ -1325,11 +1325,23 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
       }
       const baseRec = base as Record<string, unknown>
       const kind = baseRec.kind
-      if (kind !== 'kubai' && kind !== 'path' && kind !== 'svg') {
-        return { error: 'E_VALIDATION', message: 'base.kind 必须是 kubai | path | svg' }
+      if (kind !== 'kubai' && kind !== 'kubai-layers' && kind !== 'path' && kind !== 'svg') {
+        return { error: 'E_VALIDATION', message: 'base.kind 必须是 kubai | kubai-layers | path | svg' }
       }
       let glyph: { d: string; viewBox: string; stroke?: string }
-      if (kind === 'kubai') {
+      let duotoneLayers: { layers: { id: string; mode: 'fill' | 'stroke'; strokeWidth?: number; back?: boolean; d: string }[]; viewBox: string } | null = null
+      if (kind === 'kubai-layers') {
+        const name = baseRec.name
+        if (!isValidKubaiName(name)) {
+          return { error: 'E_VALIDATION', message: 'base.name 必须是合法 kubai 图标名（小写字母/数字/连字符）' }
+        }
+        const loadedLayers = await loadKubaiLayers(name)
+        if (!loadedLayers) {
+          return { error: 'E_VALIDATION', message: `未找到 kubai 分层图标「${name}」` }
+        }
+        duotoneLayers = loadedLayers
+        glyph = { d: '', viewBox: loadedLayers.viewBox }
+      } else if (kind === 'kubai') {
         const name = baseRec.name
         if (!isValidKubaiName(name)) {
           return { error: 'E_VALIDATION', message: 'base.name 必须是合法 kubai 图标名（小写字母/数字/连字符）' }
@@ -1392,37 +1404,59 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
         const ch = (shift: number) => Math.round((((ca >> shift) & 255) * (1 - t)) + (((cb >> shift) & 255) * t))
         return `#${((ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).padStart(6, '0').toUpperCase()}`
       }
+      const bgLayer: IconLayer = {
+        id: 'bg',
+        kind: 'background',
+        fill: {
+          from,
+          to,
+          angle: 135,
+          mesh: [from, to, mixHex(from, '#FFFFFF', 0.45), mixHex(from, '#000000', 0.28), mixHex(to, '#000000', 0.22)],
+          meshDistortion: 0.55,
+          meshSwirl: 0.32,
+          meshGrainMixer: 0.1,
+          meshGrainOverlay: 0.04,
+          meshFrame: 2400,
+        },
+      }
+      const iconLayers: IconLayer[] = [bgLayer]
+      if (duotoneLayers) {
+        // kubai duotone 分层 → 多层液态玻璃：底层（back）半透明玻璃板 + 前景层玻璃
+        for (const layer of duotoneLayers.layers) {
+          const stroke = layer.mode === 'stroke'
+          const back = layer.back === true
+          const glassOverride = glassResult.value
+          iconLayers.push({
+            id: `kubai-${layer.id}`,
+            kind: 'path',
+            d: layer.d,
+            viewBox: duotoneLayers.viewBox,
+            ...(stroke
+              ? { stroke: glyphColor, strokeWidth: layer.strokeWidth ?? 1.25 }
+              : { fill: glyphColor }),
+            opacity: back ? 0.42 : 0.97,
+            glass: back
+              ? { specular: 1, shadow: 0.46, translucency: 0.72, blur: 0.42, refraction: 0.55, ...glassOverride }
+              : { specular: 1, shadow: 0.28, translucency: 0.12, blur: 0.1, refraction: 0.22, ...glassOverride },
+          })
+        }
+      } else {
+        iconLayers.push({
+          id: 'glyph',
+          kind: 'path',
+          d: glyph.d,
+          viewBox: glyph.viewBox,
+          stroke: glyphColor,
+          strokeWidth: 2,
+          opacity: 0.95,
+          glass,
+        })
+      }
       const icon: MiniAppIcon = {
         generator: 'vitro-web',
         version: 1,
         appearance: 'default',
-        layers: [
-          {
-            id: 'bg',
-            kind: 'background',
-            fill: {
-              from,
-              to,
-              angle: 135,
-              mesh: [from, to, mixHex(from, '#FFFFFF', 0.45), mixHex(from, '#000000', 0.28), mixHex(to, '#000000', 0.22)],
-              meshDistortion: 0.55,
-              meshSwirl: 0.32,
-              meshGrainMixer: 0.1,
-              meshGrainOverlay: 0.04,
-              meshFrame: 2400,
-            },
-          },
-          {
-            id: 'glyph',
-            kind: 'path',
-            d: glyph.d,
-            viewBox: glyph.viewBox,
-            stroke: glyphColor,
-            strokeWidth: 2,
-            opacity: 0.95,
-            glass,
-          },
-        ],
+        layers: iconLayers,
       }
       const checked = validateMiniAppIcon(icon)
       if (!checked.ok) {
