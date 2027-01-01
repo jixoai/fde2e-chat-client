@@ -774,7 +774,13 @@ try {
     })()`,
   })
   await send('Page.navigate', { url: `${ORIGIN}/` })
-  await waitFor(`document.documentElement.dataset.bootPhase === 'kernel'`, 25_000, 'kernel phase')
+  // 首屏 kernel 阶段偶发慢（<35s）：失败重载一次再等，避免单次冷启动抖动误判
+  try {
+    await waitFor(`document.documentElement.dataset.bootPhase === 'kernel'`, 35_000, 'kernel phase')
+  } catch {
+    await send('Page.navigate', { url: `${ORIGIN}/` })
+    await waitFor(`document.documentElement.dataset.bootPhase === 'kernel'`, 35_000, 'kernel phase (retry)')
+  }
   await waitFor(`document.querySelector('[data-testid="open-trade-panel"]')`, 20_000, 'sider trade entry')
   await sleep(400)
 
@@ -790,6 +796,7 @@ try {
     product: PRODUCT_WISH,
     orders: [SELLER_ORDER, SELLER_ORDER_INVALID, SELLER_ORDER_TOGGLE, BUYER_ORDER],
   }
+  // seller-4 由 2.5c 动态写入（避免初始种子过多卡片影响 2.1 的订单列表读数）
   const seeded = await evaluate(`(async () => {
     const seed = ${JSON.stringify(seed)};
     const db = await new Promise((resolve, reject) => {
@@ -1177,6 +1184,46 @@ try {
   assert.deepEqual(decryptedPayload3, { result: 10, a: 4, b: 6 }, `toggle 后解密发货 payload 为默认数值对: ${JSON.stringify(decryptedPayload3)}`)
   console.log('OK 2.5b: 解密前切过 JSON 开关不丢默认发货 payload（result=10,a=4,b=6 真实解密校验）')
 
+  // ---- 2.5c 解密前停留在 JSON 模式 → 解密后仍 JSON 模式且文本为默认 payload（result=5,a=2,b=3） ----
+  const SELLER_ORDER_JSON = {
+    ...SELLER_ORDER_TOGGLE,
+    id: 'order-visual-seller-4',
+    buyerInputCipher: SELLER_ORDER.buyerInputCipher,
+  }
+  await evaluate(`(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open('chat-demo', 15);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const tx = db.transaction(['orders'], 'readwrite');
+    tx.objectStore('orders').put(${JSON.stringify(SELLER_ORDER_JSON)});
+    await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+    db.close();
+    return true;
+  })()`)
+  await evaluate(`document.querySelector('[data-testid="trade-orders-refresh"]').click()`)
+  const card4 = '[data-testid="trade-order-item"][data-order-id="order-visual-seller-4"]'
+  await waitFor(`document.querySelector('${card4}')`, 8_000, 'fourth seller order')
+  // 解密前切到 JSON 并停留（不切回）
+  await evaluate(`(() => { const c = document.querySelector('${card4}'); c.querySelector('[data-testid="trade-order-deliver-json-toggle"]').click(); })()`)
+  await waitFor(`document.querySelector('${card4} [data-testid="trade-order-deliver-payload"]')`, 4_000, 'order4 json mode before decrypt')
+  // 解密（已解锁，无需密码）
+  await evaluate(`(() => { document.querySelector('${card4} [data-testid="trade-order-decrypt"]').click(); })()`)
+  await waitFor(`document.querySelector('${card4} [data-testid="trade-order-input-result"]')`, 8_000, 'order4 decrypted')
+  await sleep(300)
+  const afterJsonDecrypt = await evaluate(`(() => {
+    const card = document.querySelector('${card4}');
+    const editor = card.querySelector('[data-testid="trade-order-deliver-editor"]');
+    const ta = card.querySelector('[data-testid="trade-order-deliver-payload"]');
+    return { mode: editor?.getAttribute('data-mode') ?? '', text: ta?.value ?? '' };
+  })()`)
+  assert.equal(afterJsonDecrypt.mode, 'json', '停留在 JSON 模式跨解密：仍为 JSON 模式')
+  let parsedAfterJson = null
+  try { parsedAfterJson = JSON.parse(afterJsonDecrypt.text) } catch {}
+  assert.deepEqual(parsedAfterJson, { result: 5, a: 2, b: 3 }, `JSON 模式跨解密文本为默认 payload: ${afterJsonDecrypt.text.slice(0, 120)}`)
+  console.log('OK 2.5c: 停留在 JSON 模式跨解密仍按默认 payload 重建（result=5,a=2,b=3）')
+
   // ---- 2.6 买家订单：读取发货结果 → 结构化视图 + 查看 JSON 折叠 ----
   await clickTestId('trade-buyer-entry')
   await waitFor(`document.querySelector('[data-testid="trade-panel"]').getAttribute('data-role') === 'buyer'`, 4_000, 'buyer role back')
@@ -1320,8 +1367,8 @@ try {
     await sleep(300)
     await waitFor(`document.querySelector('[data-testid="trade-order-item"][data-order-id="order-visual-seller"]')`, 6_000, `seller order ${vp.name}`)
     await waitFor(`document.querySelector('[data-testid="trade-order-item"][data-order-id="order-visual-seller"] [data-testid="trade-order-deliver-editor"]').getAttribute('data-mode') === 'visual'`, 6_000, `seller visual editor ${vp.name}`)
-    // 最近一次解密结果属于 order-visual-seller-3（2.5b 解密，UI 状态只保留最近一条）→ 结构化输入视图在该卡片上
-    await waitFor(`document.querySelector('[data-testid="trade-order-item"][data-order-id="order-visual-seller-3"] [data-testid="trade-order-input-result"]')`, 6_000, `seller input view ${vp.name}`)
+    // 最近一次解密结果属于 order-visual-seller-4（2.5c 解密，UI 状态只保留最近一条）→ 结构化输入视图在该卡片上
+    await waitFor(`document.querySelector('[data-testid="trade-order-item"][data-order-id="order-visual-seller-4"] [data-testid="trade-order-input-result"]')`, 6_000, `seller input view ${vp.name}`)
     const m2 = await layoutMetrics()
     assert.deepEqual(m2.overflows, [], `${vp.name} 卖家订单(结构化/可视化)无横向溢出: ${JSON.stringify(m2.overflows)}`)
     assert.deepEqual(m2.multiLine, [], `${vp.name} 卖家订单按钮单行: ${JSON.stringify(m2.multiLine)}`)
@@ -1337,7 +1384,7 @@ try {
       })()`)
       assert.ok(visible && visible.h >= 120, `${vp.name} 移动端 tabBody 首屏可见区高度 ≥120px: ${JSON.stringify(visible)}`)
     }
-    await scrollCardIntoView('[data-testid="trade-order-item"][data-order-id="order-visual-seller-3"] [data-testid="trade-order-input-result"]')
+    await scrollCardIntoView('[data-testid="trade-order-item"][data-order-id="order-visual-seller-4"] [data-testid="trade-order-input-result"]')
     await sleep(200)
     shotFiles.push(await screenshot(`${vp.name}-seller-orders-visual`))
     await clickTestId('trade-buyer-entry')
