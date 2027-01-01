@@ -42,10 +42,13 @@ const BOOLEAN_OPTIONS: { value: 'true' | 'false'; label: string }[] = [
 export const OrderDataEditor = ({
   state,
   onChange,
+  onToggleMode,
   schemaFields = null,
 }: {
   state: DeliverEditorState
   onChange: (next: DeliverEditorState) => void
+  /** 切可视化/JSON 视图（父组件用独立回调避免把「切视图」误记为内容编辑） */
+  onToggleMode?: () => void
   schemaFields?: readonly SchemaField[] | null
 }) => {
   const labelMap = useMemo(() => schemaLabelMap(schemaFields), [schemaFields])
@@ -65,6 +68,10 @@ export const OrderDataEditor = ({
   }, [state.extras, state.order])
 
   const toggleJson = () => {
+    if (onToggleMode) {
+      onToggleMode()
+      return
+    }
     if (state.mode === 'visual') {
       onChange(switchDeliverToJson(state))
     } else {
@@ -192,6 +199,7 @@ export const OrderDataEditor = ({
                     {rowError ? (
                       <p
                         className={styles.fieldError}
+                        role="alert"
                         data-testid={`trade-order-deliver-field-error-${index}`}
                       >
                         {rowError}

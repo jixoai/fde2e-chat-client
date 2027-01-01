@@ -47,8 +47,16 @@ const MUTATIONS = {
     file: 'src/components/trade/orderDataModel.ts',
     apply: (text) =>
       text.replace(
-        "  return {\n    mode: 'visual',\n    fields: model.fields,\n    extras: model.extras,\n    order: model.order,\n    jsonText: '',\n    error: null,\n  }",
-        "  return {\n    mode: 'json',\n    fields: model.fields,\n    extras: model.extras,\n    order: model.order,\n    jsonText: JSON.stringify(payload ?? {}),\n    error: null,\n  }"
+        "  return {\n    mode: 'visual',\n    fields: model.fields,\n    extras: model.extras,\n    order: model.order,\n    jsonText: '',\n    error: null,\n    typeHints: {},\n  }",
+        "  return {\n    mode: 'json',\n    fields: model.fields,\n    extras: model.extras,\n    order: model.order,\n    jsonText: JSON.stringify(payload ?? {}),\n    error: null,\n    typeHints: {},\n  }"
+      ),
+  },
+  'toggle-counts-as-edit': {
+    file: 'src/components/trade/OrdersTab.tsx',
+    apply: (text) =>
+      text.replace(
+        '  const toggleDeliverMode = () => {\n    setDeliverState((state) =>',
+        '  const toggleDeliverMode = () => {\n    deliverTouchedRef.current = true\n    setDeliverState((state) =>'
       ),
   },
   'drop-extras': {
@@ -302,9 +310,14 @@ const { model, fmt, e2ee, tradeCrypto } = requireProbe(path.join(nodeOut, 'probe
   const arrJson = model.setDeliverJsonText(jsonState, '[1,2]')
   assert.equal(model.resolveDeliverSubmit(arrJson).ok, false, '顶层数组拒绝，要求对象')
   assert.ok(model.validateDeliverEditorState(arrJson))
-  // JSON 模式字段校验不绕过：重复键
-  const dupJson = model.setDeliverJsonText(jsonState, '{"result": "x"}')
-  assert.equal(model.resolveDeliverSubmit(dupJson).ok, true)
+  // JSON 模式字段校验不绕过：单键对象提交通过
+  const singleJson = model.setDeliverJsonText(jsonState, '{"result": "x"}')
+  assert.equal(model.resolveDeliverSubmit(singleJson).ok, true, '合法单键 JSON 可提交')
+  // 已知限制（与旧 JSON.parse 一致）：JSON 重复键后者覆盖，不阻止；仅在注释与设计中记录
+  const dupKeysJson = model.setDeliverJsonText(jsonState, '{"a": 1, "a": 2}')
+  const dupKeysResolved = model.resolveDeliverSubmit(dupKeysJson)
+  assert.equal(dupKeysResolved.ok, true, '重复键 JSON 按 JSON.parse 语义后者覆盖')
+  assert.deepEqual(dupKeysResolved.payload, { a: 2 }, '重复键后者覆盖（旧行为一致）')
   // 空文本 → 非法（与改造前 JSON.parse('') 抛错阻止发货的行为一致）
   const emptyJson = model.setDeliverJsonText(jsonState, '   ')
   const emptyResolved = model.resolveDeliverSubmit(emptyJson)
@@ -345,6 +358,28 @@ const { model, fmt, e2ee, tradeCrypto } = requireProbe(path.join(nodeOut, 'probe
   assert.equal(model.resolveDeliverSubmit(invalidFields).ok, false)
   const badNumber = model.patchDeliverField(state, 0, { type: 'number', value: 'oops' })
   assert.equal(model.resolveDeliverSubmit(badNumber).ok, false, '可视化非法数字阻止')
+  // 键首尾空白：校验阻止（避免 JSON→可视化 trim 后键被改写而往返不恒等）
+  const paddedKey = model.patchDeliverField(state, 0, { key: ' result ' })
+  assert.equal(model.resolveDeliverSubmit(paddedKey).ok, false, '键首尾空白阻止提交')
+  assert.ok(
+    model.validateDeliverFields([{ key: ' a ', type: 'string', value: 'x' }]).errors.some((e) => e.message.includes('空白')),
+    '首尾空白键有可读错误'
+  )
+  // result 主结果优先成卡片行（其余键保持原键序）
+  const orderedView = model.parseOrderDataView({ wish: 'hi', result: 5, play: 'dlt' })
+  assert.deepEqual(
+    orderedView.children.map((c) => c.key),
+    ['result', 'wish', 'play'],
+    'result 主结果优先'
+  )
+  // 非法数字 → 切 JSON → 切回：类型按 typeHints 还原，提交仍被阻止（不静默降级为文本）
+  const badNumState = model.patchDeliverField(state, 0, { type: 'number', value: 'abc' })
+  const badNumJson = model.switchDeliverToJson(badNumState)
+  assert.ok(badNumJson.jsonText.includes('"result": "abc"'), '切 JSON 保留字符串供编辑')
+  assert.equal(badNumJson.typeHints.result, 'number', '记录非法数字行类型提示')
+  const badNumBack = model.switchDeliverToVisual(badNumJson)
+  assert.equal(badNumBack.fields[0].type, 'number', '切回可视化还原为数字类型')
+  assert.equal(model.resolveDeliverSubmit(badNumBack).ok, false, '切回后仍阻止非法数字提交')
   // toggle
   assert.equal(model.toggleDeliverEditorMode(state).mode, 'json')
   assert.equal(model.toggleDeliverEditorMode(model.switchDeliverToJson(state)).mode, 'visual')
@@ -429,6 +464,14 @@ const SELLER_ORDER_INVALID = {
   createdAt: '2027-01-01T10:02:00.000Z',
   paidAt: '2027-01-01T10:03:00.000Z',
   updatedAt: '2027-01-01T10:03:00.000Z',
+}
+const SELLER_ORDER_TOGGLE = {
+  ...SELLER_ORDER,
+  id: 'order-visual-seller-3',
+  buyerInputCipher: await tradeCrypto.encryptEnvelope(goodsPair.publicKeyEnc, { a: 4, b: 6 }),
+  createdAt: '2027-01-01T10:04:00.000Z',
+  paidAt: '2027-01-01T10:05:00.000Z',
+  updatedAt: '2027-01-01T10:05:00.000Z',
 }
 const WISH_DELIVERY = {
   wish: '希望大乐透中一次，祝我好运',
@@ -745,7 +788,7 @@ try {
       updatedAt: Date.now(),
     },
     product: PRODUCT_WISH,
-    orders: [SELLER_ORDER, SELLER_ORDER_INVALID, BUYER_ORDER],
+    orders: [SELLER_ORDER, SELLER_ORDER_INVALID, SELLER_ORDER_TOGGLE, BUYER_ORDER],
   }
   const seeded = await evaluate(`(async () => {
     const seed = ${JSON.stringify(seed)};
@@ -898,6 +941,8 @@ try {
   await setInCard(sCard, 'trade-order-deliver-value-4', 'abc')
   assert.equal(await clickInCard(sCard, 'trade-order-deliver'), true, 'deliver click (invalid)')
   await waitFor(`Boolean(document.querySelector('${sCard} [data-testid="trade-order-deliver-field-error-4"]'))`, 4_000, 'inline number error')
+  const rowErrorRole = await evaluate(`document.querySelector('${sCard} [data-testid="trade-order-deliver-field-error-4"]')?.getAttribute('role') ?? ''`)
+  assert.equal(rowErrorRole, 'alert', '行级错误 role=alert')
   const cardError = await evaluate(`document.querySelector('${sCard} [data-testid="trade-order-error"]')?.textContent ?? ''`)
   assert.ok(cardError.includes('数字'), `可视化非法数字阻止发货并显示可读错误: ${cardError}`)
   assert.equal(
@@ -907,6 +952,9 @@ try {
   )
   await setInCard(sCard, 'trade-order-deliver-value-4', '7')
   await sleep(150)
+  // 改回合法后卡片级陈旧错误应被清除（编辑即清错）
+  const staleError = await evaluate(`document.querySelector('${sCard} [data-testid="trade-order-error"]')?.textContent ?? ''`)
+  assert.equal(staleError, '', `字段编辑后卡片级陈旧错误清除: ${staleError}`)
 
   // 发货
   assert.equal(await clickInCard(sCard, 'trade-order-deliver'), true, 'deliver click')
@@ -974,6 +1022,8 @@ try {
   assert.ok(dupErr.includes('重复'), `重复键行级错误可读: ${dupErr}`)
   await setInCard(sCard, 'trade-order-deliver-key-3', 'note')
   await sleep(150)
+  const dupErrCleared = await evaluate(`Boolean(document.querySelector('${sCard} [data-testid="trade-order-deliver-field-error-3"]')) || Boolean(document.querySelector('${sCard} [data-testid="trade-order-error"]'))`)
+  assert.equal(dupErrCleared, false, '键改回合法后行级/卡片错误均清除')
   console.log('OK 2.3c: 重复键阻止断言通过')
 
   // ---- 2.4 高级 JSON 双向：嵌套数组/对象 → extras 摘要 → 切回 JSON 往返保留 ----
@@ -1074,6 +1124,59 @@ try {
   shotFiles.push(await screenshot('06-seller-invalid-json-blocked'))
   console.log('OK 2.5: 非法 JSON 阻止发货/文本保留断言通过')
 
+  // ---- 2.5b 解密前切过「高级：JSON」开关（开/关各一次）→ 解密后仍按默认 payload 重建（{result:10,a:4,b:6}） ----
+  const card3 = '[data-testid="trade-order-item"][data-order-id="order-visual-seller-3"]'
+  await waitFor(`document.querySelector('${card3}')`, 4_000, 'third seller order')
+  // 仅切换视图（开 → 关），不编辑内容
+  await evaluate(`(() => { const c = document.querySelector('${card3}'); c.querySelector('[data-testid="trade-order-deliver-json-toggle"]').click(); })()`)
+  await waitFor(`document.querySelector('${card3} [data-testid="trade-order-deliver-payload"]')`, 4_000, 'order3 json mode (toggle only)')
+  await evaluate(`(() => { const c = document.querySelector('${card3}'); c.querySelector('[data-testid="trade-order-deliver-json-toggle"]').click(); })()`)
+  await waitFor(`document.querySelector('${card3} [data-testid="trade-order-deliver-editor"]').getAttribute('data-mode') === 'visual'`, 4_000, 'order3 back visual')
+  // 解密（已解锁，无需密码）
+  await evaluate(`(() => { document.querySelector('${card3} [data-testid="trade-order-decrypt"]').click(); })()`)
+  await waitFor(`document.querySelector('${card3} [data-testid="trade-order-input-result"]')`, 8_000, 'order3 decrypted')
+  await sleep(250)
+  const afterToggleDecrypt = await evaluate(`(() => {
+    const card = document.querySelector('${card3}');
+    const editor = card.querySelector('[data-testid="trade-order-deliver-editor"]');
+    const fields = [...editor.querySelectorAll('[data-testid^="trade-order-deliver-field-"][data-field-key]')].map((el) => {
+      const idx = el.getAttribute('data-testid').split('-').pop();
+      const valEl = el.querySelector('[data-testid="trade-order-deliver-value-' + idx + '"]');
+      return { key: el.getAttribute('data-field-key'), type: el.getAttribute('data-field-type'), value: valEl?.value ?? valEl?.textContent ?? '' };
+    });
+    return { editorMode: editor.getAttribute('data-mode'), fields };
+  })()`)
+  assert.equal(afterToggleDecrypt.editorMode, 'visual', '只切视图后解密：仍为可视化模式')
+  assert.deepEqual(
+    afterToggleDecrypt.fields.map((f) => `${f.key}=${f.value}`),
+    ['result=10', 'a=4', 'b=6'],
+    `解密前切过 JSON 开关仍按默认 payload 重建: ${JSON.stringify(afterToggleDecrypt.fields)}`
+  )
+  assert.equal(afterToggleDecrypt.fields[0].type, 'number', '默认 result 类型为数字')
+  // 发货并解密校验真实 payload 为 {result:10,a:4,b:6}
+  await evaluate(`(() => { document.querySelector('${card3} [data-testid="trade-order-deliver"]').click(); })()`)
+  await waitFor(`document.querySelector('${card3}')?.getAttribute('data-order-status') === 'delivered'`, 12_000, 'order3 delivered')
+  await sleep(400)
+  const savedCipher3 = await evaluate(`(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open('chat-demo', 15);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const tx = db.transaction(['orders'], 'readonly');
+    const order = await new Promise((resolve, reject) => {
+      const r = tx.objectStore('orders').get('order-visual-seller-3');
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+    db.close();
+    return order?.deliveryCipher ?? null;
+  })()`)
+  assert.ok(savedCipher3, 'toggle 订单已写入 deliveryCipher')
+  const decryptedPayload3 = await tradeCrypto.decryptEnvelope(buyerPair.kemSecretKey, savedCipher3)
+  assert.deepEqual(decryptedPayload3, { result: 10, a: 4, b: 6 }, `toggle 后解密发货 payload 为默认数值对: ${JSON.stringify(decryptedPayload3)}`)
+  console.log('OK 2.5b: 解密前切过 JSON 开关不丢默认发货 payload（result=10,a=4,b=6 真实解密校验）')
+
   // ---- 2.6 买家订单：读取发货结果 → 结构化视图 + 查看 JSON 折叠 ----
   await clickTestId('trade-buyer-entry')
   await waitFor(`document.querySelector('[data-testid="trade-panel"]').getAttribute('data-role') === 'buyer'`, 4_000, 'buyer role back')
@@ -1169,7 +1272,9 @@ try {
       for (const el of panel.querySelectorAll('button:not([disabled]), input:not([type="checkbox"]), select, textarea')) {
         const r = el.getBoundingClientRect();
         if (r.width === 0 || r.height === 0) continue;
-        if (r.height < 43.5) small.push((el.getAttribute('data-testid') || el.tagName) + ':' + Math.round(r.height));
+        if (r.width < 43.5 || r.height < 43.5) {
+          small.push((el.getAttribute('data-testid') || el.tagName) + ':' + Math.round(r.width) + 'x' + Math.round(r.height));
+        }
       }
       return small;
     })()`)
@@ -1215,16 +1320,24 @@ try {
     await sleep(300)
     await waitFor(`document.querySelector('[data-testid="trade-order-item"][data-order-id="order-visual-seller"]')`, 6_000, `seller order ${vp.name}`)
     await waitFor(`document.querySelector('[data-testid="trade-order-item"][data-order-id="order-visual-seller"] [data-testid="trade-order-deliver-editor"]').getAttribute('data-mode') === 'visual'`, 6_000, `seller visual editor ${vp.name}`)
-    // 最近一次解密结果属于 order-visual-seller-2（UI 状态只保留最近一条）→ 结构化输入视图在该卡片上
-    await waitFor(`document.querySelector('[data-testid="trade-order-item"][data-order-id="order-visual-seller-2"] [data-testid="trade-order-input-result"]')`, 6_000, `seller input view ${vp.name}`)
+    // 最近一次解密结果属于 order-visual-seller-3（2.5b 解密，UI 状态只保留最近一条）→ 结构化输入视图在该卡片上
+    await waitFor(`document.querySelector('[data-testid="trade-order-item"][data-order-id="order-visual-seller-3"] [data-testid="trade-order-input-result"]')`, 6_000, `seller input view ${vp.name}`)
     const m2 = await layoutMetrics()
     assert.deepEqual(m2.overflows, [], `${vp.name} 卖家订单(结构化/可视化)无横向溢出: ${JSON.stringify(m2.overflows)}`)
     assert.deepEqual(m2.multiLine, [], `${vp.name} 卖家订单按钮单行: ${JSON.stringify(m2.multiLine)}`)
     if (vp.mobile) {
       const touch = await touchMetrics()
       assert.deepEqual(touch, [], `${vp.name} 卖家订单移动端触控热区 ≥44px: ${JSON.stringify(touch)}`)
+      // 首屏可见区：移动端 tabBody 滚动容器高度需 ≥120px（摘要卡不把订单内容挤到只剩细缝）
+      const visible = await evaluate(`(() => {
+        const scroller = document.querySelector('[class*="tabBody"]');
+        if (!scroller) return null;
+        const r = scroller.getBoundingClientRect();
+        return { h: Math.round(r.height), top: Math.round(r.top), vh: window.innerHeight };
+      })()`)
+      assert.ok(visible && visible.h >= 120, `${vp.name} 移动端 tabBody 首屏可见区高度 ≥120px: ${JSON.stringify(visible)}`)
     }
-    await scrollCardIntoView('[data-testid="trade-order-item"][data-order-id="order-visual-seller-2"] [data-testid="trade-order-input-result"]')
+    await scrollCardIntoView('[data-testid="trade-order-item"][data-order-id="order-visual-seller-3"] [data-testid="trade-order-input-result"]')
     await sleep(200)
     shotFiles.push(await screenshot(`${vp.name}-seller-orders-visual`))
     await clickTestId('trade-buyer-entry')
