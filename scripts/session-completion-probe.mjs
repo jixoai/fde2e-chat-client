@@ -849,6 +849,9 @@ try {
   await sleep(150)
   assert.equal((await completionState()).open, true, '#foo 触发')
   // 光标移离 #（真实键盘方向键）：caret 4 → 2 处于查询词中间、→ 0 在 # 之前，均不触发
+  // 先确保 caret 稳定在 4（React 重渲染后浏览器可能把选区拨回 0）：重设选区并等一拍
+  await evaluate(`(() => { const ta = document.querySelector('textarea'); ta.focus(); ta.setSelectionRange(4, 4); return ta.selectionStart; })()`)
+  await sleep(100)
   for (let i = 0; i < 2; i += 1) {
     await key('ArrowLeft', 'ArrowLeft', 37)
     await sleep(120)
