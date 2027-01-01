@@ -1,13 +1,14 @@
 /**
  * WebGL2 GLSL ES 3.00 源码：矢量层玻璃合成 + squircle 蒙版。
  *
- * 玻璃公式参考 Liquid Composer（MIT，Copyright (c) 2026 Eddu，https://github.com/frontedu/liquid-composer）
+ * 玻璃公式与高光表参考 Liquid Composer（MIT，Copyright (c) 2026 Eddu，https://github.com/frontedu/liquid-composer）
  * 的 `src/engine/shaders/liquidGlass.frag.glsl` 与 `src/engine/glassContract.ts`：
- * - `glassHL` 高光带 / `GLYPH_HIGHLIGHTS` 参数表（上/下高光 + 深色边缘）；
+ * - `glassHL` 高光带 / `GLYPH_HIGHLIGHTS` 参数表（上/下高光 + 侧边深色边缘；bias 按 1/bias-2 编码）；
  * - 折射 `dispUV = nIn · strength · (1 − sqrt(1 − u²)) · inner`（u = 1 − d/height）；
- * - 半透明 `A = alpha·v²(3−2v)`、`v = 1 − T·tY` 与 premultiply 合成；
- * - sRGB 工作空间（与 Icon Composer 一致），边缘用 SDF 解析抗锯齿。
+ * - 半透明 `A = alpha·v²(3−2v)`、`v = 1 − T·tY`（tY 为层内容框内垂直位置）与 premultiply 合成；
+ * - 图标板「chiclet」边缘高光：距离 10/40px 两档 × 角度衰减（顶亮/底弱亮/左右暗边），`level = t / (1 + (1−t)(1/bias−2))`。
  * Squircle 轮廓与连续圆角思路来自 Vitro（MIT，`ConcentricRing.swift`：1024 画布 corner radius 266.24）。
+ * sRGB 工作空间（与 Icon Composer 一致），边缘用精确 SDF 解析抗锯齿。
  */
 export const VERTEX_SHADER = `#version 300 es
 precision highp float;
@@ -19,7 +20,7 @@ void main() {
 }
 `
 
-/** 单层玻璃/矢量合成：把 shape（带 SDF）叠到已累积画布上，输出不透明 RGB。 */
+/** 单层玻璃/矢量合成：把 shape（带精确 SDF）叠到已累积画布上，输出 premultiplied RGBA。 */
 export const LAYER_SHADER = `#version 300 es
 precision highp float;
 precision highp int;
@@ -29,34 +30,38 @@ out vec4 fragColor;
 
 uniform sampler2D uAccum;
 uniform sampler2D uShape;
-uniform sampler2D uSdf;
-uniform vec2 uSize;
-uniform float uSdfRange; // decoded px range: (v-0.5)*2*uSdfRange
-uniform float uGlassAmount;      // 0 = 普通覆盖, 1 = 玻璃层
-uniform float uSpecular;         // 0..1
-uniform float uShadow;           // 0..1
-uniform float uTranslucency;     // 0..1
-uniform float uBlur;             // 0..1
-uniform float uRefraction;       // 0..1
-uniform float uOpacity;          // 0..1
+uniform sampler2D uSdf;      // R16F：signed distance（1024 画布像素单位；+ 在形状内）
+uniform vec2 uSize;          // 渲染尺寸 px
+uniform float uSdfScale;     // 画布像素 → 渲染像素（size / 1024）
+uniform float uSdfTexel;     // 每个 SDF 纹素的 uv 步长（1 / grid）
+uniform float uGlassAmount;  // 0 = 普通覆盖, 1 = 玻璃层
+uniform float uSpecular;     // 0..1
+uniform float uShadow;       // 0..1
+uniform float uTranslucency; // 0..1
+uniform float uBlur;         // 0..1
+uniform float uRefraction;   // 0..1
+uniform float uOpacity;      // 0..1
+uniform vec4 uFrame;         // 内容包围框 (x0, y0, w, h)（uv，y 向下）
 uniform float uShadowRadiusPx;
 uniform float uShadowOffsetYPx;
 uniform float uRefractionHeightPx;
 uniform float uRefractionStrengthPx;
 uniform float uBlurRadiusPx;
+uniform vec3 uTint;          // 玻璃着色（可选）
+uniform float uTintAmount;   // 0..1
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+const vec2 LIGHT = vec2(-0.22, -0.975); // 指向光源（y 向下坐标系：上方略偏左）
 
 // Icon Composer 27 高光表（Liquid Composer glassContract.ts GLYPH_HIGHLIGHTS，MIT）
-// (height px, inset px, cos spread, bias amount, curvature, lightX, lightY, opacity, dark)
+// 距离 px（1024 画布）、inset px、cos(spread)、bias 编码（1/bias - 2）、curvature、方向、深色标记
 const float HL_HEIGHT[6] = float[6](4.0, 16.0, 4.0, 16.0, 4.0, 4.0);
 const float HL_INSET[6]  = float[6](0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-const float HL_SPREAD[6] = float[6](0.0, 0.284, 0.0, 0.284, 0.0, 0.0);
-const float HL_BIAS[6]   = float[6](0.5, 0.08, 0.5, 0.08, 0.2, 0.2);
+const float HL_SPREAD[6] = float[6](0.0, 0.5, 0.0, 0.5, 0.0, 0.0);
+const float HL_BIAS[6]   = float[6](0.0, 10.5, 0.0, 10.5, 3.0, 3.0);
 const float HL_CURV[6]   = float[6](0.75, 1.0, 0.75, 1.0, 0.75, 0.75);
-const vec2  HL_L[6]      = vec2[6](vec2(0.0, 1.0), vec2(0.0, 1.0), vec2(0.0, -1.0), vec2(0.0, -1.0), vec2(1.0, 0.0), vec2(-1.0, 0.0));
+const vec2  HL_L[6]      = vec2[6](vec2(0.0, -1.0), vec2(0.0, -1.0), vec2(0.0, 1.0), vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(-1.0, 0.0));
 const float HL_OPACITY[6]= float[6](1.0, 1.0, 1.0, 1.0, 1.0, 1.0);
-const float HL_DARK[6]   = float[6](0.0, 0.0, 0.0, 0.0, 1.0, 1.0);
 
 // d in px (+ inside); returns highlight amount (0..1)
 float glassHL(float d, vec2 nOut, float height, float inset, float spreadCos, float bias, float curvature, vec2 L, float opacity, float aa) {
@@ -69,101 +74,149 @@ float glassHL(float d, vec2 nOut, float height, float inset, float spreadCos, fl
 }
 
 float sdfAt(vec2 uv) {
-  return (texture(uSdf, uv).r - 0.5) * 2.0 * uSdfRange; // px, + inside
+  return texture(uSdf, clamp(uv, vec2(0.0), vec2(1.0))).r * uSdfScale;
 }
 
 void main() {
-  vec4 accumTex = texture(uAccum, vUv);
-  vec3 accum = accumTex.rgb;
-  float accumA = accumTex.a;
+  vec4 accum = texture(uAccum, vUv);
+  float accumA = accum.a;
   vec4 shape = texture(uShape, vUv);
-  float alpha = shape.a;
-  float dpx = sdfAt(vUv);
-  float px = 1.0 / uSize.x;
-  vec2 g = vec2(sdfAt(vUv + vec2(px, 0.0)) - sdfAt(vUv - vec2(px, 0.0)),
-                sdfAt(vUv + vec2(0.0, px)) - sdfAt(vUv - vec2(0.0, px)));
-  vec2 grad = g * 0.5;
-  float glen = length(grad);
-  vec2 nOut = glen > 1e-5 ? -grad / glen : vec2(0.0, -1.0);
-  float aa = 1.0;
-  float cov = clamp(dpx / aa + 0.5, 0.0, 1.0);
+  vec3 shapeCol = shape.rgb;
+  float shapeA = shape.a;
 
   if (uGlassAmount <= 0.001) {
-    // 普通覆盖（含已栅格化的渐变/描边）
-    float a = alpha * uOpacity;
-    vec3 c = mix(accum, shape.rgb, a);
+    // 普通覆盖（含已栅格化的背景/渐变/描边）：premultiplied over
+    float a = shapeA * uOpacity;
+    vec3 outPrem = shapeCol * a + accum.rgb * (1.0 - a);
     float outA = a + accumA * (1.0 - a);
-    fragColor = vec4(c, outA);
+    fragColor = vec4(clamp(outPrem, 0.0, 1.0), clamp(outA, 0.0, 1.0));
     return;
   }
 
-  // ---- 1) 阴影：把 SDF 向下偏移采样，形状外侧衰减 ----
-  vec2 suv = vUv - vec2(0.0, -uShadowOffsetYPx / uSize.y);
-  float dShadow = sdfAt(suv);
-  float outside = 1.0 - clamp(dShadow / aa + 0.5, 0.0, 1.0);
-  float shadowFall = 1.0 - smoothstep(0.0, uShadowRadiusPx, max(dShadow, 0.0));
-  float shadowA = uShadow * 0.55 * outside * shadowFall;
-  vec3 bg = accum * (1.0 - shadowA);
+  vec2 px = vec2(1.0 / uSize.x, 1.0 / uSize.y);
+  float d0 = sdfAt(vUv);
+  // 精确 SDF 的梯度（跨 1 个 SDF 纹素做中心差分）
+  float texelPx = max(uSdfTexel * uSize.x, 1e-4);
+  vec2 grad = vec2(
+    sdfAt(vUv + vec2(uSdfTexel, 0.0)) - sdfAt(vUv - vec2(uSdfTexel, 0.0)),
+    sdfAt(vUv + vec2(0.0, uSdfTexel)) - sdfAt(vUv - vec2(0.0, uSdfTexel))
+  ) / (2.0 * texelPx);
+  float glen = length(grad);
+  vec2 nOut = glen > 1e-4 ? -grad / glen : vec2(0.0, -1.0);
+  float aa = max(1.0, texelPx);
+  float cov = clamp(d0 / aa + 0.5, 0.0, 1.0);
+  float alpha = shapeA;
 
-  // ---- 2) 折射 + 模糊：采样下方内容 ----
-  vec2 disp = vec2(0.0);
-  if (uRefraction > 0.001) {
-    float u = 1.0 - clamp(dpx / uRefractionHeightPx, 0.0, 1.0);
-    disp = (-nOut) * (uRefractionStrengthPx / uSize.x) * (1.0 - sqrt(max(1.0 - u * u, 0.0)));
-  }
-  if (uBlur > 0.001) {
-    float r = uBlurRadiusPx * uBlur / uSize.x;
-    vec3 blur = vec3(0.0);
-    float wsum = 0.0;
-    for (int i = -2; i <= 2; i++) {
-      for (int j = -2; j <= 2; j++) {
-        vec2 o = vec2(float(i), float(j)) * r / 2.0;
-        float w = exp(-2.0 * (float(i * i + j * j)) / 6.0);
-        blur += texture(uAccum, clamp(vUv + disp + o, 0.001, 0.999)).rgb * w;
-        wsum += w;
-      }
+  // 累积缓冲（premultiplied）→ straight 背景色（未压暗的玻璃下方原始内容）
+  vec3 bgRaw = accum.rgb / max(accumA, 1e-4);
+
+  // ---- 1) 玻璃层投影：把轮廓下移后取形状外侧，落在 bg 上只压暗外侧（不压形状内部）----
+  float shadowOff = uShadowOffsetYPx * px.y;
+  float dSh = sdfAt(vUv - vec2(0.0, shadowOff));
+  float shadowMask = clamp(1.0 + dSh / max(uShadowRadiusPx, 1e-3), 0.0, 1.0);
+  shadowMask *= clamp(1.0 - dSh / max(aa * 1.5, 1.0), 0.0, 1.0);
+  float shadowA = clamp(uShadow * 0.7 * shadowMask, 0.0, 1.0);
+  float keepBg = 1.0 - shadowA;
+  vec3 bg = bgRaw * keepBg;
+
+  // ---- 2) 折射 + 磨砂：采样玻璃层下方的已绘制内容 ----
+  if (uRefraction > 0.001 || uBlur > 0.001) {
+    vec2 disp = vec2(0.0);
+    if (uRefraction > 0.001) {
+      float h = max(uRefractionHeightPx, 1e-3);
+      float u = 1.0 - clamp(d0 / h, 0.0, 1.0);
+      float inner = clamp((h - d0) / max(aa, 1e-3) + 0.5, 0.0, 1.0);
+      disp = (-nOut) * (uRefractionStrengthPx / uSize.x) * (1.0 - sqrt(max(1.0 - u * u, 0.0))) * inner;
     }
-    bg = mix(bg, blur / wsum, clamp(uBlur * 2.0, 0.0, 1.0));
-  } else if (uRefraction > 0.001) {
-    bg = texture(uAccum, clamp(vUv + disp, 0.001, 0.999)).rgb;
+    vec2 baseUv = clamp(vUv + disp, vec2(0.001), vec2(0.999));
+    vec3 sampledBg;
+    if (uBlur > 0.001) {
+      float r = (uBlurRadiusPx * uBlur) / uSize.x;
+      vec3 acc = vec3(0.0);
+      float wsum = 0.0;
+      for (int i = -2; i <= 2; i++) {
+        for (int j = -2; j <= 2; j++) {
+          vec2 off = vec2(float(i), float(j)) * r * 0.5;
+          float w = exp(-2.0 * float(i * i + j * j) / 6.0);
+          vec4 s = texture(uAccum, clamp(baseUv + off, vec2(0.001), vec2(0.999)));
+          acc += (s.rgb / max(s.a, 1e-4)) * w;
+          wsum += w;
+        }
+      }
+      sampledBg = (acc / wsum) * keepBg;
+    } else {
+      vec4 s = texture(uAccum, baseUv);
+      sampledBg = (s.rgb / max(s.a, 1e-4)) * keepBg;
+    }
+    bg = sampledBg;
   }
 
-  // ---- 3) 半透明 + 形状覆盖（Liquid Composer 公式，sRGB） ----
-  float tY = clamp(vUv.y, 0.0, 1.0); // 0 = top, 1 = bottom
+  // ---- 3) 半透明 + 形状覆盖（内容框顶部 → 底部渐隐，Liquid Composer 公式）----
+  // 玻璃层自身着色按「形状覆盖 cov」铺底：完全透明玻璃（fill 不填/高 translucency）也保留玻璃体积与背光，
+  // 再做内容层半透明叠加（Liquid Composer 的 A = alpha·v²(3−2v)）。
+  float tY = clamp((vUv.y - uFrame.y) / max(uFrame.w, 1e-4), 0.0, 1.0);
   float T = uTranslucency * 0.85;
-  float v = clamp(1.0 - T * tY, 0.0, 1.0);
-  float A = alpha * uOpacity * v * v * (3.0 - 2.0 * v);
+  float vv = clamp(1.0 - T * tY, 0.0, 1.0);
+  float A = alpha * uOpacity * vv * vv * (3.0 - 2.0 * vv);
   float aOut = A + (1.0 - A) * cov;
-  vec3 c = (shape.rgb * A + bg * cov * (1.0 - A)) / max(aOut, 1e-4);
+  vec3 c = (shapeCol * A + bg * cov * (1.0 - A)) / max(aOut, 1e-4);
 
-  // ---- 4) 高光 + 深色边缘（glassHL） ----
-  if (uSpecular > 0.001) {
+  // ---- 4) 玻璃倒角：内缘高光、暗侧内阴影、顶部柔光、Icon Composer 细边高光 ----
+  if (uSpecular > 0.001 && cov > 0.001) {
+    float dl = dot(nOut, LIGHT);
+    float scale = uSize.x / 1024.0;
+    float rimW = max(1.0, 0.013 * uSize.x);
+    float rimBand = smoothstep(0.0, max(1.0, aa), d0) * (1.0 - smoothstep(rimW * 0.35, rimW, d0));
+    float topLit = smoothstep(-0.2, 0.85, dl);
+    vec3 bgTint = clamp(mix(vec3(dot(bg, LUMA)), bg, 1.9) * 1.06 + 0.14, 0.0, 1.0);
+    vec3 rimCol = mix(vec3(1.0), bgTint, 0.32);
+    rimCol = mix(rimCol, uTint, uTintAmount * 0.7);
+    c += rimCol * rimBand * mix(0.30, 1.0, topLit) * uSpecular;
+
+    // 玻璃厚度内阴影（暗侧/底侧，宽而柔）
+    float thickW = max(2.0, 0.055 * uSize.x);
+    float inBand = smoothstep(0.0, max(2.0, aa), d0) * (1.0 - smoothstep(thickW * 0.4, thickW, d0));
+    float shSide = smoothstep(0.25, -0.75, dl);
+    c *= 1.0 - 0.42 * inBand * shSide * uSpecular;
+
+    // 顶部柔和穹顶高光 + 左上斜向镜面反光带（玻璃板体积感）
+    vec2 center = uFrame.xy + uFrame.zw * 0.5;
+    float halfW = max(uFrame.z, uFrame.w) * 0.5;
+    vec2 litP = center + vec2(LIGHT.x * halfW * 0.7, LIGHT.y * halfW * 0.8);
+    float domeDist = length((vUv - litP) / max(halfW, 1e-4));
+    float dome = clamp(1.0 - domeDist * 0.58, 0.0, 1.0);
+    dome = dome * dome * (3.0 - 2.0 * dome);
+    c += vec3(1.0) * dome * 0.22 * uSpecular * cov;
+    vec2 q = (vUv - uFrame.xy) / max(uFrame.zw, vec2(1e-4));
+    float streak = smoothstep(0.42, 0.0, abs(q.y - q.x * 0.42 - 0.16)) * smoothstep(0.95, 0.55, q.x);
+    c += vec3(1.0) * streak * 0.14 * uSpecular * cov;
+
+    // Icon Composer 细边高光 + 侧边深色边缘（宽度随图标尺寸等比缩放）
     float norm = max(abs(nOut.x) + abs(nOut.y), 1.0);
     float aaHL = 0.833 * norm;
-    vec3 hlCol = vec3(1.0);
-    // 深色边缘（下侧）：先乘性压暗
     for (int i = 4; i < 6; i++) {
-      float amt = glassHL(dpx, nOut, HL_HEIGHT[i], HL_INSET[i], HL_SPREAD[i], HL_BIAS[i], HL_CURV[i], HL_L[i], HL_OPACITY[i], aaHL);
-      vec3 dk = vec3(0.18, 0.2, 0.26);
-      c = mix(c, dk, clamp(amt * uSpecular * 0.5, 0.0, 1.0));
+      float hgt = HL_HEIGHT[i] * scale;
+      float amt = glassHL(d0, nOut, hgt, HL_INSET[i] * scale, HL_SPREAD[i], HL_BIAS[i], HL_CURV[i], HL_L[i], HL_OPACITY[i], aaHL);
+      c = mix(c, vec3(0.14, 0.16, 0.21), clamp(amt * uSpecular * 0.5, 0.0, 1.0));
     }
-    // 高光（上/下边缘）
     for (int i = 0; i < 4; i++) {
-      float amt = glassHL(dpx, nOut, HL_HEIGHT[i], HL_INSET[i], HL_SPREAD[i], HL_BIAS[i], HL_CURV[i], HL_L[i], HL_OPACITY[i], aaHL);
-      c = mix(c, hlCol, clamp(amt * uSpecular * 0.9, 0.0, 1.0));
+      float hgt = HL_HEIGHT[i] * scale;
+      float amt = glassHL(d0, nOut, hgt, HL_INSET[i] * scale, HL_SPREAD[i], HL_BIAS[i], HL_CURV[i], HL_L[i], HL_OPACITY[i], aaHL);
+      c = mix(c, vec3(1.0), clamp(amt * uSpecular * 0.85, 0.0, 1.0));
     }
   }
 
-  // 合成到累积（premultiplied over）
+  // ---- 5) 合成回累积缓冲（premultiplied）+ 投影暗化背景 ----
   float outA = aOut + accumA * (1.0 - aOut);
-  vec3 outC = c * aOut + bg * (1.0 - aOut);
-  fragColor = vec4(clamp(outC, 0.0, 1.0), clamp(outA, 0.0, 1.0));
+  vec3 outPrem = c * aOut + accum.rgb * keepBg * (1.0 - aOut);
+  fragColor = vec4(clamp(outPrem, 0.0, 1.0), clamp(outA, 0.0, 1.0));
 }
 `
 
-/** 最终 squircle 蒙版 + 图标板边缘高光/暗边（Vitro / Liquid Composer 观感）。 */
+/** 最终 squircle 蒙版 + 图标板边缘「chiclet」高光（Liquid Composer CHICLET_HIGHLIGHTS 观感）。 */
 export const MASK_SHADER = `#version 300 es
 precision highp float;
+precision highp int;
 in vec2 vUv;
 out vec4 fragColor;
 uniform sampler2D uAccum;
@@ -171,41 +224,74 @@ uniform vec2 uSize;
 uniform float uCornerRadius;
 uniform float uExponent;
 
-float sdSquircle(vec2 p, vec2 c, float half, float r, float n) {
+float sdSquircle(vec2 p, vec2 c, float halfSide, float r, float n) {
   vec2 q = abs(p - c);
-  float inner = half - r;
+  float inner = halfSide - r;
   vec2 u = max(q - vec2(inner), 0.0) / r;
   if (u.x == 0.0 || u.y == 0.0) {
-    return max(q.x, q.y) - half;
+    return max(q.x, q.y) - halfSide;
   }
   float d = pow(pow(u.x, n) + pow(u.y, n), 1.0 / n) - 1.0;
   return d * r;
 }
 
+// Liquid Composer 的 edge band 亮度：t = 1 - dist/h，level = t / (1 + (1-t)(1/bias - 2))
+float bandLevel(float distPx, float h, float bias) {
+  float t = clamp(1.0 - distPx / max(h, 1e-3), 0.0, 1.0);
+  float amt = 1.0 / bias - 2.0;
+  return t / (1.0 + (1.0 - t) * amt);
+}
+
+float angleFalloff(float cosAngle, float spreadDeg) {
+  float cs = cos(radians(spreadDeg));
+  return clamp((cosAngle - cs) / max(1.0 - cs, 1e-4), 0.0, 1.0);
+}
+
 void main() {
   // 纹理 vUv.y=0 对应画布顶部 → 直接映射为画布像素（y 向下）
   vec2 p = vUv * uSize;
-  float half = uSize.x * 0.5;
+  float halfSize = uSize.x * 0.5;
   float r = uCornerRadius * (uSize.x / 1024.0);
-  float d = sdSquircle(p, vec2(half), half, r, uExponent); // negative inside
-  float mask = clamp(0.5 - d, 0.0, 1.0); // 1px antialias
-  vec3 c = texture(uAccum, vUv).rgb;
+  float d = sdSquircle(p, vec2(halfSize), halfSize, r, uExponent); // negative inside
+  float aa = max(1.0, uSize.x / 1024.0);
+  float mask = clamp(0.5 - d / aa, 0.0, 1.0);
 
-  // 图标板边缘：顶部内高光 + 底部暗边（连续圆角内缩 4..10px）
-  float ys = p.y / uSize.y; // 0 top .. 1 bottom
-  float edge = clamp(1.0 - abs(d + 9.0) / 7.0, 0.0, 1.0); // inner band around -9px
-  float topLight = smoothstep(0.52, 0.02, ys);
-  float bottomDark = smoothstep(0.55, 1.0, ys);
-  c += vec3(0.32, 0.34, 0.38) * edge * topLight * 0.55;
-  c *= 1.0 - edge * bottomDark * 0.16;
-  // 顶部柔和穹顶高光（light from above）
-  float dome = smoothstep(0.62, 0.0, length((p / uSize - vec2(0.5, 0.22)) * vec2(1.0, 1.35)));
-  c += vec3(0.10) * dome * 0.5;
-  // 底部轻微环境反光
-  float bounce = smoothstep(0.78, 1.0, ys) * smoothstep(0.25, 0.9, 1.0 - abs(p.x / uSize.x - 0.5) * 2.0);
-  c += vec3(0.06, 0.07, 0.09) * bounce;
+  vec4 accum = texture(uAccum, vUv);
+  float accA = accum.a;
+  vec3 straight = accum.rgb / max(accA, 1e-4);
 
-  c = clamp(c, 0.0, 1.0);
-  fragColor = vec4(c * mask, mask); // premultiplied for canvas compositing
+  // ---- 图标板边缘高光（chiclet bands）----
+  float edgeDist = -d; // px inside from squircle edge
+  if (edgeDist >= 0.0 && edgeDist < 60.0 * (uSize.x / 1024.0)) {
+    float scale = uSize.x / 1024.0;
+    float h10 = 10.0 * scale;
+    float h40 = 40.0 * scale;
+    float l10 = bandLevel(edgeDist, h10, 0.5);
+    float l40 = bandLevel(edgeDist, h40, 0.08);
+    vec2 rel = p - vec2(halfSize);
+    float rl = length(rel);
+    vec2 dir = rl > 1e-4 ? rel / rl : vec2(0.0, -1.0);
+    float topDot = -dir.y;
+    float botDot = dir.y;
+    float lightTop = 0.26 * l10 * angleFalloff(topDot, 120.0) + 0.78 * l40 * angleFalloff(topDot, 90.0);
+    float lightBot = 0.24 * l10 * angleFalloff(botDot, 120.0) + 0.34 * l40 * angleFalloff(botDot, 90.0);
+    float darkSide = 0.26 * l10 * (angleFalloff(-dir.x, 60.0) + angleFalloff(dir.x, 60.0));
+    straight += vec3(1.0) * (lightTop + lightBot);
+    straight -= vec3(1.0) * darkSide;
+  }
+  // 图标板左上镜面斜向反光（板面体积）
+  {
+    float insideMask = clamp(0.5 - d / max(1.0, aa), 0.0, 1.0);
+    vec2 q = p / uSize;
+    float streak = smoothstep(0.32, 0.0, abs(q.y - q.x * 0.36 - 0.1)) * smoothstep(0.9, 0.45, q.x) * smoothstep(0.0, 0.25, q.y + 0.2);
+    straight += vec3(1.0) * streak * 0.12 * insideMask;
+    // 底部内暗角（玻璃厚度）
+    float bottomDark = smoothstep(0.66, 1.0, q.y) * insideMask;
+    straight *= 1.0 - bottomDark * 0.12;
+  }
+
+  straight = clamp(straight, 0.0, 1.0);
+  float outA = mask * accA;
+  fragColor = vec4(straight * outA, outA); // premultiplied for canvas compositing
 }
 `

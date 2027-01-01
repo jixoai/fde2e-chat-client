@@ -2,8 +2,9 @@
  * 液态玻璃图标生成器（WebGL2 + Canvas2D fallback）。
  *
  * 确定性：同 `MiniAppIcon` 规格同尺寸 → 同 PNG dataURL（缓存按 iconSpecHash + size）。
- * WebGL2 路径：每层栅格化为纹理（渐变/路径/描边），再用 SDF + 玻璃 shader 合成（高光、阴影、
- * 半透明、模糊、折射）；最后 squircle 蒙版输出透明圆角。
+ * WebGL2 路径：每层栅格化为纹理（渐变/路径/描边/填充），由形状精确 SDF（网格播种 + 8SSEDT 跳洪）
+ * 驱动玻璃 shader：投影、边缘折射 + 磨砂、半透明渐隐、内缘高光/暗侧内阴影/穹顶光、Icon Composer 细边高光；
+ * 最后 squircle 蒙版 + 图标板 chiclet 边缘高光输出透明圆角。
  * 无 WebGL2 时 Canvas2D 同形输出（squircle clip + 渐变 + Path2D 主体 + 简化高光/阴影）。
  *
  * 玻璃参数与高光表参考 Liquid Composer（MIT, Copyright (c) 2026 Eddu,
@@ -33,8 +34,9 @@ export const ICON_RENDER_SIZE = 1024
 export const ICON_CACHE_PNG_SIZE = 256
 /** 落库缩略图边长（AppIcon ≤72px 优先使用） */
 export const ICON_THUMB_SIZE = 128
-const SDF_TEXTURE_SIZE = 512
-const ALPHA_SDF_RANGE_PX = 48
+/** 形状 SDF 网格边长（1024 画布下每纹素 1px；小尺寸按比例缩小以省算力） */
+const SDF_GRID_MAX = 1024
+const SDF_GRID_MIN = 128
 
 // ---------------------------------------------------------------------------
 // iconSpecHash（确定性缓存键：不含 png/thumb）
@@ -75,22 +77,25 @@ const hashString = (text: string): string => {
 export const iconSpecHash = (icon: MiniAppIcon | { layers?: unknown }): string =>
   hashString(JSON.stringify(canonical(icon)))
 
-/** 默认图标（无 icon 时按名称首字生成：柔和渐变 squircle + 字母） */
+/** 默认图标调色板（与 AppIcon 占位一致）：首字按名称哈希选色 */
+export const DEFAULT_ICON_PALETTE: [string, string][] = [
+  ['#6366F1', '#A855F7'],
+  ['#0EA5E9', '#22D3EE'],
+  ['#F59E0B', '#F97316'],
+  ['#10B981', '#34D399'],
+  ['#EC4899', '#F43F5E'],
+  ['#8B5CF6', '#6366F1'],
+]
+
+/** 默认图标（无 icon 时按名称首字生成：柔和渐变 squircle + 玻璃倒角 + 字母） */
 export const defaultIconForName = (name: string): MiniAppIcon => {
   const initial = (name ?? '').trim().slice(0, 1).toUpperCase() || 'A'
-  const palette: [string, string][] = [
-    ['#6366F1', '#A855F7'],
-    ['#0EA5E9', '#22D3EE'],
-    ['#F59E0B', '#F97316'],
-    ['#10B981', '#34D399'],
-    ['#EC4899', '#F43F5E'],
-    ['#8B5CF6', '#6366F1'],
-  ]
   let sum = 0
   for (let i = 0; i < initial.length; i += 1) {
     sum += initial.charCodeAt(i)
   }
-  const [from, to] = palette[sum % palette.length] as [string, string]
+  const [from, to] = DEFAULT_ICON_PALETTE[sum % DEFAULT_ICON_PALETTE.length] as [string, string]
+  // letterPath 只描述笔画（无 canvas 端不可测距），由 path 描边成字形
   return {
     generator: 'vitro-web',
     version: 1,
@@ -102,9 +107,10 @@ export const defaultIconForName = (name: string): MiniAppIcon => {
         kind: 'path',
         d: letterPath(initial),
         viewBox: '0 0 100 100',
-        fill: '#FFFFFF',
+        stroke: '#FFFFFF',
+        strokeWidth: 10,
         opacity: 0.94,
-        glass: { specular: 0.7, shadow: 0.35, translucency: 0.15 },
+        glass: { specular: 0.9, shadow: 0.42, translucency: 0.1, blur: 0.2, refraction: 0.25 },
       },
     ],
   }
@@ -112,43 +118,36 @@ export const defaultIconForName = (name: string): MiniAppIcon => {
 
 /** 字母 → 简化路径（只用于默认图标，无字体依赖）：方块笔画拼出 A-Z 的近似字形 */
 const letterPath = (letter: string): string => {
-  const strokes: Record<string, [number, number][]> = {}
   const glyphs: Record<string, string> = {
-    A: 'M20 78 L50 22 L80 78 M32 56 L68 56 ',
-    B: 'M30 22 L30 78 L58 78 Q72 78 72 62 Q72 50 58 50 L30 50 M30 22 L56 22 Q68 22 68 36 Q68 50 56 50 ',
-    C: 'M74 34 Q68 22 52 22 Q30 22 30 50 Q30 78 52 78 Q68 78 74 66 ',
-    D: 'M32 22 L32 78 L54 78 Q74 78 74 50 Q74 22 54 22 Z ',
-    E: 'M72 22 L32 22 L32 78 L72 78 M32 50 L62 50 ',
-    F: 'M72 22 L32 22 L32 78 M32 50 L62 50 ',
-    G: 'M74 34 Q68 22 52 22 Q30 22 30 50 Q30 78 52 78 Q74 78 74 56 L56 56 ',
-    H: 'M32 22 L32 78 M70 22 L70 78 M32 50 L70 50 ',
-    I: 'M50 22 L50 78 ',
-    J: 'M62 22 L62 62 Q62 78 46 78 Q34 78 30 68 ',
-    K: 'M32 22 L32 78 M72 22 L34 52 M46 42 L72 78 ',
-    L: 'M32 22 L32 78 L70 78 ',
-    M: 'M28 78 L28 22 L50 52 L72 22 L72 78 ',
-    N: 'M32 78 L32 22 L68 78 L68 22 ',
-    O: 'M50 22 Q74 22 74 50 Q74 78 50 78 Q26 78 26 50 Q26 22 50 22 Z ',
-    P: 'M32 78 L32 22 L56 22 Q72 22 72 40 Q72 56 56 56 L32 56 ',
-    Q: 'M50 22 Q74 22 74 50 Q74 78 50 78 Q26 78 26 50 Q26 22 50 22 Z M58 64 L78 84 ',
-    R: 'M32 78 L32 22 L56 22 Q72 22 72 38 Q72 54 56 54 L32 54 M54 54 L72 78 ',
-    S: 'M72 34 Q66 22 50 22 Q32 22 32 36 Q32 48 50 50 Q70 52 70 64 Q70 78 50 78 Q34 78 28 68 ',
-    T: 'M26 22 L74 22 M50 22 L50 78 ',
-    U: 'M30 22 L30 60 Q30 78 50 78 Q70 78 70 60 L70 22 ',
-    V: 'M28 22 L50 78 L72 22 ',
-    W: 'M22 22 L34 78 L50 44 L66 78 L78 22 ',
-    X: 'M30 22 L70 78 M70 22 L30 78 ',
-    Y: 'M30 22 L50 52 L70 22 M50 52 L50 78 ',
-    Z: 'M30 22 L70 22 L30 78 L70 78 ',
+    A: 'M24 76 L50 24 L76 76 M34 57 L66 57 ',
+    B: 'M32 24 L32 76 L56 76 Q70 76 70 63 Q70 50 56 50 L32 50 M32 24 L54 24 Q66 24 66 37 Q66 50 54 50 ',
+    C: 'M72 34 Q66 24 52 24 Q32 24 32 50 Q32 76 52 76 Q66 76 72 66 ',
+    D: 'M34 24 L34 76 L52 76 Q70 76 70 50 Q70 24 52 24 Z ',
+    E: 'M68 24 L34 24 L34 76 L68 76 M34 50 L60 50 ',
+    F: 'M68 24 L34 24 L34 76 M34 50 L60 50 ',
+    G: 'M70 34 Q64 24 51 24 Q32 24 32 50 Q32 76 51 76 Q70 76 70 57 L54 57 ',
+    H: 'M34 24 L34 76 M66 24 L66 76 M34 50 L66 50 ',
+    I: 'M50 24 L50 76 ',
+    J: 'M62 24 L62 62 Q62 76 47 76 Q36 76 32 67 ',
+    K: 'M34 24 L34 76 M68 24 L36 50 M47 41 L68 76 ',
+    L: 'M34 24 L34 76 L66 76 ',
+    M: 'M30 76 L30 24 L50 52 L70 24 L70 76 ',
+    N: 'M34 76 L34 24 L66 76 L66 24 ',
+    O: 'M50 24 Q68 24 68 50 Q68 76 50 76 Q32 76 32 50 Q32 24 50 24 Z ',
+    P: 'M34 76 L34 24 L55 24 Q68 24 68 40 Q68 55 55 55 L34 55 ',
+    Q: 'M50 24 Q68 24 68 50 Q68 76 50 76 Q32 76 32 50 Q32 24 50 24 Z M58 64 L74 80 ',
+    R: 'M34 76 L34 24 L55 24 Q68 24 68 38 Q68 52 55 52 L34 52 M54 52 L68 76 ',
+    S: 'M68 34 Q62 24 50 24 Q35 24 35 37 Q35 48 50 50 Q67 52 67 63 Q67 76 50 76 Q37 76 32 67 ',
+    T: 'M28 24 L72 24 M50 24 L50 76 ',
+    U: 'M32 24 L32 60 Q32 76 50 76 Q68 76 68 60 L68 24 ',
+    V: 'M30 24 L50 76 L70 24 ',
+    W: 'M24 24 L35 76 L50 45 L65 76 L76 24 ',
+    X: 'M32 24 L68 76 M68 24 L32 76 ',
+    Y: 'M32 24 L50 50 L68 24 M50 50 L50 76 ',
+    Z: 'M32 24 L68 24 L32 76 L68 76 ',
   }
   const key = letter.toUpperCase()
-  if (glyphs[key]) {
-    return glyphs[key] as string
-  }
-  // 非拉丁/符号：圆形占位
-  strokes['dot'] = []
-  void strokes
-  return 'M50 30 A20 20 0 1 1 49.9 30 Z '
+  return glyphs[key] ?? 'M50 30 A20 20 0 1 1 49.9 30 Z '
 }
 
 // ---------------------------------------------------------------------------
@@ -267,6 +266,18 @@ const rasterizeLayer = (layer: IconLayer, size: number): HTMLCanvasElement => {
     ctx.clearRect(0, 0, SQUIRCLE_SIZE, SQUIRCLE_SIZE)
     ctx.fillStyle = fillToCanvasStyle(ctx, layer.fill ?? { from: '#3B82F6', to: '#8B5CF6', angle: 135 }, SQUIRCLE_SIZE, SQUIRCLE_SIZE)
     ctx.fillRect(0, 0, SQUIRCLE_SIZE, SQUIRCLE_SIZE)
+    // 柔光层：左上白色高光 + 右下暗角（给玻璃折射/磨砂提供可读纹理，避免纯平渐变）
+    const glow = ctx.createRadialGradient(SQUIRCLE_SIZE * 0.28, SQUIRCLE_SIZE * 0.16, 0, SQUIRCLE_SIZE * 0.28, SQUIRCLE_SIZE * 0.16, SQUIRCLE_SIZE * 0.92)
+    glow.addColorStop(0, 'rgba(255,255,255,0.30)')
+    glow.addColorStop(0.42, 'rgba(255,255,255,0.08)')
+    glow.addColorStop(1, 'rgba(255,255,255,0)')
+    ctx.fillStyle = glow
+    ctx.fillRect(0, 0, SQUIRCLE_SIZE, SQUIRCLE_SIZE)
+    const vignette = ctx.createRadialGradient(SQUIRCLE_SIZE * 0.82, SQUIRCLE_SIZE * 0.9, 0, SQUIRCLE_SIZE * 0.82, SQUIRCLE_SIZE * 0.9, SQUIRCLE_SIZE * 0.95)
+    vignette.addColorStop(0, 'rgba(0,0,0,0.16)')
+    vignette.addColorStop(1, 'rgba(0,0,0,0)')
+    ctx.fillStyle = vignette
+    ctx.fillRect(0, 0, SQUIRCLE_SIZE, SQUIRCLE_SIZE)
     return canvas
   }
   const d = layer.d ?? ''
@@ -285,7 +296,7 @@ const rasterizeLayer = (layer: IconLayer, size: number): HTMLCanvasElement => {
   ctx.lineJoin = 'round'
   ctx.lineCap = 'round'
   const path2d = new Path2D(d)
-  const hasFill = layer.fill !== undefined && layer.kind !== 'glass'
+  const hasFill = layer.fill !== undefined
   const hasStroke = layer.stroke !== undefined || (layer.kind === 'path' && layer.fill === undefined)
   if (hasFill) {
     ctx.fillStyle = fillToCanvasStyle(ctx, layer.fill as IconFill, vw, vh, vx, vy)
@@ -333,85 +344,151 @@ const fillToCanvasStyle = (
 }
 
 // ---------------------------------------------------------------------------
-// Squircle SDF 纹理（Canvas2D 生成后传 WebGL；512 足够平滑）
+// 形状精确 SDF：silhouette 播种 + 8SSEDT（两趟扫描欧氏距离变换）+ 边界精确化
+// 结果单位：1024 画布像素（+ 在形状内）
 // ---------------------------------------------------------------------------
 
-const buildSdfTexture = (): Float32Array => {
-  const n = SDF_TEXTURE_SIZE
-  const data = new Float32Array(n * n)
-  const half = SQUIRCLE_SIZE / 2
-  const r = SQUIRCLE_CORNER_RADIUS
-  const inner = half - r
-  const exp = SQUIRCLE_EXPONENT
-  for (let y = 0; y < n; y += 1) {
-    for (let x = 0; x < n; x += 1) {
-      // 画布像素坐标（采样覆盖整个 1024 画布）
-      const ux = (x + 0.5) / n
-      const uy = (y + 0.5) / n
-      const px = ux * SQUIRCLE_SIZE
-      const py = uy * SQUIRCLE_SIZE
-      const qx = Math.abs(px - half)
-      const qy = Math.abs(py - half)
-      let d: number
-      const u = Math.max(qx - inner, 0) / r
-      const v = Math.max(qy - inner, 0) / r
-      if (u === 0 || v === 0) {
-        d = Math.max(qx, qy) - half
-      } else {
-        d = (Math.pow(Math.pow(u, exp) + Math.pow(v, exp), 1 / exp) - 1) * r
-      }
-      // 存 0..1：0.5 = 边界；解码 d = (v - 0.5) * 2 * rangePx（rangePx = 512 = size/2）
-      const norm = 0.5 + d / SQUIRCLE_SIZE
-      data[y * n + x] = Math.max(0, Math.min(1, norm))
+/** 8SSEDT（两趟扫描近精确欧氏距离变换）：seed 像素距离 0，返回每个像素到最近 seed 的距离（网格单位） */
+const edt = (stride: number, isSeed: Uint8Array): { dist: Float32Array } => {
+  const size = stride * stride
+  const BIG = 1e9
+  const dx = new Float32Array(size)
+  const dy = new Float32Array(size)
+  for (let i = 0; i < size; i += 1) {
+    if (isSeed[i]) {
+      dx[i] = 0
+      dy[i] = 0
+    } else {
+      dx[i] = BIG
+      dy[i] = BIG
     }
   }
-  return data
+  const compare = (i: number, j: number, ox: number, oy: number): void => {
+    const cx = dx[j] + ox
+    const cy = dy[j] + oy
+    if (cx * cx + cy * cy < dx[i] * dx[i] + dy[i] * dy[i]) {
+      dx[i] = cx
+      dy[i] = cy
+    }
+  }
+  const forwardPass = (): void => {
+    for (let y = 0; y < stride; y += 1) {
+      for (let x = 0; x < stride; x += 1) {
+        const i = y * stride + x
+        if (x > 0) { compare(i, i - 1, 1, 0) }
+        if (y > 0) { compare(i, i - stride, 0, 1) }
+        if (x > 0 && y > 0) { compare(i, i - stride - 1, 1, 1) }
+        if (x < stride - 1 && y > 0) { compare(i, i - stride + 1, -1, 1) }
+      }
+      for (let x = stride - 1; x >= 0; x -= 1) {
+        const i = y * stride + x
+        if (x < stride - 1) { compare(i, i + 1, -1, 0) }
+        if (x < stride - 1 && y > 0) { compare(i, i - stride + 1, -1, 1) }
+        if (x > 0 && y > 0) { compare(i, i - stride - 1, 1, 1) }
+      }
+    }
+  }
+  const backwardPass = (): void => {
+    for (let y = stride - 1; y >= 0; y -= 1) {
+      for (let x = stride - 1; x >= 0; x -= 1) {
+        const i = y * stride + x
+        if (x < stride - 1) { compare(i, i + 1, -1, 0) }
+        if (y < stride - 1) { compare(i, i + stride, 0, -1) }
+        if (x < stride - 1 && y < stride - 1) { compare(i, i + stride + 1, -1, -1) }
+        if (x > 0 && y < stride - 1) { compare(i, i + stride - 1, 1, -1) }
+      }
+      for (let x = 0; x < stride; x += 1) {
+        const i = y * stride + x
+        if (x > 0) { compare(i, i - 1, 1, 0) }
+        if (x > 0 && y < stride - 1) { compare(i, i + stride - 1, 1, -1) }
+        if (x < stride - 1 && y < stride - 1) { compare(i, i + stride + 1, -1, -1) }
+      }
+    }
+  }
+  forwardPass()
+  backwardPass()
+  const dist = new Float32Array(size)
+  for (let i = 0; i < size; i += 1) {
+    dist[i] = Math.sqrt(dx[i] * dx[i] + dy[i] * dy[i])
+  }
+  return { dist }
 }
 
-let cachedSdf: Float32Array | null = null
-const getSdfData = (): Float32Array => (cachedSdf ??= buildSdfTexture())
-
-// ---------------------------------------------------------------------------
-// 栅格化路径的 SDF（形状层边缘：用于玻璃层的主体轮廓）
-// 由层 alpha 通道经两层模糊近似距离场（在 shader 外向 1024 生成小图，512 分辨率足够）
-// ---------------------------------------------------------------------------
-
-const buildAlphaSdf = (canvas: HTMLCanvasElement, size = 256): Uint8Array => {
-  const ctx = canvas.getContext('2d')
-  if (!ctx) {
-    return new Uint8Array(size * size).fill(128)
-  }
-  const src = ctx.getImageData(0, 0, canvas.width, canvas.height)
-  const out = new Uint8Array(size * size)
-  const sx = canvas.width / size
-  const sy = canvas.height / size
-  const alphaAt = (x: number, y: number): number => {
-    const px = Math.min(canvas.width - 1, Math.max(0, Math.floor(x * sx)))
-    const py = Math.min(canvas.height - 1, Math.max(0, Math.floor(y * sy)))
-    return src.data[(py * canvas.width + px) * 4 + 3] ?? 0
-  }
-  // 近似：在半径 R 窗口内统计 alpha 覆盖 → 距离估计（smooth 边缘）
-  const R = 6
-  for (let y = 0; y < size; y += 1) {
-    for (let x = 0; x < size; x += 1) {
-      const center = alphaAt(x + 0.5, y + 0.5) / 255
-      const edge = center > 0.5 ? 1 : -1
-      let d = R
-      for (let dy = -R; dy <= R; dy += 1) {
-        for (let dx = -R; dx <= R; dx += 1) {
-          if (dx === 0 && dy === 0) { continue }
-          const a = alphaAt(x + 0.5 + dx, y + 0.5 + dy) / 255
-          if ((a > 0.5 ? 1 : -1) !== edge) {
-            d = Math.min(d, Math.hypot(dx, dy))
-          }
-        }
+/**
+ * 从层 alpha 生成精确 signed distance（1024 画布像素单位，+ 在形状内），返回 (grid+2)×(grid+2) 平铺数组
+ * （含 1 格 pad 边框）。
+ */
+const buildShapeSdf = (alpha: Uint8Array, grid: number): Float32Array => {
+  const stride = grid + 2
+  const size = stride * stride
+  const inside = new Uint8Array(size)
+  for (let y = 0; y < grid; y += 1) {
+    for (let x = 0; x < grid; x += 1) {
+      if ((alpha[y * grid + x] as number) >= 128) {
+        inside[(y + 1) * stride + (x + 1)] = 1
       }
-      const texelPx = canvas.width / size
-      const signedPx = (edge > 0 ? d : -d) * texelPx
-      out[y * size + x] = Math.max(0, Math.min(255, Math.round(128 + (signedPx / (2 * ALPHA_SDF_RANGE_PX)) * 255)))
     }
   }
-  return out
+  const outside = new Uint8Array(size)
+  for (let i = 0; i < size; i += 1) {
+    outside[i] = inside[i] ? 0 : 1
+  }
+  const toInside = edt(stride, inside).dist // 外部像素 → 最近内部像素距离
+  const toOutside = edt(stride, outside).dist // 内部像素 → 最近外部像素距离
+  const texelCanvas = SQUIRCLE_SIZE / grid
+  const result = new Float32Array(size)
+  for (let y = 0; y < grid + 2; y += 1) {
+    for (let x = 0; x < grid + 2; x += 1) {
+      const i = y * stride + x
+      const border = x === 0 || y === 0 || x === grid + 1 || y === grid + 1
+      if (border) {
+        // pad 边框：与最近内格同号并加一格距离，避免边缘采样突变
+        const nx = Math.min(grid, Math.max(1, x))
+        const ny = Math.min(grid, Math.max(1, y))
+        const j = ny * stride + nx
+        const base = inside[j]
+          ? (toOutside[j] - 0.5) * texelCanvas
+          : -(toInside[j] - 0.5) * texelCanvas
+        const padDist = Math.hypot(x - nx, y - ny) * texelCanvas
+        result[i] = inside[j] ? base + padDist : base - padDist
+        continue
+      }
+      let value = inside[i]
+        ? (toOutside[i] - 0.5) * texelCanvas
+        : -(toInside[i] - 0.5) * texelCanvas
+      // 半覆盖（抗锯齿）区域：按 alpha 给出亚像素偏移，保持边界锐利
+      const cov = (alpha[(y - 1) * grid + (x - 1)] as number) / 255
+      if (cov > 0 && cov < 1) {
+        const sign = cov >= 0.5 ? 1 : -1
+        value = sign * Math.min(Math.abs(value), (0.5 - Math.abs(cov - 0.5)) * texelCanvas)
+      }
+      result[i] = value
+    }
+  }
+  // 轻微 3×3 均值平滑：消除二值种子 EDT 的亚像素阶梯（玻璃边缘高光更顺滑）
+  const smoothed = new Float32Array(size)
+  for (let y = 1; y < grid + 1; y += 1) {
+    for (let x = 1; x < grid + 1; x += 1) {
+      let sum = 0
+      for (let dy = -1; dy <= 1; dy += 1) {
+        for (let dx = -1; dx <= 1; dx += 1) {
+          sum += result[(y + dy) * stride + (x + dx)] as number
+        }
+      }
+      smoothed[y * stride + x] = sum / 9
+    }
+  }
+  // pad 边框沿用相邻内格平滑值
+  for (let y = 0; y < grid + 2; y += 1) {
+    for (let x = 0; x < grid + 2; x += 1) {
+      if (x === 0 || y === 0 || x === grid + 1 || y === grid + 1) {
+        const nx = Math.min(grid, Math.max(1, x))
+        const ny = Math.min(grid, Math.max(1, y))
+        smoothed[y * stride + x] = smoothed[ny * stride + nx] as number
+      }
+    }
+  }
+  return smoothed
 }
 
 // ---------------------------------------------------------------------------
@@ -487,8 +564,29 @@ const uploadCanvasTexture = (gl: WebGL2RenderingContext, tex: WebGLTexture, canv
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas)
 }
 
+/** 上传 R16F 单通道浮点纹理（SDF） */
+const uploadRedFloatTexture = (
+  gl: WebGL2RenderingContext,
+  tex: WebGLTexture,
+  grid: number,
+  data: Float32Array,
+  stride: number
+): void => {
+  const packed = new Float32Array(grid * grid)
+  for (let y = 0; y < grid; y += 1) {
+    for (let x = 0; x < grid; x += 1) {
+      // 纹理行序：vUV.y=0 → 画布顶部（与 canvas texImage2D 行序一致）
+      packed[y * grid + x] = data[(y + 1) * stride + (x + 1)] as number
+    }
+  }
+  gl.bindTexture(gl.TEXTURE_2D, tex)
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, grid, grid, 0, gl.RED, gl.FLOAT, packed)
+}
+
 let cachedGl: GlResources | null | undefined
 
+/** WebGL2 是否支持 R16F 纹理（渲染）与 EXT_color_buffer_float（fbo 渲染不需要） */
 const getGl = (): GlResources | null => {
   if (cachedGl !== undefined) {
     return cachedGl
@@ -509,6 +607,7 @@ const getGl = (): GlResources | null => {
       cachedGl = null
       return null
     }
+    // 仅用 R16F 采样纹理（非渲染目标），WebGL2 core 即支持；若不可用则回退 Canvas2D
     cachedGl = { gl, canvas }
     return cachedGl
   } catch {
@@ -549,7 +648,58 @@ const createPingPong = (gl: WebGL2RenderingContext, size: number): PingPong => {
   return { tex: [t0, t1], fbo: [makeFramebuffer(gl, t0), makeFramebuffer(gl, t1)], index: 0 }
 }
 
+const glPersistentState = {
+  failed: false,
+}
+
+const glUniformCache = new WeakMap<WebGLProgram, Map<string, WebGLUniformLocation | null>>()
+const glLoc = (gl: WebGL2RenderingContext, program: WebGLProgram, name: string): WebGLUniformLocation | null => {
+  let map = glUniformCache.get(program)
+  if (!map) {
+    map = new Map()
+    glUniformCache.set(program, map)
+  }
+  if (map.has(name)) {
+    return map.get(name) ?? null
+  }
+  const loc = gl.getUniformLocation(program, name)
+  map.set(name, loc)
+  return loc
+}
+
+/** 把图标层 alpha 通道缩放到 SDF 网格尺寸 */
+const alphaGridFromCanvas = (canvas: HTMLCanvasElement, grid: number): Uint8Array => {
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    return new Uint8Array(grid * grid)
+  }
+  const src = ctx.getImageData(0, 0, canvas.width, canvas.height)
+  const out = new Uint8Array(grid * grid)
+  const sx = canvas.width / grid
+  const sy = canvas.height / grid
+  for (let y = 0; y < grid; y += 1) {
+    const y0 = Math.floor(y * sy)
+    const y1 = Math.max(y0 + 1, Math.min(canvas.height, Math.floor((y + 1) * sy)))
+    for (let x = 0; x < grid; x += 1) {
+      const x0 = Math.floor(x * sx)
+      const x1 = Math.max(x0 + 1, Math.min(canvas.width, Math.floor((x + 1) * sx)))
+      let maxA = 0
+      for (let yy = y0; yy < y1; yy += 1) {
+        for (let xx = x0; xx < x1; xx += 1) {
+          const a = src.data[(yy * canvas.width + xx) * 4 + 3] as number
+          if (a > maxA) { maxA = a }
+        }
+      }
+      out[y * grid + x] = maxA
+    }
+  }
+  return out
+}
+
 const renderIconWebGl = (icon: MiniAppIcon, size: number): string | null => {
+  if (glPersistentState.failed) {
+    return null
+  }
   const resources = getGl()
   if (!resources) {
     return null
@@ -561,7 +711,6 @@ const renderIconWebGl = (icon: MiniAppIcon, size: number): string | null => {
   let vao: WebGLVertexArrayObject | null = null
   let shapeTex: WebGLTexture | null = null
   let sdfTex: WebGLTexture | null = null
-  let shapeSdfTex: WebGLTexture | null = null
   let ping: PingPong | null = null
   let outputTex: WebGLTexture | null = null
   let outputFbo: WebGLFramebuffer | null = null
@@ -581,38 +730,17 @@ const renderIconWebGl = (icon: MiniAppIcon, size: number): string | null => {
     gl.bindTexture(gl.TEXTURE_2D, shapeTex)
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
 
-    // 全局 squircle SDF（R8 512²）
     sdfTex = makeTexture(gl)
-    const sdfData = getSdfData()
-    const sdfBytes = new Uint8Array(sdfData.length)
-    for (let i = 0; i < sdfData.length; i += 1) {
-      sdfBytes[i] = Math.round((sdfData[i] as number) * 255)
-    }
-    gl.bindTexture(gl.TEXTURE_2D, sdfTex)
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, SDF_TEXTURE_SIZE, SDF_TEXTURE_SIZE, 0, gl.RED, gl.UNSIGNED_BYTE, sdfBytes)
-
-    const scale = size / SQUIRCLE_SIZE
-    const loc = (program: WebGLProgram, name: string): WebGLUniformLocation | null =>
-      gl.getUniformLocation(program, name)
-    gl.useProgram(layerProgram)
-    gl.uniform1i(loc(layerProgram, 'uAccum'), 0)
-    gl.uniform1i(loc(layerProgram, 'uShape'), 1)
-    gl.uniform1i(loc(layerProgram, 'uSdf'), 2)
-    gl.uniform2f(loc(layerProgram, 'uSize'), size, size)
-    gl.uniform1f(loc(layerProgram, 'uSdfRange'), size / 2)
-    gl.uniform1f(loc(layerProgram, 'uShadowRadiusPx'), 48 * scale)
-    gl.uniform1f(loc(layerProgram, 'uShadowOffsetYPx'), 18 * scale)
-    gl.uniform1f(loc(layerProgram, 'uRefractionHeightPx'), 64 * scale)
-    gl.uniform1f(loc(layerProgram, 'uRefractionStrengthPx'), 26 * scale)
-    gl.uniform1f(loc(layerProgram, 'uBlurRadiusPx'), 30 * scale)
-
     // 清空累积缓冲
-    const clearIndex = ping.index
-    gl.bindFramebuffer(gl.FRAMEBUFFER, ping.fbo[clearIndex])
+    gl.bindFramebuffer(gl.FRAMEBUFFER, ping.fbo[ping.index])
     gl.viewport(0, 0, size, size)
     gl.clearColor(0, 0, 0, 0)
     gl.clear(gl.COLOR_BUFFER_BIT)
+
+    const scale = size / SQUIRCLE_SIZE
+    // SDF 网格大小：与渲染尺寸挂钩（1024 渲染 → 512 网格 = 2px/纹素；小图 → 128 网格）
+    const sdfGrid = Math.max(SDF_GRID_MIN, Math.min(SDF_GRID_MAX, Math.round(size)))
+    const sdfTexel = 1 / sdfGrid
 
     for (let index = 0; index < icon.layers.length && index < MAX_ICON_LAYERS; index += 1) {
       const layer = icon.layers[index] as IconLayer
@@ -623,32 +751,60 @@ const renderIconWebGl = (icon: MiniAppIcon, size: number): string | null => {
       gl.activeTexture(gl.TEXTURE1)
       uploadCanvasTexture(gl, shapeTex, layerCanvas)
 
-      gl.activeTexture(gl.TEXTURE2)
       if (hasGlass) {
-        if (!shapeSdfTex) {
-          shapeSdfTex = makeTexture(gl)
-          gl.bindTexture(gl.TEXTURE_2D, shapeSdfTex)
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 256, 256, 0, gl.RED, gl.UNSIGNED_BYTE, null)
-        }
-        const alphaSdf = buildAlphaSdf(layerCanvas, 256)
-        gl.bindTexture(gl.TEXTURE_2D, shapeSdfTex)
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 256, 256, 0, gl.RED, gl.UNSIGNED_BYTE, alphaSdf)
-        gl.uniform1f(loc(layerProgram, 'uSdfRange'), ALPHA_SDF_RANGE_PX)
+        const alphaGrid = alphaGridFromCanvas(layerCanvas, sdfGrid)
+        const sdfData = buildShapeSdf(alphaGrid, sdfGrid)
+        gl.activeTexture(gl.TEXTURE2)
+        uploadRedFloatTexture(gl, sdfTex, sdfGrid, sdfData, sdfGrid + 2)
       } else {
+        // 普通覆盖层不使用 SDF（uGlassAmount=0）
+        gl.activeTexture(gl.TEXTURE2)
         gl.bindTexture(gl.TEXTURE_2D, sdfTex)
-        gl.uniform1f(loc(layerProgram, 'uSdfRange'), size / 2)
       }
 
       gl.activeTexture(gl.TEXTURE0)
       gl.bindTexture(gl.TEXTURE_2D, ping.tex[ping.index])
       gl.useProgram(layerProgram)
-      gl.uniform1f(loc(layerProgram, 'uGlassAmount'), hasGlass ? 1 : 0)
-      gl.uniform1f(loc(layerProgram, 'uSpecular'), glass?.specular ?? 0)
-      gl.uniform1f(loc(layerProgram, 'uShadow'), glass?.shadow ?? 0)
-      gl.uniform1f(loc(layerProgram, 'uTranslucency'), glass?.translucency ?? 0)
-      gl.uniform1f(loc(layerProgram, 'uBlur'), glass?.blur ?? 0)
-      gl.uniform1f(loc(layerProgram, 'uRefraction'), glass?.refraction ?? 0)
-      gl.uniform1f(loc(layerProgram, 'uOpacity'), layer.opacity ?? 1)
+      gl.uniform1i(glLoc(gl, layerProgram, 'uAccum'), 0)
+      gl.uniform1i(glLoc(gl, layerProgram, 'uShape'), 1)
+      gl.uniform1i(glLoc(gl, layerProgram, 'uSdf'), 2)
+      gl.uniform2f(glLoc(gl, layerProgram, 'uSize'), size, size)
+      gl.uniform1f(glLoc(gl, layerProgram, 'uSdfScale'), scale)
+      gl.uniform1f(glLoc(gl, layerProgram, 'uSdfTexel'), sdfTexel)
+      gl.uniform1f(glLoc(gl, layerProgram, 'uGlassAmount'), hasGlass ? 1 : 0)
+      gl.uniform1f(glLoc(gl, layerProgram, 'uSpecular'), glass?.specular ?? 0)
+      gl.uniform1f(glLoc(gl, layerProgram, 'uShadow'), glass?.shadow ?? 0)
+      gl.uniform1f(glLoc(gl, layerProgram, 'uTranslucency'), glass?.translucency ?? 0)
+      gl.uniform1f(glLoc(gl, layerProgram, 'uBlur'), glass?.blur ?? 0)
+      gl.uniform1f(glLoc(gl, layerProgram, 'uRefraction'), glass?.refraction ?? 0)
+      gl.uniform1f(glLoc(gl, layerProgram, 'uOpacity'), layer.opacity ?? 1)
+      gl.uniform1f(glLoc(gl, layerProgram, 'uShadowRadiusPx'), 44 * scale)
+      gl.uniform1f(glLoc(gl, layerProgram, 'uShadowOffsetYPx'), 16 * scale)
+      gl.uniform1f(glLoc(gl, layerProgram, 'uRefractionHeightPx'), 112 * scale)
+      gl.uniform1f(glLoc(gl, layerProgram, 'uRefractionStrengthPx'), 46 * scale)
+      gl.uniform1f(glLoc(gl, layerProgram, 'uBlurRadiusPx'), 26 * scale)
+      // 内容包围框（uv，y 向下）
+      let fx0 = 0, fy0 = 0, fw = 1, fh = 1
+      if (layer.kind !== 'background') {
+        const d = layer.d ?? ''
+        if (d) {
+          const [vx, vy, vw, vh] = parseViewBox(layer.viewBox)
+          const target = SQUIRCLE_SIZE * 0.64
+          const s = Math.min(target / vw, target / vh)
+          const ox = (SQUIRCLE_SIZE - vw * s) / 2 - vx * s
+          const oy = (SQUIRCLE_SIZE - vh * s) / 2 - vy * s
+          fx0 = ox / SQUIRCLE_SIZE
+          fy0 = oy / SQUIRCLE_SIZE
+          fw = (vw * s) / SQUIRCLE_SIZE
+          fh = (vh * s) / SQUIRCLE_SIZE
+        }
+      } else {
+        fx0 = 0; fy0 = 0; fw = 1; fh = 1
+      }
+      gl.uniform4f(glLoc(gl, layerProgram, 'uFrame'), fx0, fy0, fw, fh)
+      const tint = glass?.tint ? parseColor(glass.tint) : [255, 255, 255, 0]
+      gl.uniform3f(glLoc(gl, layerProgram, 'uTint'), tint[0] / 255, tint[1] / 255, tint[2] / 255)
+      gl.uniform1f(glLoc(gl, layerProgram, 'uTintAmount'), glass?.tint ? 1 : 0)
 
       const writeIndex = 1 - ping.index
       gl.bindFramebuffer(gl.FRAMEBUFFER, ping.fbo[writeIndex])
@@ -657,7 +813,7 @@ const renderIconWebGl = (icon: MiniAppIcon, size: number): string | null => {
       ping.index = writeIndex
     }
 
-    // 最终 squircle 蒙版 → output tex
+    // 最终 squircle 蒙版 + chiclet 边缘高光 → output tex
     outputTex = makeTexture(gl)
     gl.bindTexture(gl.TEXTURE_2D, outputTex)
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
@@ -667,10 +823,10 @@ const renderIconWebGl = (icon: MiniAppIcon, size: number): string | null => {
     gl.useProgram(maskProgram)
     gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, ping.tex[ping.index])
-    gl.uniform1i(loc(maskProgram, 'uAccum'), 0)
-    gl.uniform2f(loc(maskProgram, 'uSize'), size, size)
-    gl.uniform1f(loc(maskProgram, 'uCornerRadius'), SQUIRCLE_CORNER_RADIUS)
-    gl.uniform1f(loc(maskProgram, 'uExponent'), SQUIRCLE_EXPONENT)
+    gl.uniform1i(glLoc(gl, maskProgram, 'uAccum'), 0)
+    gl.uniform2f(glLoc(gl, maskProgram, 'uSize'), size, size)
+    gl.uniform1f(glLoc(gl, maskProgram, 'uCornerRadius'), SQUIRCLE_CORNER_RADIUS)
+    gl.uniform1f(glLoc(gl, maskProgram, 'uExponent'), SQUIRCLE_EXPONENT)
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
 
     // 读取结果 → 2D canvas（确保 PNG 保留 alpha）
@@ -678,6 +834,7 @@ const renderIconWebGl = (icon: MiniAppIcon, size: number): string | null => {
     gl.bindFramebuffer(gl.FRAMEBUFFER, outputFbo)
     gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.bindTexture(gl.TEXTURE_2D, null)
 
     // 纹理 vUV.y=0 对应画布顶部（上传行序），GL 底行（readPixels 第 0 行）即画布顶部 → 无需翻转。
     // mask shader 输出 premultiplied → 转换回 straight alpha。
@@ -701,6 +858,7 @@ const renderIconWebGl = (icon: MiniAppIcon, size: number): string | null => {
     outCtx.putImageData(image, 0, 0)
     return outCanvas.toDataURL('image/png')
   } catch {
+    glPersistentState.failed = true
     return null
   } finally {
     if (layerProgram) { gl.deleteProgram(layerProgram) }
@@ -708,7 +866,6 @@ const renderIconWebGl = (icon: MiniAppIcon, size: number): string | null => {
     if (quadBuffer) { gl.deleteBuffer(quadBuffer) }
     if (shapeTex) { gl.deleteTexture(shapeTex) }
     if (sdfTex) { gl.deleteTexture(sdfTex) }
-    if (shapeSdfTex) { gl.deleteTexture(shapeSdfTex) }
     if (ping) {
       gl.deleteTexture(ping.tex[0])
       gl.deleteTexture(ping.tex[1])
@@ -865,6 +1022,7 @@ export const isWebGl2Available = (): boolean => {
 export const __resetIconGenCache = (): void => {
   pngCache.clear()
   disposeIconGl()
+  glPersistentState.failed = false
 }
 
 export type { IconGlass, IconLayer, MiniAppIcon }
