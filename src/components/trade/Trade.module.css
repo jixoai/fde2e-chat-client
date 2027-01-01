@@ -810,6 +810,14 @@
     min-height: 44px;
   }
 
+  /* 图标按钮/标签页热区同时保证宽度 ≥44px（否则 28×44 仍难以触控） */
+  .panelHeaderActions button,
+  .schemaRowActions button,
+  .orderDataActions button,
+  .panel [role='tab'] {
+    min-width: 44px;
+  }
+
   .panel input[type='checkbox'] {
     min-width: 22px;
     min-height: 22px;
@@ -819,12 +827,21 @@
     padding: 14px 16px 6px;
   }
 
+  /* 摘要区可伸缩并在超限时自身滚动，保证下方 tabBody（订单/商品内容）有足够首屏可见区 */
   .panelBody {
+    flex-shrink: 1;
+    max-height: 38vh;
+    overflow-y: auto;
     padding: 4px 16px 10px;
   }
 
   .summary {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  /* 第三张卡（交易密码）跨两列，避免摘要区过高 */
+  .summary > :nth-child(3) {
+    grid-column: 1 / -1;
   }
 
   .roleRow {

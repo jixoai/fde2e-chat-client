@@ -95,7 +95,12 @@ export const parseOrderDataView = (
       }
     }
     if (isRecord(value)) {
-      const children = Object.keys(value).map((childKey) => build(value[childKey], childKey, depth + 1))
+      // result 主结果优先成卡片行（其余键保持原键序）
+      const rawKeys = Object.keys(value)
+      const orderedKeys = rawKeys.includes('result')
+        ? ['result', ...rawKeys.filter((k) => k !== 'result')]
+        : rawKeys
+      const children = orderedKeys.map((childKey) => build(value[childKey], childKey, depth + 1))
       return {
         kind: 'object',
         ...(nodeKey !== undefined ? { key: nodeKey } : {}),
@@ -293,6 +298,8 @@ export const validateDeliverFields = (
     const key = field.key.trim()
     if (!key) {
       errors.push({ index, key: 'key', message: '请填写字段名称' })
+    } else if (field.key !== key) {
+      errors.push({ index, key: 'key', message: '字段名称首尾不能有空白' })
     } else if (seen.has(key)) {
       errors.push({ index, key: 'key', message: `字段名称「${key}」重复` })
     } else if (extraKeys.has(key)) {
@@ -407,6 +414,12 @@ export type DeliverEditorState = {
   jsonText: string
   /** 结构/JSON 级错误文案（行级错误由 validateDeliverFields 提供） */
   error: string | null
+  /**
+   * 切 JSON 时非法数字/布尔行的原类型提示（键 → 类型）。
+   * 序列化 best-effort 会把非法数字写成字符串；切回可视化时按提示还原类型，
+   * 避免「非法数字 → 切 JSON → 切回」静默降级为文本并可提交。
+   */
+  typeHints: Record<string, DeliverEditorFieldType>
 }
 
 const JSON_PARSE_ERROR = '不是合法的 JSON，请检查括号、引号与逗号'
@@ -460,6 +473,7 @@ export const createDeliverEditorState = (
     order: model.order,
     jsonText: '',
     error: null,
+    typeHints: {},
   }
 }
 
@@ -513,11 +527,22 @@ export const removeDeliverField = (state: DeliverEditorState, index: number): De
 
 /**
  * 切到 JSON 模式：序列化当前可视化模型（含 extras 原序；非法数字保留字符串不丢信息）。
- * 校验错误不阻止切换（用户可去 JSON 里修）。
+ * 校验错误不阻止切换（用户可去 JSON 里修）；非法数字/布尔行记录 typeHints，切回可视化时还原类型。
  */
 export const switchDeliverToJson = (state: DeliverEditorState): DeliverEditorState => {
   if (state.mode === 'json') {
     return state
+  }
+  const typeHints: Record<string, DeliverEditorFieldType> = { ...state.typeHints }
+  for (const error of validateDeliverFields(state.fields, state.extras).errors) {
+    if (error.key !== 'value') {
+      continue
+    }
+    const field = state.fields[error.index]
+    const key = field?.key.trim()
+    if (field && key && (field.type === 'number' || field.type === 'boolean')) {
+      typeHints[key] = field.type
+    }
   }
   const payload = deliverFieldsToPayload({
     fields: state.fields,
@@ -535,6 +560,7 @@ export const switchDeliverToJson = (state: DeliverEditorState): DeliverEditorSta
     mode: 'json',
     jsonText,
     error: null,
+    typeHints,
   }
 }
 
@@ -551,13 +577,21 @@ export const switchDeliverToVisual = (
     return { ...state, error: parsed.error }
   }
   const model = parseDeliverFields(parsed.payload, schemaFields)
+  const fields = model.fields.map((field) => {
+    const hint = state.typeHints[field.key]
+    if (hint && hint !== field.type && field.type === 'string') {
+      return { ...field, type: hint }
+    }
+    return field
+  })
   return {
     ...state,
     mode: 'visual',
-    fields: model.fields,
+    fields,
     extras: model.extras,
     order: model.order,
     error: null,
+    typeHints: {},
   }
 }
 
