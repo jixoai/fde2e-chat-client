@@ -547,6 +547,7 @@ try {
     };
     await mkSession('S1', '周报计划', now - 60000);
     await mkSession('S2', '旧标题', now - 3600000);
+    await mkSession('S3', '第三会话', now - 120000);
     await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
     db.close();
     localStorage.setItem('chat-demo:active-session-id', 'S1');
@@ -554,7 +555,7 @@ try {
   })()`)
   await send('Page.navigate', { url: `${ORIGIN}/` })
   await waitFor(`document.documentElement.dataset.bootPhase === 'kernel'`, 25_000, 'kernel phase after seed')
-  await waitFor(`document.querySelectorAll('[data-testid="session-item"]').length === 2`, 20_000, 'two sessions in sider')
+  await waitFor(`document.querySelectorAll('[data-testid="session-item"]').length === 3`, 20_000, 'three sessions in sider')
   await sleep(500)
   assert.equal(await activeSessionId(), 'S1', '初始活跃会话 S1')
   assert.equal(await titleTextOf('S1'), '周报计划', 'S1 标题显示')
@@ -671,7 +672,25 @@ try {
   await sleep(500)
   assert.equal(await activeSessionId(), 'S1', '延迟选中定时器不得覆盖之后的显式切换（仍 S1）')
   assert.equal(await evaluate('location.hash'), '#/s/S1', 'hash 仍 S1（未被延迟定时器改写）')
-  console.log('OK 3.4: 单击会话项/标题选中不回归 + 延迟选中不覆盖后续切换')
+  // 标题→标题竞态（复核 R4 P2）：320ms 窗口内先后点两个非活跃会话标题 → 最后一次点击（S3）必须胜出
+  await evaluate(`(() => {
+    const title = document.querySelector('[data-session-id="S2"] [data-testid="session-title"]');
+    title.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }));
+    title.click();
+  })()`)
+  await sleep(60)
+  await evaluate(`(() => {
+    const title = document.querySelector('[data-session-id="S3"] [data-testid="session-title"]');
+    title.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }));
+    title.click();
+  })()`)
+  await sleep(700)
+  assert.equal(await activeSessionId(), 'S3', '窗口内先后点两个标题：后点击的 S3 胜出（而非先到期的 S2）')
+  assert.equal(await evaluate('location.hash'), '#/s/S3', 'hash 为后点击的 S3')
+  // 复位到 S1，避免影响后续 3.5+（右键 S2 不选中等断言以 S1 活跃为前提）
+  await evaluate(`document.querySelector('[data-session-id="S1"][data-testid="session-item"]').click()`)
+  await waitFor(`location.hash === '#/s/S1'`, 3_000, 'reset to S1')
+  console.log('OK 3.4: 单击会话项/标题选中不回归 + 延迟选中不覆盖后续切换 + 标题→标题后点击胜出')
 
   // ---- 3.5 右键菜单：portal/clamp/项集合/焦点/不选中 ----
   await openContextMenuOn('S2')

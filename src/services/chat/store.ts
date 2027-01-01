@@ -889,6 +889,16 @@ export { MAX_WINDOW_CHUNKS }
 let selectionEpoch = 0
 export const getSelectionEpoch = (): number => selectionEpoch
 
+/** 最近一次「待延迟选中」的票据：点标题时取新票据，定时器到期仅当票据仍是最新且 epoch 未变才执行。
+ *  解决「标题 A → 60ms → 标题 B」两枚待选定时器按到期先后执行时，A 自增 epoch 令 B 作废、最终停在 A 的回归
+ *  （后点击的 B 必须胜出）。 */
+let pendingTitleSelect = 0
+export const nextPendingTitleSelect = (): number => {
+  pendingTitleSelect += 1
+  return pendingTitleSelect
+}
+export const isLatestPendingTitleSelect = (ticket: number): boolean => pendingTitleSelect === ticket
+
 export const newChat = () => {
   if (!get().importingHistory) {
     selectionEpoch += 1

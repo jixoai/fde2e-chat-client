@@ -10,7 +10,14 @@ import {
   IconPinOutline16,
   IconTrashOutline16,
 } from '../base/icons.js'
-import { getSelectionEpoch, renameSession, selectSession, useChatStore } from '../../services/chat/store.js'
+import {
+  getSelectionEpoch,
+  isLatestPendingTitleSelect,
+  nextPendingTitleSelect,
+  renameSession,
+  selectSession,
+  useChatStore,
+} from '../../services/chat/store.js'
 import { formatSessionRef } from '../../services/chat/sessionRefFormat.js'
 import {
   resolveSessionStatus,
@@ -315,13 +322,14 @@ export const SessionItem = memo(function SessionItem({
               return
             }
             // 延迟选中：若双击（第二次 click）在窗口内到达则取消，不 selectSession；
-            // 若窗口内用户已通过其它入口切换了会话（行点击/newChat/路由回放），显式意图世代号已变 → 定时器作废，
-            // 不把会话切回本条（含「点击当前已是活跃的会话行」这种 activeId 不变的显式点击）。
+            // 若窗口内用户已通过其它入口切换了会话（行点击/newChat/路由回放），显式意图世代号已变 → 定时器作废；
+            // 若窗口内又点了另一条会话标题，票据已更新（后点击者胜出）→ 旧定时器作废。
             clearPendingSelect()
             const epochAtSchedule = getSelectionEpoch()
+            const ticketAtSchedule = nextPendingTitleSelect()
             selectTimerRef.current = setTimeout(() => {
               selectTimerRef.current = null
-              if (getSelectionEpoch() !== epochAtSchedule) {
+              if (!isLatestPendingTitleSelect(ticketAtSchedule) || getSelectionEpoch() !== epochAtSchedule) {
                 return
               }
               selectCurrent()
