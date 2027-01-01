@@ -14,6 +14,7 @@ import { Modal } from '../base/Modal.js'
 import { showToast } from '../base/toastState.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { HIVE_ENABLED, useRuntimeConfig } from '../../services/config.js'
+import { availablePoints } from '../../services/hive.js'
 import { openHiveAccount, openHiveLogin } from '../auth/hiveAuthState.js'
 import { closeTradePanel, openTradePanel } from '../trade/tradeUiState.js'
 import { isMerchant } from '../trade/merchant.js'
@@ -307,6 +308,7 @@ const HiveAccountButton = () => {
   const t = useTranslate()
   const account = useRuntimeConfig((state) => state.hiveAccount)
   const key = useRuntimeConfig((state) => state.hiveKey)
+  const points = key?.bound ? availablePoints(key) : null
   return (
     <button
       type="button"
@@ -318,7 +320,7 @@ const HiveAccountButton = () => {
       </span>
       <span className={styles.settingsLabel}>
         {account
-          ? `${account.displayName || account.username}${key?.bound && typeof key.balanceCents === 'number' ? ` · ${key.balanceCents} 积分` : ''}`
+          ? `${account.displayName || account.username}${typeof points === 'number' ? ` · ${points} 积分` : ''}`
           : t('hiveAccountButton')}
       </span>
     </button>

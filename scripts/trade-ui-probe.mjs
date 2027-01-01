@@ -3,7 +3,9 @@
  *   node scripts/trade-ui-probe.mjs
  * 验证：
  * - presets.ts 可编译导入且不再含已下线的 trade-market 预设；presets 中任意预设 html 通过 injectHtmlApp；
- * - UI 选择器探针：关键 data-testid / 文案 / 组件文件存在且 TradeDialogs 无旧残留。
+ * - UI 选择器探针：关键 data-testid / 文案 / 组件文件存在且 TradeDialogs 无旧残留；
+ * - 积分剩余额度：availablePoints 三档回退、refreshHivePoints 请求/保 apiKey/2s 节流/失败静默；
+ *   界面（Sider/账号弹窗/TradePanel/TransferTab）使用剩余而非上限；反向突变 --mutate=show-cap 必失败。
  */
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -12,6 +14,70 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+// 反向突变自证（可选，--mutate=show-cap）：临时把显示改回上限（balanceCents）→ 子探针必须失败 → 还原源码。
+const mutateArg = process.argv.find((arg) => arg.startsWith('--mutate='))
+const mutateName = mutateArg?.slice('--mutate='.length)
+const MUTATIONS = {
+  // 把侧栏与交易面板/转账页显示改回上限（balanceCents），弹窗剩余行也改回上限
+  'show-cap': [
+    {
+      file: 'src/components/sider/Sider.tsx',
+      from: "  const points = key?.bound ? availablePoints(key) : null",
+      to: "  const points = key?.bound && typeof key.balanceCents === 'number' ? key.balanceCents : null",
+    },
+    {
+      file: 'src/components/trade/TradePanel.tsx',
+      from: '  const remainingPoints = points ? availablePoints(points) : null',
+      to: '  const remainingPoints = points ? points.balanceCents : null',
+    },
+    {
+      file: 'src/components/trade/TransferTab.tsx',
+      from: "          剩余积分：{availablePoints(points) ?? '—'} 积分。输入对方用户名或用户 ID 查询后发起，",
+      to: "          剩余积分：{points ? points.balanceCents : '—'} 积分。输入对方用户名或用户 ID 查询后发起，",
+    },
+  ],
+}
+if (mutateName) {
+  const mutations = MUTATIONS[mutateName]
+  if (!mutations) {
+    console.error(`未知突变: ${mutateName}`)
+    process.exit(1)
+  }
+  const originals = []
+  try {
+    for (const m of mutations) {
+      const filePath = path.join(root, m.file)
+      const original = readFileSync(filePath, 'utf8')
+      if (!original.includes(m.from)) {
+        console.error(`突变锚点不存在: ${m.file}`)
+        process.exit(1)
+      }
+      originals.push({ filePath, original })
+      writeFileSync(filePath, original.replace(m.from, m.to))
+    }
+    let failed = false
+    try {
+      execFileSync(process.execPath, [fileURLToPath(import.meta.url)], {
+        cwd: root,
+        stdio: 'pipe',
+        encoding: 'utf8',
+      })
+    } catch {
+      failed = true
+    }
+    if (!failed) {
+      console.error(`突变 ${mutateName} 未被探针检出（应失败却通过）`)
+      process.exit(1)
+    }
+    console.log(`MUTATION OK: ${mutateName} → 探针 exit 1（改回上限显示必失败）`)
+  } finally {
+    for (const { filePath, original } of originals) {
+      writeFileSync(filePath, original)
+    }
+  }
+  process.exit(0)
+}
 const probeSaved = { globals: {} }
 const outDir = path.join(root, 'tmp', 'trade-ui-probe-build')
 rmSync(outDir, { recursive: true, force: true })
@@ -515,7 +581,7 @@ const assertEq = (actual, expected, label) => {
   assert.ok(appSrc.includes("{ balance: String(balance) }"), 'App 应传原始数字（模板已带单位）')
   assert.ok(!appSrc.includes('formatBalance(balance)'), '不得再传 formatBalance（会重复单位）')
 }
-// 6e. 基线存取：下单前记住余额，回跳后读取并清除
+  // 6e. 基线存取：下单前记住余额，回跳后读取并清除
   {
     const store = new Map()
     globalThis.sessionStorage = {
@@ -526,7 +592,144 @@ const assertEq = (actual, expected, label) => {
     hive2.rememberRechargeBaseline(120)
     assert.equal(hive2.takeRechargeBaseline(), 120, '应取回基线 120')
     assert.equal(hive2.takeRechargeBaseline(), null, '基线读取后应清除')
-      }
+  }
+
+  // 6f. 积分剩余额度：availablePoints 三档回退（remaining → 上限−已用 → 上限）
+  {
+    // 1) 优先 remainingCents（0 也有效）
+    assert.equal(hive2.availablePoints({ balanceCents: 1000, usedCents: 33, remainingCents: 967 }), 967, '优先 remainingCents')
+    assert.equal(hive2.availablePoints({ balanceCents: 1000, usedCents: 33, remainingCents: 0 }), 0, 'remainingCents=0 有效（不得回退上限）')
+    // 2) 缺省 remainingCents → 上限 − 已用（≥0）
+    assert.equal(hive2.availablePoints({ balanceCents: 1000, usedCents: 33 }), 967, '回退 balanceCents - usedCents')
+    assert.equal(hive2.availablePoints({ balanceCents: 1000, usedCents: 33, remainingCents: null }), 967, 'remainingCents=null 回退上限−已用')
+    assert.equal(hive2.availablePoints({ balanceCents: 100, usedCents: 150 }), 0, '上限−已用 夹到 ≥0')
+    // 3) 只有上限（旧服务端）→ 上限
+    assert.equal(hive2.availablePoints({ balanceCents: 1000 }), 1000, '旧服务端只有 balanceCents 回退上限')
+    assert.equal(hive2.availablePoints({ balanceCents: 1000, remainingCents: null }), 1000, '无 usedCents 且 remaining 空回退上限')
+    // 空/异常
+    assert.equal(hive2.availablePoints(null), null, '无 key 返回 null')
+    assert.equal(hive2.availablePoints({}), null, '无任何字段返回 null')
+  }
+
+  // 6g. refreshHivePoints：POST /api/chat/points/refresh（Bearer）更新剩余、保留 apiKey、2s 节流、失败静默
+  {
+    const mem2 = new Map([
+      ['chat-demo:hive-token', 'tok-r1'],
+      ['chat-demo:hive-account', JSON.stringify({ id: 'acc-1', username: 'u', displayName: 'U' })],
+    ])
+    globalThis.localStorage = {
+      getItem: (k) => (mem2.has(k) ? mem2.get(k) : null),
+      setItem: (k, v) => mem2.set(k, String(v)),
+      removeItem: (k) => mem2.delete(k),
+    }
+    const entry3 = path.join(root, 'scripts', '__trade-ui-probe-entry3.ts')
+    const outDir3 = path.join(root, 'tmp', 'trade-ui-probe-build3')
+    rmSync(outDir3, { recursive: true, force: true })
+    mkdirSync(outDir3, { recursive: true })
+    writeFileSync(entry3, `export * as hive from '../src/services/hive.js'\n`)
+    const rspackConfig3 = path.join(root, 'tmp', 'trade-ui-probe3.rspack.cjs')
+    writeFileSync(rspackConfig3, makeRspackConfig(entry3, 'probe3.cjs').replace(
+      `path: ${JSON.stringify(outDir)}`,
+      `path: ${JSON.stringify(outDir3)}`
+    ))
+    execFileSync(path.join(root, 'node_modules', '.bin', 'rspack'), ['build', '-c', rspackConfig3], { cwd: root, stdio: 'pipe' })
+    rmSync(entry3, { force: true })
+    rmSync(rspackConfig3, { force: true })
+    const hive3 = requireProbe(path.join(outDir3, 'probe3.cjs')).hive
+    assert.equal(hive3.getHiveToken(), 'tok-r1', 'probe3 应读到注入的会话令牌')
+    // 预置已绑定 key（含内存 apiKey）
+    hive3.useHiveSession.setState({
+      key: { bound: true, balanceCents: 1000, usedCents: 0, remainingCents: 1000, apiKey: 'mem-key', groupKey: 'normal', groupName: '普通组', concurrency: 4 },
+    })
+    const refreshRequests = []
+    globalThis.fetch = async (url, init) => {
+      refreshRequests.push({ url: String(url), method: init?.method ?? 'GET', auth: new Headers(init?.headers).get('authorization') })
+      return new Response(JSON.stringify({
+        balanceCents: 1000,
+        usedCents: 60,
+        remainingCents: 940,
+        usageSyncedAt: '2027-01-01T00:00:00Z',
+        groupKey: 'normal',
+        groupName: '普通组',
+        concurrency: 4,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+    hive3.resetHivePointsRefreshThrottle()
+    const refreshed = await hive3.refreshHivePoints()
+    assert.equal(refreshRequests.length, 1, '首次刷新应发 1 次请求')
+    assert.ok(refreshRequests[0].url.endsWith('/api/chat/points/refresh'), '应调 POST /api/chat/points/refresh')
+    assert.equal(refreshRequests[0].method, 'POST', '刷新应走 POST')
+    assert.equal(refreshRequests[0].auth, 'Bearer tok-r1', '刷新必须带 Bearer')
+    assert.equal(refreshed?.remainingCents, 940, '返回 points 结构含 remainingCents')
+    const keyAfter = hive3.useHiveSession.getState().key
+    assert.equal(keyAfter.usedCents, 60, 'key 元数据 usedCents 更新')
+    assert.equal(keyAfter.remainingCents, 940, 'key 元数据 remainingCents 更新')
+    assert.equal(keyAfter.balanceCents, 1000, 'key 元数据 balanceCents（上限）保留')
+    assert.equal(keyAfter.apiKey, 'mem-key', '刷新必须保留内存 apiKey')
+    assert.equal(keyAfter.bound, true, '刷新后仍为已绑定')
+    // 2s 节流：窗口内再调不发请求
+    const second = await hive3.refreshHivePoints()
+    assert.equal(refreshRequests.length, 1, '2s 节流窗口内不得重复发请求')
+    assert.equal(second?.remainingCents, 940, '节流期内返回当前缓存值')
+    // 失败静默：新令牌跳过节流（重置节流模拟过窗），500 不应抛错且保留现值
+    hive3.useHiveSession.setState({ token: 'tok-r2' })
+    hive3.resetHivePointsRefreshThrottle()
+    globalThis.fetch = async () => new Response(JSON.stringify({ code: 'E_UPSTREAM', message: 'magpie down' }), {
+      status: 502,
+      headers: { 'Content-Type': 'application/json' },
+    })
+    let throwErr = null
+    let failedResult = 'unset'
+    try {
+      failedResult = await hive3.refreshHivePoints()
+    } catch (err) {
+      throwErr = err
+    }
+    assert.equal(throwErr, null, '刷新失败不得抛错（不打断对话）')
+    assert.equal(failedResult, null, '刷新失败返回 null')
+    const keyAfterFail = hive3.useHiveSession.getState().key
+    assert.equal(keyAfterFail.remainingCents, 940, '刷新失败保留现值')
+    assert.equal(keyAfterFail.usedCents, 60, '刷新失败保留已用现值')
+    assert.equal(hive3.getHiveToken(), 'tok-r2', '刷新失败不得改动会话状态')
+    // 未绑定（无 key 元数据）时不发请求、不误标 bound
+    hive3.useHiveSession.setState({ key: null })
+    hive3.resetHivePointsRefreshThrottle()
+    const beforeUnbound = refreshRequests.length
+    const unboundResult = await hive3.refreshHivePoints()
+    assert.equal(unboundResult, null, '未绑定 key 元数据时不刷新')
+    assert.equal(hive3.useHiveSession.getState().key, null, '未绑定不得被标成已绑定')
+    void beforeUnbound
+    rmSync(outDir3, { recursive: true, force: true })
+  }
+
+  // 6h. UI 使用剩余而非上限（静态断言 + 仍保留 account-points）
+  {
+    const siderSrc = readFileSync(path.join(root, 'src/components/sider/Sider.tsx'), 'utf8')
+    assert.ok(siderSrc.includes('availablePoints(key)'), 'Sider 积分应来自 availablePoints（剩余）')
+    assert.ok(!siderSrc.includes('key.balanceCents'), 'Sider 不得直接显示 balanceCents（上限）')
+    const accountSrc = readFileSync(path.join(root, 'src/components/auth/HiveAccountDialog.tsx'), 'utf8')
+    assert.ok(accountSrc.includes('formatBalance(availablePoints(key) ?? 0)'), '账号弹窗首行应为剩余积分')
+    assert.ok(accountSrc.includes("t('hiveKeyUsed')"), '账号弹窗应展示已用行')
+    assert.ok(accountSrc.includes("t('hiveKeyCap')"), '账号弹窗应展示上限行')
+    assert.ok(accountSrc.includes('data-testid="account-points"'), '保留 account-points testid')
+    assert.ok(accountSrc.includes('refreshHivePoints()'), '账号弹窗打开应触发 refreshHivePoints')
+    const tradePanelSrc = readFileSync(path.join(root, 'src/components/trade/TradePanel.tsx'), 'utf8')
+    assert.ok(tradePanelSrc.includes('availablePoints(points)'), 'TradePanel 积分 summary 应使用 availablePoints')
+    assert.ok(!tradePanelSrc.includes('points.balanceCents'), 'TradePanel 不得直接显示上限')
+    const transferSrc = readFileSync(path.join(root, 'src/components/trade/TransferTab.tsx'), 'utf8')
+    assert.ok(transferSrc.includes("availablePoints(points) ?? '—'"), 'TransferTab 当前积分应显示剩余')
+    assert.ok(!transferSrc.includes('points.balanceCents'), 'TransferTab 不得直接显示上限')
+    const storeSrc = readFileSync(path.join(root, 'src/services/chat/store.ts'), 'utf8')
+    assert.ok(storeSrc.includes('refreshHivePoints()'), '每轮对话 finally 应调用 refreshHivePoints')
+    const zhSrc = readFileSync(path.join(root, 'src/i18n/zh.ts'), 'utf8')
+    const enSrc = readFileSync(path.join(root, 'src/i18n/en.ts'), 'utf8')
+    assert.ok(zhSrc.includes("hiveKeyBalance: '剩余积分'"), 'zh hiveKeyBalance 应为剩余积分')
+    assert.ok(zhSrc.includes("hiveKeyUsed: '已用'"), 'zh 应有 hiveKeyUsed')
+    assert.ok(zhSrc.includes("hiveKeyCap: '积分上限'"), 'zh 应有 hiveKeyCap')
+    assert.ok(enSrc.includes("hiveKeyBalance: 'Remaining points'"), 'en hiveKeyBalance 应为 Remaining points')
+    assert.ok(enSrc.includes("hiveKeyUsed: 'Used'"), 'en 应有 hiveKeyUsed')
+    assert.ok(enSrc.includes("hiveKeyCap: 'Points cap'"), 'en 应有 hiveKeyCap')
+  }
 }
 
 // 清理探针产物与全局 stub（避免污染后续脚本/CI 工作区）

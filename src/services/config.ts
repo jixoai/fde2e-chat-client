@@ -8,6 +8,7 @@ import {
   fetchHiveChatConfig,
   getHiveToken,
   normalizeModelConfigs,
+  refreshHivePoints,
   setHiveKeyMeta,
   useHiveSession,
   type ChatModelConfig,
@@ -103,6 +104,9 @@ function ifKeyMeta(key: HiveKeyInfo | null): Omit<HiveKeyInfo, 'apiKey' | 'creat
     groupKey: key.groupKey,
     groupName: key.groupName,
     balanceCents: key.balanceCents,
+    usedCents: key.usedCents,
+    remainingCents: key.remainingCents,
+    usageSyncedAt: key.usageSyncedAt,
     concurrency: key.concurrency,
   }
 }
@@ -529,6 +533,10 @@ export const refreshHiveMeta = async (): Promise<void> => {
       hiveRuntime: response.config,
       hiveRecharge: response.config?.recharge ? { enabled: response.config.recharge.enabled } : null,
     })
+    // 配置里的用量可能是缓存值：随后按需刷新一次真实用量（客户端 2s 节流；失败静默保留现值）。
+    if (response.key.bound) {
+      void refreshHivePoints(token)
+    }
   } catch {
     // 刷新失败保持现状，下次重载再取
   }

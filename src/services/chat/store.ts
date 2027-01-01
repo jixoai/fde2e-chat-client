@@ -10,6 +10,7 @@ import type {
   ToolResultParam,
 } from '../api/types.js'
 import { HIVE_ENABLED, getGatewayConfig, getModelOption, useRuntimeConfig } from '../config.js'
+import { refreshHivePoints } from '../hive.js'
 import { useSettings } from '../settings.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
 import {
@@ -2281,6 +2282,11 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     // P1-5：已删除会话不再因流结束被重新加入后台运行
     if (sessionExists) {
       noteSessionActivity(sessionId)
+    }
+    // 每轮对话结束（done/stopped/error）按需刷新剩余积分：触发生在 finally 之后，
+    // 不阻塞流式收尾；客户端 2s 节流；失败静默保留现值，不改会话状态。
+    if (HIVE_ENABLED) {
+      void refreshHivePoints()
     }
     // 回复完成落盘后检查自动压缩（异步后台任务，不占 streaming、不阻塞下一次发送）。
     if (!controller.signal.aborted) {

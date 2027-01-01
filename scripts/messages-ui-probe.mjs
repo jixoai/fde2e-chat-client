@@ -498,6 +498,9 @@ const server = createServer(async (req, res) => {
     if (pathname === '/api/chat/points/me') {
       return json(res, 200, ME_POINTS)
     }
+    if (pathname === '/api/chat/points/refresh' && method === 'POST') {
+      return json(res, 200, ME_POINTS.points)
+    }
     if (pathname === '/api/chat/points/intents' || pathname === '/api/chat/points/ledger') {
       return json(res, 200, { items: [], total: 0 })
     }

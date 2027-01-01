@@ -6,6 +6,7 @@ import {
   useTradeStore,
   type TradeLookupItem,
 } from '../../services/trade/store.js'
+import { availablePoints } from '../../services/hive.js'
 import { Button } from '../base/Button.js'
 import { setTradeTab } from './tradeUiState.js'
 import styles from './Trade.module.css'
@@ -92,7 +93,7 @@ export const TransferTab = () => {
       <div>
         <h3 className={styles.sectionTitle}>转账积分</h3>
         <p className={styles.sectionHint}>
-          当前积分：{points ? points.balanceCents : '—'} 积分。输入对方用户名或用户 ID 查询后发起，
+          剩余积分：{availablePoints(points) ?? '—'} 积分。输入对方用户名或用户 ID 查询后发起，
           金额单位为整数积分。
         </p>
       </div>

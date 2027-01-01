@@ -11,5 +11,5 @@ export const openHiveAccount = () =>
   useHiveAuthDialog.setState({ accountOpen: true, loginOpen: false })
 export const closeHiveAccount = () => useHiveAuthDialog.setState({ accountOpen: false })
 
-/** 积分展示：整数积分（balanceCents 即积分，文案统一称「积分」） */
+/** 积分展示：整数积分（数值已由 availablePoints 换算为剩余；文案统一称「积分」） */
 export const formatBalance = (cents: number): string => `${cents} 积分`

@@ -23,12 +23,60 @@ export type HiveKeyInfo = {
   baseUrl?: string
   groupKey?: string
   groupName?: string
+  /** 积分上限（分；Magpie total cost 上限），不是可花费余额 */
   balanceCents?: number
+  /** 已用积分（分；来自 Magpie 用量缓存/刷新） */
+  usedCents?: number
+  /** 剩余积分（分；可空＝未知/无限；缺省时用 balanceCents - usedCents 回退） */
+  remainingCents?: number | null
+  /** 用量缓存最近同步时间（可空） */
+  usageSyncedAt?: string | null
   concurrency?: number
   magpieKeyMasked?: string
   /** 仅当前登录者本人的专属 gateway key（内存态，不持久化） */
   apiKey?: string
   created?: boolean
+}
+
+/** 积分数值来源：key 元数据与 /api/chat/points/me 返回的 points 结构均满足。 */
+export type HivePointsSource = {
+  balanceCents?: number
+  usedCents?: number
+  remainingCents?: number | null
+}
+
+/**
+ * 可花费积分（剩余额度）纯函数：
+ * 1) 优先 remainingCents（number 即采用，0 也有效）；
+ * 2) 否则 balanceCents - usedCents（不小于 0）；
+ * 3) 再否则 balanceCents（旧服务端只给上限）；
+ * 无任何上限字段返回 null（界面显示占位，不崩溃）。
+ */
+export const availablePoints = (key: HivePointsSource | null | undefined): number | null => {
+  if (!key) {
+    return null
+  }
+  if (typeof key.remainingCents === 'number' && Number.isFinite(key.remainingCents)) {
+    return key.remainingCents
+  }
+  if (typeof key.balanceCents === 'number' && Number.isFinite(key.balanceCents)) {
+    if (typeof key.usedCents === 'number' && Number.isFinite(key.usedCents)) {
+      return Math.max(0, key.balanceCents - key.usedCents)
+    }
+    return key.balanceCents
+  }
+  return null
+}
+
+/** 积分 DTO（GET /api/chat/points/me 的 points；POST /api/chat/points/refresh 返回同结构）。 */
+export type HivePoints = {
+  balanceCents?: number
+  usedCents?: number
+  remainingCents?: number | null
+  usageSyncedAt?: string | null
+  groupKey?: string
+  groupName?: string
+  concurrency?: number
 }
 
 /**
@@ -989,3 +1037,110 @@ export const ensureHiveKey = async (
   useHiveSession.setState({ key, keyError: null })
   return key
 }
+
+/** 客户端积分刷新节流窗口（毫秒；与服务端每账号 2s 节流对齐）。 */
+export const POINTS_REFRESH_THROTTLE_MS = 2000
+
+let lastPointsRefreshAt = 0
+let pointsRefreshInFlight: Promise<HivePoints | null> | null = null
+
+const pointsFromKey = (key: HiveKeyInfo | null): HivePoints | null => {
+  if (!key?.bound) {
+    return null
+  }
+  return {
+    balanceCents: key.balanceCents,
+    usedCents: key.usedCents,
+    remainingCents: key.remainingCents ?? null,
+    usageSyncedAt: key.usageSyncedAt ?? null,
+    groupKey: key.groupKey,
+    groupName: key.groupName,
+    concurrency: key.concurrency,
+  }
+}
+
+/** 重置刷新节流（供探针/测试在用例间隔离；正常业务不调用）。 */
+export const resetHivePointsRefreshThrottle = (): void => {
+  lastPointsRefreshAt = 0
+  pointsRefreshInFlight = null
+}
+
+/**
+ * 按需刷新登录者积分用量：POST /api/chat/points/refresh（Bearer）。
+ * - 返回与 /api/chat/points/me 相同的 points 结构（兼容直接 points 或 {points} 包装）；
+ * - 客户端 2s 节流：窗口内/在途直接复用当前缓存或同一 Promise，不发新请求；
+ * - 成功：更新 useHiveSession.key（保留内存 apiKey；useRuntimeConfig.hiveKey 由订阅同步）；
+ * - 失败/未登录：静默返回 null，保留现值，不抛错、不改会话状态。
+ */
+export const refreshHivePoints = async (
+  token: string | null = getHiveToken()
+): Promise<HivePoints | null> => {
+  if (!token) {
+    return null
+  }
+  if (!useHiveSession.getState().key?.bound) {
+    // 尚无已绑定的专属 Key 元数据：没有可更新的缓存，避免把未绑定状态误标为已绑定。
+    return null
+  }
+  const now = Date.now()
+  if (now - lastPointsRefreshAt < POINTS_REFRESH_THROTTLE_MS) {
+    if (pointsRefreshInFlight) {
+      return pointsRefreshInFlight
+    }
+    return pointsFromKey(useHiveSession.getState().key)
+  }
+  lastPointsRefreshAt = now
+  const attempt: Promise<HivePoints | null> = (async (): Promise<HivePoints | null> => {
+    try {
+      const response = await hiveRequest<HivePoints | { points?: HivePoints }>(
+        token,
+        '/api/chat/points/refresh',
+        { method: 'POST', body: '{}' }
+      )
+      if (getHiveToken() !== token) {
+        return null
+      }
+      if (response === null || typeof response !== 'object') {
+        return null
+      }
+      const record = response as Record<string, unknown>
+      const raw =
+        record.points !== null && typeof record.points === 'object'
+          ? (record.points as HivePoints)
+          : (response as HivePoints)
+      if (!raw || typeof raw !== 'object') {
+        return null
+      }
+      const hasUsageFields =
+        typeof raw.balanceCents === 'number' ||
+        typeof raw.usedCents === 'number' ||
+        typeof raw.remainingCents === 'number'
+      if (!hasUsageFields) {
+        return null
+      }
+      setHiveKeyMeta({
+        bound: true,
+        ...(typeof raw.balanceCents === 'number' ? { balanceCents: raw.balanceCents } : {}),
+        ...(typeof raw.usedCents === 'number' ? { usedCents: raw.usedCents } : {}),
+        ...('remainingCents' in raw
+          ? { remainingCents: typeof raw.remainingCents === 'number' ? raw.remainingCents : null }
+          : {}),
+        ...('usageSyncedAt' in raw
+          ? { usageSyncedAt: typeof raw.usageSyncedAt === 'string' ? raw.usageSyncedAt : null }
+          : {}),
+        ...(typeof raw.groupKey === 'string' && raw.groupKey ? { groupKey: raw.groupKey } : {}),
+        ...(typeof raw.groupName === 'string' && raw.groupName ? { groupName: raw.groupName } : {}),
+        ...(typeof raw.concurrency === 'number' ? { concurrency: raw.concurrency } : {}),
+      })
+      return pointsFromKey(useHiveSession.getState().key)
+    } catch {
+      // 刷新失败保留现值、不打断对话
+      return null
+    } finally {
+      pointsRefreshInFlight = null
+    }
+  })()
+  pointsRefreshInFlight = attempt
+  return attempt
+}
+
