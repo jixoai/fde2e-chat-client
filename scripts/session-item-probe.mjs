@@ -67,23 +67,23 @@ assert.equal(typeof formatSessionRef, 'function', '导出 formatSessionRef')
 
 // 复制引用格式：`[#TITLE](#SESSION_ID)`（spec 场景）
 assert.equal(formatSessionRef({ id: 'abc-123', title: '周报计划' }), '[#周报计划](#abc-123)')
-// 转义：`]` → `\]`
-assert.equal(escapeSessionRefTitle('a]b'), 'a\\]b')
-assert.equal(escapeSessionRefTitle('a]b]c'), 'a\\]b\\]c')
+// 转义：Markdown 行内语法字符用数字实体（&#NN;）表示（`]` → `&#93;`、`[` → `&#91;`）
+assert.equal(escapeSessionRefTitle('a]b'), 'a&#93;b')
+assert.equal(escapeSessionRefTitle('a]b]c'), 'a&#93;b&#93;c')
 // 换行/回车 → 空格 + trim
 assert.equal(escapeSessionRefTitle('第一行\n第二行'), '第一行 第二行')
 assert.equal(escapeSessionRefTitle('第一行\r\n第二行'), '第一行 第二行')
 assert.equal(escapeSessionRefTitle('第一行\r第二行'), '第一行 第二行')
 assert.equal(escapeSessionRefTitle(' \n 标题 \n '), '标题')
 assert.equal(escapeSessionRefTitle('  前后空白  '), '前后空白')
-assert.equal(escapeSessionRefTitle('多\n行]混合\n\n标题'), '多 行\\]混合  标题')
+assert.equal(escapeSessionRefTitle('多\n行]混合\n\n标题'), '多 行&#93;混合  标题')
 // 无特殊字符不变
-assert.equal(escapeSessionRefTitle('普通标题 123 #tag [x'), '普通标题 123 #tag [x')
-// `[` 不转义，仅 `]` 转义（标题含完整 `[x]` 时 `]` 被转义）
-assert.equal(escapeSessionRefTitle('普通标题 [x]'), '普通标题 [x\\]')
+assert.equal(escapeSessionRefTitle('普通标题 123 #tag ok'), '普通标题 123 #tag ok')
+// `[` 与 `]` 都转义（标题含完整 `[x]` 时两括号被实体化，Markdown 链接解析不受破坏）
+assert.equal(escapeSessionRefTitle('普通标题 [x]'), '普通标题 &#91;x&#93;')
 // 空标题保留空（由调用方用 untitledChat 兜底）
 assert.equal(formatSessionRef({ id: 'id-1', title: '' }), '[#](#id-1)')
-assert.equal(formatSessionRef({ id: 'id-2', title: 'A]B\nC' }), '[#A\\]B C](#id-2)')
+assert.equal(formatSessionRef({ id: 'id-2', title: 'A]B\nC' }), '[#A&#93;B C](#id-2)')
 // id 不转义（本地 UUID/任意非空 id 直接拼入）
 assert.equal(formatSessionRef({ id: 'a-b_c.d', title: 'T' }), '[#T](#a-b_c.d)')
 
@@ -125,7 +125,8 @@ assert.ok(sessionItem.includes('onBlur={(event) => finish(event.target.value)}')
 assert.ok(/if \(title\.trim\(\) && title\.trim\(\) !== displayTitle\)/.test(sessionItem), '空标题/未变化不提交')
 assert.ok(sessionItem.includes('renameInputRef.current?.focus()') && sessionItem.includes('renameInputRef.current?.select()'), '进入编辑后聚焦并选中文本')
 assert.ok(sessionItem.includes('CLICK_SELECT_DELAY') && sessionItem.includes('DOUBLE_TAP_WINDOW'), '标题单击延迟选中窗口 + double tap 识别')
-assert.ok(/event\.detail >= 2 \|\| now - lastTitleClickRef\.current < DOUBLE_TAP_WINDOW/.test(sessionItem), '触屏 double tap 也进入重命名')
+assert.ok(/event\.detail >= 2 \|\| \(tappish && now - lastTitleClickRef\.current < DOUBLE_TAP_WINDOW\)/.test(sessionItem), '触屏 double tap 也进入重命名（鼠标单击不受时间窗误伤）')
+assert.ok(sessionItem.includes('onPointerDown') && sessionItem.includes('lastPointerTypeRef'), '按指针类型区分触屏 double tap 与鼠标单击')
 
 // 右键菜单：onContextMenu preventDefault + stopPropagation；portal 到 body
 assert.ok(/onContextMenu=\{\(event\) => \{[\s\S]*?event\.preventDefault\(\)[\s\S]*?event\.stopPropagation\(\)[\s\S]*?openMenuAtPoint\(event\)/.test(sessionItem), 'onContextMenu 必须 preventDefault + stopPropagation + 按坐标打开')
@@ -620,10 +621,14 @@ try {
   await waitFor(`document.querySelector('[data-session-id="S2"][data-testid="session-item"] [data-testid="session-title"]')?.textContent === '失焦标题'`, 3_000, 'title updated on blur')
   console.log('OK 3.2: 空标题不提交 / Esc 取消不修改 / 失焦提交')
 
-  // ---- 3.3 触屏 double tap（两次 click 间隔 < 窗口，detail=1）进入重命名 ----
+  // ---- 3.3 触屏 double tap（pointerType=touch 两次 click 间隔 < 窗口，detail=1）进入重命名；
+  //      鼠标同一时间窗内两次慢速单击（detail=1）不得误入重命名 ----
   await evaluate(`(() => {
     const title = document.querySelector('[data-session-id="S2"][data-testid="session-item"] [data-testid="session-title"]');
+    const pd = () => title.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }));
+    pd();
     title.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+    pd();
     title.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
   })()`)
   await waitFor(`document.querySelector('[data-testid="session-rename-input"]')`, 3_000, 'double tap enters editing')
@@ -631,7 +636,18 @@ try {
   await waitFor(`!document.querySelector('[data-testid="session-rename-input"]')`, 3_000, 'double tap edit closed')
   await sleep(350)
   assert.equal(await titleTextOf('S2'), '失焦标题', 'double tap Esc 后标题不变')
-  console.log('OK 3.3: 触屏 double tap 进入行内重命名')
+  // 鼠标慢速两次单击（间隔 < 320ms、detail=1）不进入重命名（只有真实 dblclick/detail>=2 才重命名）
+  await evaluate(`(() => {
+    const title = document.querySelector('[data-session-id="S2"][data-testid="session-item"] [data-testid="session-title"]');
+    const pd = () => title.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }));
+    pd();
+    title.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+    pd();
+    title.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+  })()`)
+  await sleep(120)
+  assert.equal(await evaluate(`Boolean(document.querySelector('[data-testid="session-rename-input"]'))`), false, '鼠标两次慢速单击不误入重命名')
+  console.log('OK 3.3: 触屏 double tap 进入行内重命名；鼠标两次单击不误入')
 
   // ---- 3.4 单击普通会话项仍选中（延迟选中回归） ----
   await evaluate(`document.querySelector('[data-session-id="S2"][data-testid="session-item"]').click()`)
@@ -743,7 +759,7 @@ try {
   await openContextMenuOn('S2')
   await clickMenuKey('copy-ref')
   await waitFor(`window.__copiedText !== null`, 3_000, 'clipboard written')
-  assert.equal(await evaluate(`window.__copiedText`), '[#周报\\]计划](#S2)', '复制引用转义 `]` 并拼接 id')
+  assert.equal(await evaluate(`window.__copiedText`), '[#周报&#93;计划](#S2)', '复制引用实体转义 `]` 并拼接 id')
   await waitFor(`!document.querySelector('[data-testid="session-context-menu"]')`, 3_000, 'menu closed after copy')
   await waitFor(`[...document.querySelectorAll('[role="status"]')].some((el) => (el.textContent || '').includes('已复制引用'))`, 3_000, 'copied toast visible')
   shotFiles.push(await screenshot('03-copy-ref-toast'))

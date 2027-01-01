@@ -61,8 +61,10 @@ export const SessionItem = memo(function SessionItem({
   const cancelRenameRef = useRef(false)
   /** 标题单击的延迟选中定时器（双击时取消） */
   const selectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  /** 标题最近一次单击时间：用于触屏 double tap 识别（click.detail 在触屏上不一定递增） */
+  /** 标题最近一次单击时间：仅用于触屏 double tap 识别（鼠标走 detail/dblclick，时间窗会误伤慢速两次单击） */
   const lastTitleClickRef = useRef(0)
+  /** 最近一次在标题上按下时的指针类型（触屏 click.detail 不递增，需要按时间窗识别 double tap） */
+  const lastPointerTypeRef = useRef<string>('mouse')
   /** 右键菜单的视口坐标；null = 未打开 */
   const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null)
   // 运行中分区关闭按钮双重确认：首次点击只进入红色「确认」态（不关闭），再次点击才执行
@@ -285,6 +287,9 @@ export const SessionItem = memo(function SessionItem({
           className={styles.title}
           data-testid="session-title"
           // 双击标题进入行内重命名：阻止默认选中文本与冒泡（不触发选中会话/菜单）
+          onPointerDown={(event) => {
+            lastPointerTypeRef.current = event.pointerType || 'mouse'
+          }}
           onDoubleClick={(event) => {
             event.preventDefault()
             event.stopPropagation()
@@ -292,10 +297,13 @@ export const SessionItem = memo(function SessionItem({
           }}
           onClick={(event) => {
             event.stopPropagation()
+            const tappish = lastPointerTypeRef.current !== 'mouse'
             const now = Date.now()
             const isDoubleTap =
-              event.detail >= 2 || now - lastTitleClickRef.current < DOUBLE_TAP_WINDOW
-            lastTitleClickRef.current = now
+              event.detail >= 2 || (tappish && now - lastTitleClickRef.current < DOUBLE_TAP_WINDOW)
+            if (tappish) {
+              lastTitleClickRef.current = now
+            }
             if (isDoubleTap) {
               // 双击/双触：进入重命名，不选中会话（鼠标 dblclick 随后也会调用 startEditing，幂等）
               event.preventDefault()

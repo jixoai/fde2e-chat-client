@@ -728,6 +728,10 @@ try {
         .join(' ')
       if (text) pageErrors.push(text)
     }
+    if (msg.method === 'Page.javascriptDialogOpening') {
+      // R11 运行中小程序触发的 beforeunload 确认：自动接受，避免 Page.navigate 挂起
+      void send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {})
+    }
   }
   await send('Page.enable')
   await send('Runtime.enable')
@@ -1094,6 +1098,84 @@ try {
   await waitFor(`location.hash === '#/s/S1'`, 5_000, 'switch back to S1')
   await waitFor(`/:running:|:ready:/.test(document.querySelector('[data-testid="miniapp-panel"]')?.getAttribute('data-instance-statuses') || '')`, 5_000, 'miniapp still running after round-trip')
   console.log('OK R11: 跨 View Transition 运行中小程序 iframe 同一节点且运行不断')
+
+  // ---- 12) View Transitions 开启时跨会话 popstate / 深链回放交易面板（复核 P1 回归）----
+  await closeTradeIfOpen()
+  await send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
+  })
+  await setViewport(1440, 900)
+  await sleep(200)
+  await send('Page.navigate', { url: `${ORIGIN}/#/s/S2` })
+  await waitFor(`document.documentElement.dataset.bootPhase === 'kernel'`, 25_000, 'kernel R12 start')
+  await waitFor(`document.querySelector('[data-testid="session-item"][data-session-id="S2"]')?.className.includes('active')`, 8_000, 'R12: S2 active')
+  // S2 → 点 S1（push）→ 开交易 → 切回 S2（push）→ history.back() 应还原「S1 + 交易面板」
+  await evaluate(`(() => {
+    const sel = '[data-testid="session-item"][data-session-id="S1"], [data-testid="session-bg-item"][data-session-id="S1"]';
+    const el = document.querySelector(sel);
+    if (el) { el.click(); return true; }
+    const btn = document.querySelector('[data-testid="tablet-sider-open"], [data-testid="mobile-sider-open"]');
+    if (btn) btn.click();
+    return false;
+  })()`)
+  await sleep(250)
+  await evaluate(`(() => {
+    const el = document.querySelector('[data-testid="session-item"][data-session-id="S1"], [data-testid="session-bg-item"][data-session-id="S1"]');
+    if (el) el.click();
+  })()`)
+  await waitFor(`location.hash === '#/s/S1'`, 4_000, 'R12: S1 selected')
+  await openTradeViaSider('R12: open trade on S1')
+  await waitFor(`location.hash === '#/s/S1?panel=trade&role=buyer&tab=products'`, 4_000, 'R12: trade hash on S1')
+  await evaluate(`(() => {
+    const el = document.querySelector('[data-testid="session-item"][data-session-id="S2"], [data-testid="session-bg-item"][data-session-id="S2"]');
+    if (el) el.click();
+  })()`)
+  await waitFor(`location.hash === '#/s/S2'`, 4_000, 'R12: switched to S2')
+  await waitFor(`!document.querySelector('[data-testid="trade-panel"]')`, 4_000, 'R12: trade closed on switch')
+  await evaluate('history.back()')
+  await waitFor(`location.hash === '#/s/S1?panel=trade&role=buyer&tab=products'`, 5_000, 'R12: back restores trade hash')
+  await waitFor(`document.querySelector('[data-testid="trade-panel"]')`, 6_000, 'R12: back restores trade panel')
+  await waitFor(`document.querySelector('[data-testid="session-item"][data-session-id="S1"], [data-testid="session-bg-item"][data-session-id="S1"]')?.className.includes('active')`, 4_000, 'R12: back restores S1 active')
+  const r12Back = await evaluate(`({ hash: location.hash, role: document.querySelector('[data-testid="trade-panel"]')?.getAttribute('data-role'), tab: document.querySelector('[data-testid="trade-panel"]')?.getAttribute('data-tab'), active: [...document.querySelectorAll('[data-testid="session-item"], [data-testid="session-bg-item"]')].find((el) => el.className.includes('active'))?.getAttribute('data-session-id') })`)
+  assert.equal(r12Back.hash, '#/s/S1?panel=trade&role=buyer&tab=products', `R12: back 后 hash 完整保留交易查询: ${JSON.stringify(r12Back)}`)
+  assert.equal(r12Back.role, 'buyer')
+  assert.equal(r12Back.tab, 'products')
+  await shotFiles.push(await screenshot('07-r12-back-restores-trade'))
+  await evaluate('history.forward()')
+  await waitFor(`location.hash === '#/s/S2'`, 4_000, 'R12: forward to S2')
+  await waitFor(`!document.querySelector('[data-testid="trade-panel"]')`, 4_000, 'R12: forward closes trade')
+  // 跨会话直接改 hash 到交易深链（4 轮交替）：面板按深链打开且 hash 不被洗掉
+  for (let i = 0; i < 4; i += 1) {
+    const target = i % 2 === 0 ? 'S1' : 'S2'
+    await evaluate(`location.hash = '#/s/${target}?panel=trade&role=seller&tab=orders'`)
+    await waitFor(`document.querySelector('[data-testid="trade-panel"]')?.getAttribute('data-role') === 'seller'`, 6_000, `R12: hash deep link round ${i} seller`)
+    await waitFor(`document.querySelector('[data-testid="trade-panel"]')?.getAttribute('data-tab') === 'orders'`, 6_000, `R12: hash deep link round ${i} orders`)
+    await waitFor(`document.querySelector('[data-testid="session-item"][data-session-id="${target}"], [data-testid="session-bg-item"][data-session-id="${target}"]')?.className.includes('active')`, 5_000, `R12: hash deep link round ${i} active ${target}`)
+    await sleep(250)
+    const roundState = await evaluate(`({ hash: location.hash, panel: Boolean(document.querySelector('[data-testid="trade-panel"]')), active: [...document.querySelectorAll('[data-testid="session-item"], [data-testid="session-bg-item"]')].find((el) => el.className.includes('active'))?.getAttribute('data-session-id') })`)
+    assert.equal(roundState.hash, `#/s/${target}?panel=trade&role=seller&tab=orders`, `R12: 跨会话深链 hash 保留（round ${i}）: ${JSON.stringify(roundState)}`)
+    assert.equal(roundState.panel, true, `R12: 跨会话深链面板保持打开（round ${i}）`)
+    assert.equal(roundState.active, target, `R12: 跨会话深链会话正确（round ${i}）`)
+    // 下一轮从当前会话切走（保证是「跨会话」）
+    await evaluate(`location.hash = '#/s/${target === 'S1' ? 'S2' : 'S1'}'`)
+    await waitFor(`!document.querySelector('[data-testid="trade-panel"]')`, 5_000, `R12: leave trade route round ${i}`)
+  }
+  console.log('OK R12: VT 开启时跨会话 back/forward/深链回放交易面板（hash 不被洗掉）')
+
+  // ---- 13) navigate 只改 hash，保留 pathname/search（Chrome 真实 location.search）----
+  await closeTradeIfOpen()
+  await send('Page.navigate', { url: `${ORIGIN}/?utm_probe=1#/s/S1` })
+  await waitFor(`document.documentElement.dataset.bootPhase === 'kernel'`, 25_000, 'kernel R13 search')
+  await waitFor(`document.querySelector('[data-testid="session-item"][data-session-id="S1"], [data-testid="session-bg-item"][data-session-id="S1"]')?.className.includes('active')`, 8_000, 'R13: S1 active')
+  await evaluate(`document.querySelector('[data-testid="session-item"][data-session-id="S2"]').click()`)
+  await waitFor(`location.hash === '#/s/S2'`, 4_000, 'R13: click S2 updates hash')
+  const r13 = await evaluate(`({ search: location.search, path: location.pathname, hash: location.hash })`)
+  assert.equal(r13.search, '?utm_probe=1', `R13: pushState 导航保持 location.search: ${JSON.stringify(r13)}`)
+  assert.equal(r13.path, '/', 'R13: pathname 保持 /')
+  await openTradeViaSider('R13: open trade')
+  await waitFor(`location.hash.startsWith('#/s/S2?panel=trade')`, 4_000, 'R13: trade hash')
+  assert.equal(await evaluate('location.search'), '?utm_probe=1', 'R13: 开交易后 search 仍保持')
+  console.log('OK R13: navigate 只改 hash 保留 pathname/search（真实浏览器验证）')
 
   assert.deepEqual(pageErrors, [], `页面不应有 console error/exception: ${pageErrors.join('; ')}`)
 

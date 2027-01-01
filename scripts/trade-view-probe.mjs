@@ -110,6 +110,17 @@ if (mutateMode) {
 rmSync(tmpRoot, { recursive: true, force: true })
 mkdirSync(tmpRoot, { recursive: true })
 mkdirSync(shotDir, { recursive: true })
+// 任何提前退出（Node 段断言失败、信号）都清理临时产物，避免残留 tmp 目录
+const cleanupOnExit = () => {
+  for (const dir of [tmpRoot, path.join(root, 'dist')]) {
+    try {
+      rmSync(dir, { recursive: true, force: true })
+    } catch {}
+  }
+}
+process.on('exit', cleanupOnExit)
+process.on('SIGINT', () => process.exit(130))
+process.on('SIGTERM', () => process.exit(143))
 
 // 内嵌 SnapDOM 源码（与 host.ts 的 SNAPDOM_SOURCE 同源；供探针直接走 iframe 截图协议）
 const snapdomSource = (() => {

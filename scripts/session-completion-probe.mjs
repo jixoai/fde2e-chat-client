@@ -85,6 +85,13 @@ const noTriggerCases = [
   ['fenced ``` block 内', '```\n#foo', 8],
   ['fenced ~~~ block 内', '~~~\n#foo', 8],
   ['行内反引号内', 'a `#foo', 8],
+  // P2 复核：fenced 内容行首 ``` 不得误闭合 ~~~ 围栏
+  ['~~~ 围栏内内容行首 ``` 不闭合', '~~~\n```\n#foo\n~~~', 12],
+  ['``` 围栏内内容行首 ~~~ 不闭合', '```\n~~~\n#foo\n```', 12],
+  ['```` 围栏内更短 ``` 不闭合', '````\n```\n#foo\n````', 13],
+  // P2 复核：行内 code 多反引号（可跨行）不得误判
+  ['跨行行内 code span 内不触发', '`a\n#foo ` x', 7],
+  ['双反引号 span 内不触发', 'a ``code ` #x `` ', 14],
   ['# 后含制表符', '#foo\tbar', 5],
   ['# 后含换行', '#foo\n', 5],
   ['query 超长', `#${'a'.repeat(65)}`, 66],
@@ -112,6 +119,8 @@ const triggerCases = [
   ['# 后非空白但 caret 在词尾（后面是行尾）', 'x #foo', 6, { start: 2, end: 6, query: 'foo' }],
   ['# 后接标点（查询词含符号）', ' #foo-bar', 9, { start: 1, end: 9, query: 'foo-bar' }],
   ['#foo 后接空格，光标在词尾（查询词末尾）', '#foo bar', 4, { start: 0, end: 4, query: 'foo' }],
+  ['跨行行内 code 关闭后 # 触发（原奇偶判定误判）', '`a\nb` #foo', 10, { start: 6, end: 10, query: 'foo' }],
+  ['行内 code 关闭后 # 触发', 'a `x` #z', 8, { start: 6, end: 8, query: 'z' }],
 ]
 for (const [label, text, caret, expected] of triggerCases) {
   assert.deepEqual(findSessionCompletionTrigger(text, caret), expected, `应触发: ${label}`)
@@ -157,7 +166,7 @@ assert.deepEqual(
 )
 
 // 转义 / 格式化 / 应用
-assert.equal(escapeSessionRefTitle('周报]计划\n第二行'), '周报\\]计划 第二行', '标题转义 ] 与换行')
+assert.equal(escapeSessionRefTitle('周报]计划\n第二行'), '周报&#93;计划 第二行', '标题实体转义 ] 与换行')
 assert.equal(
   formatSessionRefToken({ id: 'abc', title: '周报' }, '新对话'),
   '[#周报](#abc)',
@@ -201,7 +210,7 @@ const appliedLeading = applySessionCompletion(
   { id: 's-9', title: '带]标题' },
   '新对话'
 )
-assert.equal(appliedLeading.text, '前 [#带\\]标题](#s-9) ', '前导空格保留 + 标题 ] 转义')
+assert.equal(appliedLeading.text, '前 [#带&#93;标题](#s-9) ', '前导空格保留 + 标题 ] 实体转义')
 const appliedAtEnd = applySessionCompletion(
   '#fe',
   { start: 0, end: 3, query: 'fe' },

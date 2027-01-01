@@ -128,17 +128,8 @@ export const App = () => {
 
   // 搜索结果面板只属于当前会话
   useEffect(closeSearchPanel, [activeId])
-  // 侧栏切换会话时关闭交易视图（登录/启动恢复 activeId 不算切换：仅比较挂载后的实际变化）
-  const previousActiveIdRef = useRef(activeId)
-  useEffect(() => {
-    if (previousActiveIdRef.current === activeId) {
-      return
-    }
-    previousActiveIdRef.current = activeId
-    if (useTradeUiState.getState().panelOpen) {
-      closeTradePanel()
-    }
-  }, [activeId])
+  // 侧栏切换会话时关闭交易视图由 navigation 的 activeId 订阅统一处理（路由回放期间不关闭，
+  // 由 applyRouteState 按路由决定开/关——避免 View Transition 回放被本 effect 抢关并洗掉 hash）。
   // 打开搜索结果面板时关闭交易视图（面板层级 700 低于交易视图，避免被遮盖）
   const searchEntry = useSearchPanel((state) => state.entry)
   useEffect(() => {
