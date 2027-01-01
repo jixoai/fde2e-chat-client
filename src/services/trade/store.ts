@@ -1231,6 +1231,10 @@ export const confirmIntent = async (
       points: {
         ...(state.points ?? { groupKey: 'normal', groupName: '普通组', concurrency: 4, balanceCents: 0 }),
         balanceCents: result.points.balanceCents,
+        ...(typeof result.points.usedCents === 'number' ? { usedCents: result.points.usedCents } : {}),
+        ...('remainingCents' in result.points
+          ? { remainingCents: typeof result.points.remainingCents === 'number' ? result.points.remainingCents : null }
+          : {}),
       },
       ledger: result.ledger.length > 0 ? [...result.ledger, ...state.ledger].slice(0, 200) : state.ledger,
     }))

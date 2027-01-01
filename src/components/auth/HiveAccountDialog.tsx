@@ -5,6 +5,7 @@ import { useTranslate } from '../../i18n/index.js'
 import {
   HIVE_ENABLED,
   HiveApiError,
+  availablePoints,
   cancelHiveRechargeOrder,
   checkoutQrUrl,
   createHiveRechargeOrder,
@@ -16,6 +17,7 @@ import {
   isAllowedCheckoutUrl,
   isHiveRechargeOrderActive,
   logoutHive,
+  refreshHivePoints,
   rememberRechargeBaseline,
   startHiveOidcLogin,
   useHiveSession,
@@ -202,7 +204,7 @@ export const HiveAccountDialog = () => {
       expiryAttemptRef.current = { id: null, at: 0, count: 0 }
       return
     }
-    void refreshHiveMeta()
+    void refreshHiveMeta().then(() => refreshHivePoints())
   }, [open, resetRechargeTransient])
 
   useEffect(() => {
@@ -832,8 +834,20 @@ export const HiveAccountDialog = () => {
               <div className={styles.row}>
                 <span className={styles.label}>{t('hiveKeyBalance')}</span>
                 <span className={styles.value} data-testid="account-points">
-                  {formatBalance(key.balanceCents ?? 0)}
+                  {formatBalance(availablePoints(key) ?? 0)}
                   {typeof key.concurrency === 'number' ? ` · ${t('hiveKeyConcurrency', { count: key.concurrency })}` : ''}
+                </span>
+              </div>
+              <div className={styles.row}>
+                <span className={styles.label}>{t('hiveKeyUsed')}</span>
+                <span className={styles.value} data-testid="account-points-used">
+                  {formatBalance(typeof key.usedCents === 'number' ? key.usedCents : 0)}
+                </span>
+              </div>
+              <div className={styles.row}>
+                <span className={styles.label}>{t('hiveKeyCap')}</span>
+                <span className={styles.value} data-testid="account-points-cap">
+                  {formatBalance(key.balanceCents ?? 0)}
                 </span>
               </div>
               <p className={styles.note}>{t('hiveKeyTopUpHint')}</p>

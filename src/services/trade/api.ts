@@ -52,7 +52,14 @@ export type TradeAccountRef = {
 }
 
 export type TradePoints = {
+  /** 积分上限（分；Magpie total cost 上限），不是可花费余额 */
   balanceCents: number
+  /** 已用积分（分） */
+  usedCents?: number
+  /** 剩余积分（分；可空）；缺省时用上限−已用回退 */
+  remainingCents?: number | null
+  /** 用量缓存最近同步时间（可空） */
+  usageSyncedAt?: string | null
   groupKey: string
   groupName: string
   concurrency: number
@@ -133,7 +140,7 @@ export type TradeLedgerResponse = {
 
 export type TradeConfirmResponse = {
   intent: TradeIntentSummary & { completedAt: string }
-  points: { balanceCents: number }
+  points: { balanceCents: number; usedCents?: number; remainingCents?: number | null }
   ledger: TradeLedgerEntry[]
 }
 

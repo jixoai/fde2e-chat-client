@@ -183,6 +183,7 @@ const json = (res, code, body) => {
 }
 
 const createdOrderPosts = []
+const pointsRefreshCalls = []
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', ORIGIN)
   const pathname = url.pathname
@@ -201,6 +202,9 @@ const server = createServer(async (req, res) => {
         groupKey: 'normal',
         groupName: '普通组',
         balanceCents: 1000,
+        usedCents: 33,
+        remainingCents: 967,
+        usageSyncedAt: '2027-01-01T00:00:00Z',
         concurrency: 4,
       })
     }
@@ -213,8 +217,20 @@ const server = createServer(async (req, res) => {
           models: [{ id: 'mock-model' }],
           recharge: { enabled: true },
         },
-        key: { bound: true, groupKey: 'normal', groupName: '普通组', balanceCents: 1000, concurrency: 4 },
+        key: { bound: true, groupKey: 'normal', groupName: '普通组', balanceCents: 1000, usedCents: 33, remainingCents: 967, usageSyncedAt: '2027-01-01T00:00:00Z', concurrency: 4 },
         account: A_ACCOUNT,
+      })
+    }
+    if (pathname === '/api/chat/points/refresh' && method === 'POST') {
+      pointsRefreshCalls.push({ auth: String(req.headers['authorization'] ?? '') })
+      return json(res, 200, {
+        balanceCents: 1000,
+        usedCents: 40,
+        remainingCents: 960,
+        usageSyncedAt: '2027-01-01T00:05:00Z',
+        groupKey: 'normal',
+        groupName: '普通组',
+        concurrency: 4,
       })
     }
     if (pathname === '/api/chat/public-config') {
@@ -465,6 +481,32 @@ try {
     return true;
   })()`)
   assert.ok(accountClicked, '应能点击侧栏账户按钮')
+  await waitFor(`document.querySelector('[data-testid="account-points"]')?.textContent?.includes('960 积分')`, 8_000, 'account-points shows refreshed remaining 960')
+  // 0) 积分显示剩余（960 = 上限 1000 − 已用 40），弹窗同时展示已用/上限，并调用过 refresh 接口
+  {
+    const pointsState = await evaluate(`(() => {
+      const pick = (id) => document.querySelector('[data-testid="' + id + '"]')?.textContent ?? '';
+      const accountBtn = [...document.querySelectorAll('aside button, div button')].find((el) => el.textContent && el.textContent.includes('Alice'));
+      return {
+        remaining: pick('account-points'),
+        used: pick('account-points-used'),
+        cap: pick('account-points-cap'),
+        sidebar: accountBtn?.textContent ?? '',
+        dialogText: ([...document.querySelectorAll('[role="dialog"]')].at(-1)?.innerText) ?? '',
+      };
+    })()`)
+    assert.ok(pointsState.remaining.includes('960 积分'), `账号弹窗剩余积分应为刷新后的 960（实际：${pointsState.remaining}）`)
+    assert.ok(pointsState.used.includes('40 积分'), `账号弹窗已用应为 40（实际：${pointsState.used}）`)
+    assert.ok(pointsState.cap.includes('1000 积分'), `账号弹窗上限应为 1000（实际：${pointsState.cap}）`)
+    assert.ok(pointsState.sidebar.includes('· 960 积分'), `侧栏账号行应显示剩余 960（实际：${pointsState.sidebar}）`)
+    assert.ok(pointsState.dialogText.includes('剩余积分'), '账号弹窗应有「剩余积分」标签')
+    assert.ok(pointsState.dialogText.includes('已用'), '账号弹窗应有「已用」明细')
+    assert.ok(pointsState.dialogText.includes('积分上限'), '账号弹窗应有「积分上限」明细')
+    assert.ok(!pointsState.dialogText.includes('remainingCents') && !pointsState.dialogText.includes('usedCents'), '界面不得暴露字段实现术语')
+    assert.ok(pointsRefreshCalls.length >= 1, '打开账号弹窗应至少触发一次 POST /api/chat/points/refresh')
+    assert.equal(pointsRefreshCalls[0].auth, 'Bearer mock-token', '刷新接口必须带 Bearer')
+    console.log('OK 0: 账号弹窗显示剩余/已用/上限且打开时刷新（960 / 40 / 1000）')
+  }
   await waitFor(`document.querySelector('[data-testid="account-topup-open"]')`, 8_000, 'account-topup-open')
   await clickTestId('account-topup-open')
   await waitFor(`document.querySelector('[data-testid="account-topup-buy-${PRODUCT_ID}"]')`, 12_000, 'recharge product buy button')

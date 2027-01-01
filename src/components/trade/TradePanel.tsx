@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useHiveSession, HIVE_ENABLED } from '../../services/hive.js'
+import { useHiveSession, HIVE_ENABLED, availablePoints } from '../../services/hive.js'
 import {
   dismissNotice,
   lockTrade,
@@ -280,6 +280,7 @@ export const TradePanel = () => {
   const groupText = points
     ? `${points.groupName || points.groupKey || '—'} · 并发 ${points.concurrency}`
     : '—'
+  const remainingPoints = points ? availablePoints(points) : null
 
   const noPermission = !HIVE_ENABLED || !loggedIn
   const initialLoading = !account && !lastError && (loading || loggedIn)
@@ -383,10 +384,10 @@ export const TradePanel = () => {
                   <span className={styles.itemMeta}>分组：{groupText}</span>
                 </div>
                 <div className={styles.summaryCard}>
-                  <span className={styles.summaryLabel}>积分</span>
+                  <span className={styles.summaryLabel}>剩余积分</span>
                   <span className={styles.summaryPoints} data-testid="trade-points">
-                    {points ? points.balanceCents : '—'}
-                    {points ? <span className={styles.itemMeta}> 积分</span> : null}
+                    {remainingPoints ?? '—'}
+                    {remainingPoints !== null ? <span className={styles.itemMeta}> 积分</span> : null}
                   </span>
                 </div>
                 <KeyCard />
