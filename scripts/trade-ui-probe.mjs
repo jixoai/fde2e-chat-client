@@ -182,7 +182,7 @@ assert.ok(!existsSync(path.join(root, 'src/assets/miniapps/trade-market.html')),
 // 3. UI 源码选择器与残留探针
 const tradeDir = path.join(root, 'src/components/trade')
 const read = (file) => readFileSync(path.join(tradeDir, file), 'utf8')
-const allTradeUi = ['TradePanel.tsx', 'TransferTab.tsx', 'IntentsTab.tsx', 'LedgerTab.tsx', 'ProductsTab.tsx', 'OrdersTab.tsx', 'SubscriptionsTab.tsx', 'TradeDialogs.tsx', 'SchemaEditor.tsx', 'schemaModel.ts', 'merchant.ts']
+const allTradeUi = ['TradePanel.tsx', 'TransferTab.tsx', 'IntentsTab.tsx', 'LedgerTab.tsx', 'ProductsTab.tsx', 'OrdersTab.tsx', 'SubscriptionsTab.tsx', 'TradeDialogs.tsx', 'SchemaEditor.tsx', 'schemaModel.ts', 'merchant.ts', 'orderDataModel.ts', 'OrderDataView.tsx', 'OrderDataEditor.tsx']
   .map(read)
   .join('\n')
 const app = readFileSync(path.join(root, 'src/app/App.tsx'), 'utf8')
@@ -203,6 +203,8 @@ const requiredTestIds = [
   'trade-products-empty', 'trade-products-mine-empty', 'trade-orders-empty', 'trade-ledger-empty', 'trade-intents-empty',
   'trade-key-status', 'trade-key-fingerprint', 'trade-set-password', 'trade-unlock-password', 'trade-lock-password', 'trade-rotate-password',
   'trade-order-item', 'trade-order-read-delivery', 'trade-order-resend-paid', 'trade-order-reverify-paid', 'trade-order-delivery-result', 'trade-order-decrypt', 'trade-order-input-result', 'trade-order-deliver',
+  'trade-order-deliver-editor', 'trade-order-deliver-json-toggle', 'trade-order-deliver-add-field', 'trade-order-deliver-empty', 'trade-order-deliver-error',
+  'trade-order-data-rows', 'trade-order-data-value', 'trade-order-data-json-toggle', 'trade-order-data-copy', 'trade-order-sum',
   'trade-notices', 'trade-notice-item', 'trade-notice-open-order', 'trade-notice-dismiss',
   'trade-subscription-item', 'trade-unsubscribe', 'trade-subscribe-topic', 'trade-subscribe-from', 'trade-subscribe-submit',
   'trade-confirm-layer', 'trade-confirm-submit', 'trade-confirm-cancel-intent', 'trade-confirm-cancel', 'trade-confirm-close', 'trade-confirm-error',
@@ -220,6 +222,13 @@ for (const prefix of [
   'data-testid={`trade-schema-field-remove-${index}`}',
   'data-testid={`trade-schema-field-up-${index}`}',
   'data-testid={`trade-schema-field-down-${index}`}',
+  'data-testid={`trade-order-deliver-field-${index}`}',
+  'data-testid={`trade-order-deliver-key-${index}`}',
+  'data-testid={`trade-order-deliver-value-${index}`}',
+  'dataTestId={`trade-order-deliver-type-${index}`}',
+  'data-testid={`trade-order-deliver-remove-${index}`}',
+  'data-testid={`trade-order-deliver-field-error-${index}`}',
+  'data-testid={`trade-order-deliver-extra-${index}`}',
 ]) {
   assert.ok(uiHaystack.includes(prefix), `UI 缺少动态 data-testid: ${prefix}`)
 }
