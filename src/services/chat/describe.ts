@@ -56,7 +56,7 @@ export const describeReply = (reply: AssistantMessage): Notice | null => {
     if (kind === 'network') {
       return { text: translate('commonNetworkErrorToast') }
     }
-    // Magpie 余额/成本上限达到上限时的拒绝（402 或 gateway_key_limit 429/403；
+    // Magpie 余额不足时的拒绝（402 或 gateway_key_limit 429/403；
     // SSE error 帧没有 HTTP status，只能按文案判断）
     if (status === 402 || isMagpieCostLimitMessage(message)) {
       return { text: translate('replyInsufficientBalance'), action: 'topUp' }

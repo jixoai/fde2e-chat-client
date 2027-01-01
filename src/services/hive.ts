@@ -1047,7 +1047,7 @@ const pointsFromKey = (key: HiveKeyInfo | null): HivePoints | null => {
 
 /**
  * 把积分快照（/api/chat/points/me、交易确认或刷新返回）同步到会话 Key 元数据，
- * 让侧栏/账号弹窗（订阅 useHiveSession.key）与交易面板显示同一份剩余额度。
+ * 让侧栏/账号弹窗（订阅 useHiveSession.key）与交易面板显示同一份积分余额。
  * 仅在已绑定专属 Key 时生效（避免把未绑定状态误标为 bound）；保留内存 apiKey。
  */
 export const syncHivePointsMeta = (points: HivePointsSource | null | undefined): void => {
