@@ -104,6 +104,32 @@ check('formatSessionRef 实体转义 ] 与换行、trim', () => {
   assert.equal(unescapeSessionRefTitle('含&#92;&#93;标题'), '含\\]标题')
 })
 
+check('unescapeSessionRefTitle 非法实体不抛且原样保留（渲染期防白屏）', () => {
+  // 超出 Unicode 码点 / 非可打印 ASCII / 超长数字 / HTML 十六进制实体：绝不抛 RangeError，保留字面
+  for (const raw of [
+    'x&#99999999;y',
+    'x&#1114112;y',
+    'x&#0;y',
+    'x&#1;y',
+    'x&#31;y',
+    'x&#127;y',
+    'x&#x41;y',
+    'x&#99999999999999999999;y',
+    'x&#;y',
+    'x&#abc;y',
+    'x&#-1;y',
+  ]) {
+    assert.equal(unescapeSessionRefTitle(raw), raw, `非法实体原样保留: ${raw}`)
+  }
+  // 合法可打印 ASCII 仍解码
+  assert.equal(unescapeSessionRefTitle('&#91;x&#93; &#42;'), '[x] *')
+  // 渲染入口 splitSessionRefs 对含非法实体的用户消息文本不抛（此前为 P1 白屏回归）
+  const split = splitSessionRefs('看 [#x&#99999999;y](#abc-123) 完')
+  assert.equal(split.length, 3)
+  assert.deepEqual(split[1], { type: 'ref', sessionId: 'abc-123', title: 'x&#99999999;y' })
+  assert.equal(splitSessionRefs('[#x&#1114112;](#ok)')[0].title, 'x&#1114112;')
+})
+
 check('format→parse 往返（含 ]、[、\\]、换行、emoji、多 ]、强调）', () => {
   for (const title of [
     '周报计划',
@@ -1008,6 +1034,26 @@ const run = async () => {
   })()`)
   assert.equal(missingInfo.clickable, false, '未知引用不可点击')
   console.log('PASS Chrome 未知会话回退断言')
+
+  // 畸形数字实体（&#99999999; / &#1114112; / &#0;）的用户消息：渲染不得抛异常/白屏，且芯片/文本可见（P1 回归）
+  const badEntity = await evaluate(`(() => {
+    const root = document.querySelector('[data-testid="probe-user-bad-entity"]');
+    if (!root) return { mounted: false };
+    const chips = [...root.querySelectorAll('[data-testid="session-ref-chip"]')].map((el) => ({ id: el.dataset.sessionId, text: el.textContent.trim() }));
+    const missing = [...root.querySelectorAll('.session-ref-missing')].map((el) => el.textContent.trim());
+    return { mounted: true, chips, missing, text: root.textContent ?? '', bodyLen: document.body.textContent.length };
+  })()`)
+  assert.equal(badEntity.mounted, true, '含非法实体的用户消息正常挂载（未白屏）')
+  assert.deepEqual(
+    badEntity.chips.map((c) => c.id),
+    ['abc-123', 'target-1'],
+    '非法实体保留字面文本但引用本身仍渲染芯片'
+  )
+  // 命中会话的芯片文案以当前会话标题为准（resolver 优先）
+  assert.equal(badEntity.chips[0].text, '周报计划', '命中引用芯片显示当前会话标题')
+  assert.ok(badEntity.missing.includes('c&#0;d'), '含 &#0; 的未知引用回退纯文本并保留字面')
+  assert.ok(badEntity.bodyLen > 50, '页面未白屏')
+  console.log('PASS Chrome 畸形数字实体不崩溃（P1 白屏回归）')
 
   // 探针 harness 只 seed 摘要不 seed 消息块，selectSession 触发的 ensureSessionLoaded 会报“missing from local storage”；
   // 该日志属于 harness 数据缺失，不算页面错误（真实应用会话均有本地记录）。

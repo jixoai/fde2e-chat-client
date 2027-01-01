@@ -16,9 +16,18 @@ export const SESSION_REF_ID_MAX_LENGTH = 256
 /** 引用标题转义与 `[#TITLE](#ID)` 格式单源：src/services/chat/sessionRefFormat.ts（S1/S2/S3 共用）。 */
 export { escapeSessionRefTitle, formatSessionRef } from '../chat/sessionRefFormat.js'
 
-/** 纯文本路径还原标题：把 `&#NN;` 数字实体解码回原字符（与 escapeSessionRefTitle 互逆）。 */
+/**
+ * 纯文本路径还原标题：把 `&#NN;` 数字实体解码回原字符（与 escapeSessionRefTitle 互逆）。
+ * 仅解码 escapeSessionRefTitle 产生的可打印 ASCII（32..126）；超出范围/非十进制实体（如 `&#99999999;`、
+ * `&#0;`、`&#x41;`）原样保留，绝不抛异常（渲染期对任意用户消息文本调用，抛错会令整棵 React 根卸载白屏）。
+ */
 export const unescapeSessionRefTitle = (title: string): string =>
-  title.replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
+  title.replace(/&#(\d{1,7});/g, (match, code: string) => {
+    const codePoint = Number(code)
+    return Number.isInteger(codePoint) && codePoint >= 32 && codePoint <= 126
+      ? String.fromCodePoint(codePoint)
+      : match
+  })
 
 export type SessionRefInfo = { id: string; title: string }
 
