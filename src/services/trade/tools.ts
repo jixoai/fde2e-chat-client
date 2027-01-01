@@ -102,7 +102,7 @@ export const createTradeTools = (): TradeMcpTool[] => {
       name: 'trade_get_me',
       source: 'trade',
       description:
-        '读取当前登录账号的积分信息（GET /api/chat/points/me）：account、积分 points（balanceCents）以及交易密码是否已设置（账号属性 trade_password）/已验证。无服务端密钥字段。',
+        '读取当前登录账号的积分信息（GET /api/chat/points/me）：account、积分 points（balanceCents=积分余额、usedCents=已使用）以及交易密码是否已设置（账号属性 trade_password）/已验证。无服务端密钥字段。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true },
       execute: async () => {

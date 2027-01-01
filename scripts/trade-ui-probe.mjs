@@ -4,8 +4,9 @@
  * 验证：
  * - presets.ts 可编译导入且不再含已下线的 trade-market 预设；presets 中任意预设 html 通过 injectHtmlApp；
  * - UI 选择器探针：关键 data-testid / 文案 / 组件文件存在且 TradeDialogs 无旧残留；
- * - 积分剩余额度：availablePoints 三档回退、refreshHivePoints 请求/保 apiKey/2s 节流/失败静默；
- *   界面（Sider/账号弹窗/TradePanel/TransferTab）使用剩余而非上限；反向突变 --mutate=show-cap 必失败。
+ * - 积分余额：availablePoints 直接取 balanceCents、refreshHivePoints 请求/保 apiKey/2s 节流/失败静默；
+ *   界面（Sider/账号弹窗/TradePanel/TransferTab）使用积分余额且不出现「积分上限/cap」文案；反向突变
+ *   --mutate=show-cap 与 --mutate=show-cap-row 必失败。
  */
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -19,25 +20,23 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const mutateArg = process.argv.find((arg) => arg.startsWith('--mutate='))
 const mutateName = mutateArg?.slice('--mutate='.length)
 const MUTATIONS = {
-  // 把侧栏与交易面板/转账页显示改回上限（balanceCents），弹窗剩余行也改回上限
+  // 把 availablePoints 改回读旧字段 remainingCents（忽略余额）→ 探针必须失败
   'show-cap': [
     {
-      file: 'src/components/sider/Sider.tsx',
-      from: "  const points = key?.bound ? availablePoints(key) : null",
-      to: "  const points = key?.bound && typeof key.balanceCents === 'number' ? key.balanceCents : null",
-    },
-    {
-      file: 'src/components/trade/TradePanel.tsx',
-      from: '  const remainingPoints = points ? availablePoints(points) : null',
-      to: '  const remainingPoints = points ? points.balanceCents : null',
-    },
-    {
-      file: 'src/components/trade/TransferTab.tsx',
-      from: "          剩余积分：{availablePoints(points) ?? '—'} 积分。输入对方用户名或用户 ID 查询后发起，",
-      to: "          剩余积分：{points ? points.balanceCents : '—'} 积分。输入对方用户名或用户 ID 查询后发起，",
+      file: 'src/services/hive.ts',
+      from: "  if (typeof key.balanceCents === 'number' && Number.isFinite(key.balanceCents)) {\n    return key.balanceCents\n  }",
+      to: "  if (typeof (key as { remainingCents?: number }).remainingCents === 'number') {\n    return (key as { remainingCents?: number }).remainingCents ?? null\n  }",
     },
   ],
-  // 去掉交易刷新/确认后把积分同步到会话 Key 元数据（Sider 显示会停在旧值）→ 探针必须失败
+  // 把「积分上限」概念加回账号弹窗 → 探针必须失败
+  'show-cap-row': [
+    {
+      file: 'src/components/auth/HiveAccountDialog.tsx',
+      from: "                <span className={styles.label}>{t('hiveKeyUsed')}</span>",
+      to: "                <span className={styles.label}>积分上限</span>\n                <span className={styles.label}>{t('hiveKeyUsed')}</span>",
+    },
+  ],
+  // 去掉交易确认后把积分同步到会话 Key 元数据（Sider 显示会停在旧值）→ 探针必须失败
   'no-sync': [
     {
       file: 'src/services/trade/store.ts',
@@ -242,12 +241,14 @@ assert.ok(allTradeUi.includes('aria-modal="true"'), '确认图层与密码对话
 const zh = readFileSync(path.join(root, 'src/i18n/zh.ts'), 'utf8')
 const en = readFileSync(path.join(root, 'src/i18n/en.ts'), 'utf8')
 assert.ok(zh.includes('积分不足，请充值后重试'))
-assert.ok(zh.includes('积分上限'))
-assert.ok(zh.includes('积分上限即 Magpie cost 上限'))
 assert.ok(zh.includes('充值积分') && zh.includes('去支付'))
 assert.ok(en.includes('Insufficient points. Please top up and try again.'))
-assert.ok(en.includes('Points cap'))
 assert.ok(en.includes('Top up points') && en.includes('Pay now'))
+// 不得再出现「积分上限 / Magpie cost 上限」概念（Owner 2027-01-02）
+assert.ok(!zh.includes('积分上限') && !zh.includes('Magpie cost 上限'), 'zh 不得出现积分上限/Magpie cost 上限文案')
+assert.ok(!en.includes('Points cap') && !en.includes('Magpie cost cap'), 'en 不得出现 Points cap/Magpie cost cap 文案')
+assert.ok(!account.includes("t('hiveKeyCap')") && !account.includes('account-points-cap'), '账号弹窗不得再有积分上限行')
+assert.ok(!account.includes("t('hiveKeyTopUpHint')"), '账号弹窗不得再有 Magpie 上限提示')
 // 充值入口挂载在账号弹窗内（非嵌套 Modal：视图切换 + 商品/订单面板；去支付直接下单出二维码，无手动金额面板）
 assert.ok(account.includes('data-testid="account-topup-open"'), 'HiveAccountDialog 应有 account-topup-open')
 assert.ok(account.includes('data-testid="account-topup-pay"'), 'HiveAccountDialog 应有 account-topup-pay（商品卡片去支付按钮）')
@@ -602,21 +603,16 @@ const assertEq = (actual, expected, label) => {
     assert.equal(hive2.takeRechargeBaseline(), null, '基线读取后应清除')
   }
 
-  // 6f. 积分剩余额度：availablePoints 三档回退（remaining → 上限−已用 → 上限）
+  // 6f. 积分余额：availablePoints 直接取 balanceCents（余额=可花费积分；0 有效）
   {
-    // 1) 优先 remainingCents（0 也有效）
-    assert.equal(hive2.availablePoints({ balanceCents: 1000, usedCents: 33, remainingCents: 967 }), 967, '优先 remainingCents')
-    assert.equal(hive2.availablePoints({ balanceCents: 1000, usedCents: 33, remainingCents: 0 }), 0, 'remainingCents=0 有效（不得回退上限）')
-    // 2) 缺省 remainingCents → 上限 − 已用（≥0）
-    assert.equal(hive2.availablePoints({ balanceCents: 1000, usedCents: 33 }), 967, '回退 balanceCents - usedCents')
-    assert.equal(hive2.availablePoints({ balanceCents: 1000, usedCents: 33, remainingCents: null }), 967, 'remainingCents=null 回退上限−已用')
-    assert.equal(hive2.availablePoints({ balanceCents: 100, usedCents: 150 }), 0, '上限−已用 夹到 ≥0')
-    // 3) 只有上限（旧服务端）→ 上限
-    assert.equal(hive2.availablePoints({ balanceCents: 1000 }), 1000, '旧服务端只有 balanceCents 回退上限')
-    assert.equal(hive2.availablePoints({ balanceCents: 1000, remainingCents: null }), 1000, '无 usedCents 且 remaining 空回退上限')
+    assert.equal(hive2.availablePoints({ balanceCents: 967, usedCents: 33 }), 967, '直接取 balanceCents（余额，不再减 usedCents）')
+    assert.equal(hive2.availablePoints({ balanceCents: 0, usedCents: 33 }), 0, 'balanceCents=0 有效（显示 0，不当作空）')
+    assert.equal(hive2.availablePoints({ balanceCents: 1000 }), 1000, '仅 balanceCents 也可用')
+    // 旧字段 remainingCents 即使存在也被忽略，以余额为准
+    assert.equal(hive2.availablePoints({ balanceCents: 967, usedCents: 33, remainingCents: 1000 }), 967, '忽略旧字段 remainingCents，显示余额')
     // 空/异常
     assert.equal(hive2.availablePoints(null), null, '无 key 返回 null')
-    assert.equal(hive2.availablePoints({}), null, '无任何字段返回 null')
+    assert.equal(hive2.availablePoints({}), null, '无 balanceCents 返回 null')
   }
 
   // 6g. refreshHivePoints：POST /api/chat/points/refresh（Bearer）更新剩余、保留 apiKey、2s 节流、失败静默
@@ -647,15 +643,14 @@ const assertEq = (actual, expected, label) => {
     assert.equal(hive3.getHiveToken(), 'tok-r1', 'probe3 应读到注入的会话令牌')
     // 预置已绑定 key（含内存 apiKey）
     hive3.useHiveSession.setState({
-      key: { bound: true, balanceCents: 1000, usedCents: 0, remainingCents: 1000, apiKey: 'mem-key', groupKey: 'normal', groupName: '普通组', concurrency: 4 },
+      key: { bound: true, balanceCents: 967, usedCents: 33, apiKey: 'mem-key', groupKey: 'normal', groupName: '普通组', concurrency: 4 },
     })
     const refreshRequests = []
     globalThis.fetch = async (url, init) => {
       refreshRequests.push({ url: String(url), method: init?.method ?? 'GET', auth: new Headers(init?.headers).get('authorization') })
       return new Response(JSON.stringify({
-        balanceCents: 1000,
-        usedCents: 60,
-        remainingCents: 940,
+        balanceCents: 967,
+        usedCents: 40,
         usageSyncedAt: '2027-01-01T00:00:00Z',
         groupKey: 'normal',
         groupName: '普通组',
@@ -668,17 +663,18 @@ const assertEq = (actual, expected, label) => {
     assert.ok(refreshRequests[0].url.endsWith('/api/chat/points/refresh'), '应调 POST /api/chat/points/refresh')
     assert.equal(refreshRequests[0].method, 'POST', '刷新应走 POST')
     assert.equal(refreshRequests[0].auth, 'Bearer tok-r1', '刷新必须带 Bearer')
-    assert.equal(refreshed?.remainingCents, 940, '返回 points 结构含 remainingCents')
+    assert.equal(refreshed?.usedCents, 40, '返回 points 结构含 usedCents')
+    assert.equal(refreshed?.balanceCents, 967, '刷新返回余额（余额只由写路径改，refresh 仅刷新已用）')
     const keyAfter = hive3.useHiveSession.getState().key
-    assert.equal(keyAfter.usedCents, 60, 'key 元数据 usedCents 更新')
-    assert.equal(keyAfter.remainingCents, 940, 'key 元数据 remainingCents 更新')
-    assert.equal(keyAfter.balanceCents, 1000, 'key 元数据 balanceCents（上限）保留')
+    assert.equal(keyAfter.usedCents, 40, 'key 元数据 usedCents 更新')
+    assert.equal(keyAfter.balanceCents, 967, 'key 元数据 balanceCents（余额）保留')
     assert.equal(keyAfter.apiKey, 'mem-key', '刷新必须保留内存 apiKey')
     assert.equal(keyAfter.bound, true, '刷新后仍为已绑定')
     // 2s 节流：窗口内再调不发请求
     const second = await hive3.refreshHivePoints()
     assert.equal(refreshRequests.length, 1, '2s 节流窗口内不得重复发请求')
-    assert.equal(second?.remainingCents, 940, '节流期内返回当前缓存值')
+    assert.equal(second?.usedCents, 40, '节流期内返回当前缓存值')
+    assert.equal(second?.balanceCents, 967, '节流期内返回当前余额')
     // 失败静默：新令牌跳过节流（重置节流模拟过窗），500 不应抛错且保留现值
     hive3.useHiveSession.setState({ token: 'tok-r2' })
     hive3.resetHivePointsRefreshThrottle()
@@ -696,8 +692,8 @@ const assertEq = (actual, expected, label) => {
     assert.equal(throwErr, null, '刷新失败不得抛错（不打断对话）')
     assert.equal(failedResult, null, '刷新失败返回 null')
     const keyAfterFail = hive3.useHiveSession.getState().key
-    assert.equal(keyAfterFail.remainingCents, 940, '刷新失败保留现值')
-    assert.equal(keyAfterFail.usedCents, 60, '刷新失败保留已用现值')
+    assert.equal(keyAfterFail.balanceCents, 967, '刷新失败保留余额现值')
+    assert.equal(keyAfterFail.usedCents, 40, '刷新失败保留已用现值')
     assert.equal(hive3.getHiveToken(), 'tok-r2', '刷新失败不得改动会话状态')
     // 未绑定（无 key 元数据）时不发请求、不误标 bound
     hive3.useHiveSession.setState({ key: null })
@@ -706,28 +702,26 @@ const assertEq = (actual, expected, label) => {
     const unboundResult = await hive3.refreshHivePoints()
     assert.equal(unboundResult, null, '未绑定 key 元数据时不刷新')
     assert.equal(hive3.useHiveSession.getState().key, null, '未绑定不得被标成已绑定')
-    // 同步积分快照到会话 Key 元数据：仅在已绑定且含用量字段时生效，保留内存 apiKey；
-    // remainingCents=0 有效（不得被当作缺省回退），缺省字段不覆盖现值。
+    // 同步积分快照到会话 Key 元数据：仅在已绑定且含余额/用量字段时生效，保留内存 apiKey；
+    // balanceCents=0 有效（不得被当作缺省回退），缺省字段不覆盖现值。
     const { syncHivePointsMeta } = hive3
     assert.equal(syncHivePointsMeta(null), undefined, 'null 快照为空操作')
     hive3.useHiveSession.setState({
-      key: { bound: true, balanceCents: 1000, usedCents: 1, remainingCents: 999, apiKey: 'mem-key', groupKey: 'normal', groupName: '普通组', concurrency: 4 },
+      key: { bound: true, balanceCents: 967, usedCents: 1, apiKey: 'mem-key', groupKey: 'normal', groupName: '普通组', concurrency: 4 },
     })
-    syncHivePointsMeta({ balanceCents: 990, usedCents: 1, remainingCents: 989, groupKey: 'normal', groupName: '普通组', concurrency: 4 })
+    syncHivePointsMeta({ balanceCents: 957, usedCents: 1, groupKey: 'normal', groupName: '普通组', concurrency: 4 })
     const syncedKey = hive3.useHiveSession.getState().key
-    assert.equal(syncedKey.balanceCents, 990, 'sync 后 balanceCents（上限）更新')
-    assert.equal(syncedKey.remainingCents, 989, 'sync 后 remainingCents 更新')
+    assert.equal(syncedKey.balanceCents, 957, 'sync 后 balanceCents（余额）更新')
     assert.equal(syncedKey.apiKey, 'mem-key', 'sync 必须保留内存 apiKey')
     assert.equal(syncedKey.bound, true, 'sync 后仍为已绑定')
-    syncHivePointsMeta({ balanceCents: 990, usedCents: 990, remainingCents: 0 })
-    assert.equal(hive3.useHiveSession.getState().key.remainingCents, 0, 'remainingCents=0 应写入而非回退')
-    syncHivePointsMeta({ balanceCents: 990 })
-    assert.equal(hive3.useHiveSession.getState().key.usedCents, 990, '缺省 usedCents 不覆盖现值')
-    assert.equal(hive3.useHiveSession.getState().key.remainingCents, 0, '缺省 remainingCents 不覆盖现值')
+    syncHivePointsMeta({ balanceCents: 0, usedCents: 990 })
+    assert.equal(hive3.useHiveSession.getState().key.balanceCents, 0, 'balanceCents=0 应写入而非回退')
+    syncHivePointsMeta({ usedCents: 995 })
+    assert.equal(hive3.useHiveSession.getState().key.balanceCents, 0, '缺省 balanceCents 不覆盖现值')
     syncHivePointsMeta({})
-    assert.equal(hive3.useHiveSession.getState().key.remainingCents, 0, '无用量字段快照为空操作')
+    assert.equal(hive3.useHiveSession.getState().key.usedCents, 995, '无余额/用量字段快照为空操作')
     hive3.useHiveSession.setState({ key: null })
-    syncHivePointsMeta({ balanceCents: 990, usedCents: 1, remainingCents: 989 })
+    syncHivePointsMeta({ balanceCents: 957, usedCents: 1 })
     assert.equal(hive3.useHiveSession.getState().key, null, '未绑定 key 时 sync 不得标成已绑定')
     // 交易 store 静态调用点：refreshTrade / refreshMe / confirmIntent 成功后同步到会话
     const tradeStoreSrc = readFileSync(path.join(root, 'src/services/trade/store.ts'), 'utf8')
@@ -737,33 +731,40 @@ const assertEq = (actual, expected, label) => {
     rmSync(outDir3, { recursive: true, force: true })
   }
 
-  // 6h. UI 使用剩余而非上限（静态断言 + 仍保留 account-points）
+  // 6h. UI 使用积分余额且不暴露「上限」概念（静态断言 + 仍保留 account-points）
   {
     const siderSrc = readFileSync(path.join(root, 'src/components/sider/Sider.tsx'), 'utf8')
-    assert.ok(siderSrc.includes('availablePoints(key)'), 'Sider 积分应来自 availablePoints（剩余）')
-    assert.ok(!siderSrc.includes('key.balanceCents'), 'Sider 不得直接显示 balanceCents（上限）')
+    assert.ok(siderSrc.includes('availablePoints(key)'), 'Sider 积分应来自 availablePoints（余额）')
+    assert.ok(!siderSrc.includes('key.balanceCents'), 'Sider 不得绕过 availablePoints 直接取字段')
     const accountSrc = readFileSync(path.join(root, 'src/components/auth/HiveAccountDialog.tsx'), 'utf8')
-    assert.ok(accountSrc.includes('formatBalance(availablePoints(key) ?? 0)'), '账号弹窗首行应为剩余积分')
-    assert.ok(accountSrc.includes("t('hiveKeyUsed')"), '账号弹窗应展示已用行')
-    assert.ok(accountSrc.includes("t('hiveKeyCap')"), '账号弹窗应展示上限行')
+    assert.ok(accountSrc.includes('formatBalance(availablePoints(key) ?? 0)'), '账号弹窗首行应为积分余额')
+    assert.ok(accountSrc.includes("t('hiveKeyUsed')"), '账号弹窗应展示已使用行')
+    assert.ok(!accountSrc.includes("t('hiveKeyCap')"), '账号弹窗不得再有积分上限行')
+    assert.ok(!accountSrc.includes('积分上限') && !accountSrc.includes('Magpie cost'), '账号弹窗不得出现上限/Magpie 文案')
     assert.ok(accountSrc.includes('data-testid="account-points"'), '保留 account-points testid')
+    assert.ok(!accountSrc.includes('account-points-cap'), '不得再有 account-points-cap')
     assert.ok(accountSrc.includes('refreshHivePoints()'), '账号弹窗打开应触发 refreshHivePoints')
     const tradePanelSrc = readFileSync(path.join(root, 'src/components/trade/TradePanel.tsx'), 'utf8')
     assert.ok(tradePanelSrc.includes('availablePoints(points)'), 'TradePanel 积分 summary 应使用 availablePoints')
-    assert.ok(!tradePanelSrc.includes('points.balanceCents'), 'TradePanel 不得直接显示上限')
+    assert.ok(tradePanelSrc.includes('积分余额'), 'TradePanel 标签应为积分余额')
+    assert.ok(!tradePanelSrc.includes('points.balanceCents'), 'TradePanel 不得直接取字段')
+    assert.ok(!tradePanelSrc.includes('积分上限') && !tradePanelSrc.includes('剩余积分'), 'TradePanel 不得出现上限/剩余文案')
     const transferSrc = readFileSync(path.join(root, 'src/components/trade/TransferTab.tsx'), 'utf8')
-    assert.ok(transferSrc.includes("availablePoints(points) ?? '—'"), 'TransferTab 当前积分应显示剩余')
-    assert.ok(!transferSrc.includes('points.balanceCents'), 'TransferTab 不得直接显示上限')
+    assert.ok(transferSrc.includes("availablePoints(points) ?? '—'"), 'TransferTab 当前积分应显示积分余额')
+    assert.ok(transferSrc.includes('积分余额'), 'TransferTab 文案应为积分余额')
+    assert.ok(!transferSrc.includes('points.balanceCents'), 'TransferTab 不得直接取字段')
     const storeSrc = readFileSync(path.join(root, 'src/services/chat/store.ts'), 'utf8')
     assert.ok(storeSrc.includes('refreshHivePoints()'), '每轮对话 finally 应调用 refreshHivePoints')
     const zhSrc = readFileSync(path.join(root, 'src/i18n/zh.ts'), 'utf8')
     const enSrc = readFileSync(path.join(root, 'src/i18n/en.ts'), 'utf8')
-    assert.ok(zhSrc.includes("hiveKeyBalance: '剩余积分'"), 'zh hiveKeyBalance 应为剩余积分')
-    assert.ok(zhSrc.includes("hiveKeyUsed: '已用'"), 'zh 应有 hiveKeyUsed')
-    assert.ok(zhSrc.includes("hiveKeyCap: '积分上限'"), 'zh 应有 hiveKeyCap')
-    assert.ok(enSrc.includes("hiveKeyBalance: 'Remaining points'"), 'en hiveKeyBalance 应为 Remaining points')
+    assert.ok(zhSrc.includes("hiveKeyBalance: '积分余额'"), 'zh hiveKeyBalance 应为积分余额')
+    assert.ok(zhSrc.includes("hiveKeyUsed: '已使用'"), 'zh hiveKeyUsed 应为已使用')
+    assert.ok(!zhSrc.includes('hiveKeyCap') && !zhSrc.includes('积分上限'), 'zh 不得再有 hiveKeyCap/积分上限')
+    assert.ok(!zhSrc.includes('hiveKeyTopUpHint'), 'zh 不得再有 Magpie 上限提示')
+    assert.ok(enSrc.includes("hiveKeyBalance: 'Points balance'"), 'en hiveKeyBalance 应为 Points balance')
     assert.ok(enSrc.includes("hiveKeyUsed: 'Used'"), 'en 应有 hiveKeyUsed')
-    assert.ok(enSrc.includes("hiveKeyCap: 'Points cap'"), 'en 应有 hiveKeyCap')
+    assert.ok(!enSrc.includes('hiveKeyCap') && !enSrc.includes('Points cap'), 'en 不得再有 hiveKeyCap/Points cap')
+    assert.ok(!enSrc.includes('hiveKeyTopUpHint'), 'en 不得再有 Magpie 上限提示')
   }
 }
 

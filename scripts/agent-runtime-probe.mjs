@@ -1938,12 +1938,12 @@ module.exports = {
 }
 
 // ---------------------------------------------------------------------------
-// 24. 每轮对话结束（done/stopped/error）后刷新剩余积分（POST /api/chat/points/refresh，2s 节流，失败静默）
+// 24. 每轮对话结束（done/stopped/error）后刷新已使用用量（POST /api/chat/points/refresh，2s 节流，失败静默）
 // ---------------------------------------------------------------------------
 {
   // 预置已绑定 key（含 apiKey）与积分刷新 mock 计数
   const keyBefore = {
-    bound: true, balanceCents: 1000, usedCents: 33, remainingCents: 967, usageSyncedAt: '2027-01-01T00:00:00Z',
+    bound: true, balanceCents: 967, usedCents: 33, usageSyncedAt: '2027-01-01T00:00:00Z',
     apiKey: 'probe-gateway-key', groupKey: 'normal', groupName: '普通组', concurrency: 4,
   }
   hive.useHiveSession.setState({ token: 'probe-token', key: { ...keyBefore } })
@@ -1954,7 +1954,7 @@ module.exports = {
     if (u.includes('/api/chat/points/refresh')) {
       refreshCalls.push({ method: init?.method ?? 'GET', auth: new Headers(init?.headers).get('authorization') })
       return new Response(JSON.stringify({
-        balanceCents: 1000, usedCents: 40, remainingCents: 960, usageSyncedAt: '2027-01-01T00:05:00Z',
+        balanceCents: 967, usedCents: 40, usageSyncedAt: '2027-01-01T00:05:00Z',
         groupKey: 'normal', groupName: '普通组', concurrency: 4,
       }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }
@@ -1971,10 +1971,10 @@ module.exports = {
   assert.equal(refreshCalls[0].method, 'POST', '刷新应为 POST')
   assert.equal(refreshCalls[0].auth, 'Bearer probe-token', '刷新应带 Bearer')
   const keyAfterDone = hive.useHiveSession.getState().key
-  assert.equal(keyAfterDone.remainingCents, 960, 'done 后 key 剩余更新为 960')
+  assert.equal(keyAfterDone.balanceCents, 967, 'done 后 key 余额保持 967（refresh 只刷新已用）')
   assert.equal(keyAfterDone.usedCents, 40, 'done 后 key 已用更新为 40')
   assert.equal(keyAfterDone.apiKey, 'probe-gateway-key', '刷新保留内存 apiKey')
-  assert.equal(hive.availablePoints(keyAfterDone), 960, 'availablePoints 返回新的剩余')
+  assert.equal(hive.availablePoints(keyAfterDone), 967, 'availablePoints 返回积分余额 967')
 
   // 24b. 2s 节流：紧接着再完成一轮不再发请求（仍保留现值）
   const doneAgain = await chatStore.runHostChat('积分刷新节流')
@@ -1996,7 +1996,7 @@ module.exports = {
   fetchMode = 'ok'
   await new Promise((r) => setTimeout(r, 60))
   assert.equal(refreshCalls.length, 2, `stopped 回合也应刷新（实际 ${refreshCalls.length - 1} 次新增）`)
-  assert.equal(hive.useHiveSession.getState().key.remainingCents, 960, 'stopped 后 key 剩余更新')
+  assert.equal(hive.useHiveSession.getState().key.usedCents, 40, 'stopped 后 key 已用更新')
 
   // 24d. error（模型请求失败）：同样走 finally 刷新，且失败刷新不改变会话状态
   hive.useHiveSession.setState({ key: { ...keyBefore } })
@@ -2007,7 +2007,7 @@ module.exports = {
   await new Promise((r) => setTimeout(r, 30))
   assert.equal(refreshCalls.length, 3, 'error 回合也应刷新 1 次')
   fetchMode = 'ok'
-  assert.equal(hive.useHiveSession.getState().key.remainingCents, 960, 'error 后 key 仍按刷新更新')
+  assert.equal(hive.useHiveSession.getState().key.usedCents, 40, 'error 后 key 仍按刷新更新')
 
   // 24e. 刷新本身失败（刷新端点 502）：不抛错、保留现值、不改会话状态
   hive.useHiveSession.setState({ key: { ...keyBefore } })
@@ -2026,11 +2026,12 @@ module.exports = {
   assert.equal(failRefreshRun.ok, true, '刷新失败不影响对话完成')
   await new Promise((r) => setTimeout(r, 30))
   assert.equal(refreshCalls.length, 4, '刷新失败也尝试了 1 次刷新')
-  assert.equal(hive.useHiveSession.getState().key.remainingCents, 967, '刷新失败保留原剩余 967')
+  assert.equal(hive.useHiveSession.getState().key.balanceCents, 967, '刷新失败保留余额 967')
+  assert.equal(hive.useHiveSession.getState().key.usedCents, 33, '刷新失败保留原已用 33')
   assert.equal(hive.getHiveToken(), 'probe-token', '刷新失败不改会话令牌')
   assert.equal(chat.getState().streaming[doneAgain.sessionId], undefined, '刷新失败不残留 streaming 状态')
   globalThis.fetch = prevFetch
-  console.log('OK 24: 每轮对话结束（done/stopped/error）触发节流刷新剩余 + 失败静默保留现值')
+  console.log('OK 24: 每轮对话结束（done/stopped/error）触发节流刷新已使用 + 失败静默保留现值')
 }
 
 globalThis.fetch = baseFetch
