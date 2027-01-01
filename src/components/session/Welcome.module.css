@@ -1,4 +1,5 @@
 .container {
+  view-transition-name: welcome-view;
   position: absolute;
   inset: 0;
   display: flex;

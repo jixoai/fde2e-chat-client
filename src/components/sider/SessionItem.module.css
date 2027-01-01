@@ -45,6 +45,8 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   line-height: 18px;
+  /* 双击进入重命名：禁用双击缩放/手势延迟（触屏 double tap 可即时触发） */
+  touch-action: manipulation;
 }
 
 /* 单一会话状态点（Owner 2026-12-30）：默认品牌蓝；输出中呼吸；未读绿；异常红；等待输入橙。
@@ -206,5 +208,84 @@
     padding: 0 12px;
     border-radius: 16px;
     font-size: 16px;
+  }
+}
+
+/* 会话右键菜单：portal 到 body 的 fixed 浮层（定位/视口 clamp 在 SessionContextMenu）。
+   视觉复用 Menu.module.css 的 token 口径（--dsw-specific-menu / hover / danger），并保证
+   移动端菜单项 44px 触控高度。 */
+.contextMenu {
+  position: fixed;
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-width: 168px;
+  max-width: min(280px, calc(100vw - 16px));
+  padding: 4px;
+  overflow-y: auto;
+  border-radius: 12px;
+  background-color: var(--dsw-specific-menu);
+  box-shadow:
+    0 0 1px rgba(0, 0, 0, 0.2),
+    0 0 4px rgba(0, 0, 0, 0.02),
+    0 12px 32px rgba(0, 0, 0, 0.08);
+}
+
+.contextMenuItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  font: inherit;
+  font-size: 14px;
+  line-height: 24px;
+  text-align: left;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+  user-select: none;
+
+  &:hover,
+  &:focus-visible {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+    outline: none;
+  }
+
+  &:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--dsw-alias-button-primary-fill);
+  }
+}
+
+.contextMenuIcon {
+  display: flex;
+  flex-shrink: 0;
+  font-size: 16px;
+}
+
+.contextMenuLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.contextMenuDanger {
+  color: var(--dsw-alias-state-error-primary);
+
+  &:hover,
+  &:focus-visible {
+    background-color: var(--dsw-alias-interactive-bg-hover-danger);
+  }
+}
+
+@media (hover: none) {
+  .contextMenuItem {
+    min-height: 44px;
   }
 }

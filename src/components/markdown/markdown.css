@@ -378,3 +378,61 @@
   color: var(--dsw-alias-label-secondary);
   font-size: 14px;
 }
+
+/* ---- 会话引用芯片 [#TITLE](#sessionId) ---- */
+.session-ref-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: min(100%, 260px);
+  margin: 0 2px;
+  padding: 0 8px 0 6px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 4096px;
+  background-color: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 0.9375em;
+  line-height: 22px;
+  vertical-align: baseline;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color var(--ds-transition-duration) var(--ds-ease-in-out),
+    border-color var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.session-ref-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.session-ref-chip-title {
+  overflow: hidden;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.session-ref-chip:hover {
+  background-color: var(--dsw-alias-interactive-bg-hover-accent);
+  border-color: var(--dsw-alias-border-l3);
+}
+
+.session-ref-chip:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--dsw-alias-brand-text);
+}
+
+/* 找不到对应会话时的回退：纯标题文本，弱化显示，不可点击 */
+.session-ref-missing {
+  color: var(--dsw-alias-label-secondary);
+  margin: 0 2px;
+}
+
+.ds-think-content .session-ref-chip {
+  font-size: 0.875em;
+  line-height: 20px;
+}

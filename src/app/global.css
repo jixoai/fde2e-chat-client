@@ -52,3 +52,113 @@ body.change-theme *::after {
     overscroll-behavior-y: none;
   }
 }
+
+/* ── View Transitions（chat-session-refs-router §5） ─────────────────────────
+ * 命名快照容器：session-view / welcome-view / trade-panel / mobile-drawer（各 CSS Module 内声明）。
+ * 运行中小程序 iframe 挂 #fde2e-miniapp-frame-layer（frameHost 模块级 DOM），不加名称、不参与过渡，
+ * 过渡期间不卸载/不重建任何 iframe。 */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 180ms;
+  animation-timing-function: var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1));
+}
+
+::view-transition-group(session-view),
+::view-transition-group(welcome-view),
+::view-transition-group(trade-panel),
+::view-transition-group(mobile-drawer) {
+  animation-duration: 200ms;
+  animation-timing-function: var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1));
+}
+
+::view-transition-old(session-view),
+::view-transition-old(welcome-view) {
+  animation: fade-out 160ms var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1)) both;
+}
+
+::view-transition-new(session-view),
+::view-transition-new(welcome-view) {
+  animation: fade-in-up 200ms var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1)) both;
+}
+
+::view-transition-old(trade-panel) {
+  animation: fade-out 160ms var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1)) both;
+}
+
+::view-transition-new(trade-panel) {
+  animation: fade-in-up 200ms var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1)) both;
+}
+
+::view-transition-old(mobile-drawer) {
+  animation: drawer-out 180ms var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1)) both;
+}
+
+::view-transition-new(mobile-drawer) {
+  animation: drawer-in 180ms var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1)) both;
+}
+
+@keyframes fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes fade-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes drawer-in {
+  from {
+    opacity: 0.6;
+    transform: translateX(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes drawer-out {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0.6;
+    transform: translateX(-16px);
+  }
+}
+
+/* 小程序 iframe 固定层：不参与快照（避免被裁切/黑屏/重建） */
+#fde2e-miniapp-frame-layer {
+  view-transition-name: none;
+}
+
+/* 提交按钮/输入框等表单控件禁用视图过渡根快照的默认交叉淡化之外的动画（保持简单） */
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root),
+  ::view-transition-old(session-view),
+  ::view-transition-new(session-view),
+  ::view-transition-old(welcome-view),
+  ::view-transition-new(welcome-view),
+  ::view-transition-old(trade-panel),
+  ::view-transition-new(trade-panel),
+  ::view-transition-old(mobile-drawer),
+  ::view-transition-new(mobile-drawer) {
+    animation: none !important;
+  }
+  ::view-transition-group(*) {
+    animation-duration: 0s !important;
+  }
+}

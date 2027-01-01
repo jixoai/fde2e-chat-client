@@ -31,6 +31,7 @@ import {
   setDraftText,
 } from './drafts.js'
 import { readActiveSessionId, writeActiveSessionId } from './activeSession.js'
+import { withViewTransition } from '../../app/viewTransition.js'
 import { appendRestoredDraftText } from './restoreText.js'
 import { showToast } from '../../components/base/toastState.js'
 import { translate } from '../../i18n/index.js'
@@ -885,9 +886,17 @@ export { MAX_WINDOW_CHUNKS }
 
 export const newChat = () => {
   if (!get().importingHistory) {
-    set({ activeId: null })
-    writeActiveSessionId(null)
-    trimSessionCache()
+    const alreadyNew = get().activeId === null
+    const apply = () => {
+      set({ activeId: null })
+      writeActiveSessionId(null)
+      trimSessionCache()
+    }
+    if (alreadyNew) {
+      apply()
+      return
+    }
+    withViewTransition(apply)
   }
 }
 
@@ -938,14 +947,23 @@ export const ensureActiveSession = async (titleHint?: string): Promise<string | 
 export const selectSession = (id: string) => {
   if (!get().importingHistory && get().sessions.some((session) => session.id === id)) {
     touchSession(id)
-    set((state) => ({
-      activeId: id,
-      // 选中会话即视为已读
-      unreadSessions: omitSessionKey(state.unreadSessions, id),
-    }))
-    writeActiveSessionId(id)
+    const alreadyActive = get().activeId === id
+    const apply = () => {
+      set((state) => ({
+        activeId: id,
+        // 选中会话即视为已读
+        unreadSessions: omitSessionKey(state.unreadSessions, id),
+      }))
+      writeActiveSessionId(id)
+      trimSessionCache()
+    }
+    if (alreadyActive) {
+      // 同会话重复点击/路由回放：无视图变化，不发起 View Transition（过渡快照会拦截点击）
+      apply()
+    } else {
+      withViewTransition(apply)
+    }
     void ensureSessionLoaded(id)
-    trimSessionCache()
   }
 }
 

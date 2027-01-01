@@ -1,5 +1,6 @@
 import clsx from 'clsx'
 import { useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslate } from '../../i18n/index.js'
 import { IconAccountOutline16, IconMessageOutline16, IconPanelLeftOutline16, IconSettingsOutline16, IconStoreOutline16, IconTradeOutline16, NewChatIcon } from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
@@ -17,6 +18,7 @@ import { HIVE_ENABLED, useRuntimeConfig } from '../../services/config.js'
 import { availablePoints } from '../../services/hive.js'
 import { openHiveAccount, openHiveLogin } from '../auth/hiveAuthState.js'
 import { closeTradePanel, openTradePanel } from '../trade/tradeUiState.js'
+import { withViewTransition } from '../../app/viewTransition.js'
 import { isMerchant } from '../trade/merchant.js'
 import { useTradeStore } from '../../services/trade/store.js'
 import { closeMessagesPanel, openMessagesPanel } from '../dm/dmUiState.js'
@@ -108,9 +110,12 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         type="button"
         className={styles.newChat}
         onClick={() => {
-          closeTradePanel()
-          newChat()
-          closeMobileSider()
+          // 合并为一次视图过渡：关交易面板 + 新对话 + 收抽屉
+          withViewTransition(() => {
+            closeTradePanel()
+            newChat()
+            closeMobileSider()
+          })
         }}
       >
         <span className={styles.newChatIcon}>
@@ -181,10 +186,12 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
           data-testid="open-trade-panel"
           onClick={() => {
             closeMessagesPanel()
-            openTradePanel({ role: 'buyer' })
-            if (mobile) {
-              closeMobileSider()
-            }
+            withViewTransition(() => {
+              openTradePanel({ role: 'buyer' })
+              if (mobile) {
+                closeMobileSider()
+              }
+            })
           }}
         >
           <span className={styles.settingsIcon}>
@@ -199,10 +206,12 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
             data-testid="open-seller-panel"
             onClick={() => {
               closeMessagesPanel()
-              openTradePanel({ role: 'seller' })
-              if (mobile) {
-                closeMobileSider()
-              }
+              withViewTransition(() => {
+                openTradePanel({ role: 'seller' })
+                if (mobile) {
+                  closeMobileSider()
+                }
+              })
             }}
           >
             <span className={styles.settingsIcon}>
@@ -262,10 +271,12 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
 /** 移动端抽屉：浮在页面上方，点空白区域关闭。 */
 export const MobileSider = () => {
   const open = useMobileSider((state) => state.open)
-  if (!open) {
+  if (!open || typeof document === 'undefined') {
     return null
   }
-  return (
+  // 挂到 body 顶层：<768px 时 .frame 为 position:fixed 形成 stacking context，留在 .frame 内的 z800
+  // 会被 body 层的交易面板 portal（z70）压住；挂 body 后抽屉参与根层叠，高于交易面板（覆盖修复）。
+  return createPortal(
     <>
       <div
         className={styles.drawerMask}
@@ -275,7 +286,8 @@ export const MobileSider = () => {
       <div className={styles.drawer} data-testid="mobile-sider">
         <Sider mobile />
       </div>
-    </>
+    </>,
+    document.body
   )
 }
 
@@ -285,10 +297,10 @@ export const MobileSider = () => {
  */
 export const TabletSider = () => {
   const open = useMobileSider((state) => state.open)
-  if (!open) {
+  if (!open || typeof document === 'undefined') {
     return null
   }
-  return (
+  return createPortal(
     <>
       <div
         className={styles.drawerMask}
@@ -298,7 +310,8 @@ export const TabletSider = () => {
       <div className={clsx(styles.drawer, styles.tabletDrawer)} data-testid="tablet-sider">
         <Sider mobile />
       </div>
-    </>
+    </>,
+    document.body
   )
 }
 

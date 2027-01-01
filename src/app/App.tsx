@@ -43,6 +43,7 @@ import { MiniAppDebug } from '../components/miniapp/MiniAppDebug.js'
 import { TradePanel } from '../components/trade/TradePanel.js'
 import { TradeDialogs } from '../components/trade/TradeDialogs.js'
 import { closeTradePanel, useTradeUiState } from '../components/trade/tradeUiState.js'
+import { installAppRouting } from './navigation.js'
 import { MessagesPanel } from '../components/dm/MessagesPanel.js'
 import { Toast } from '../components/base/Toast.js'
 import { Function } from 'kubai-icons-react'
@@ -122,6 +123,8 @@ export const App = () => {
 
   useEffect(bindChatPersistence, [])
   useEffect(bindMiniAppPushChat, [])
+  // Hash 路由：状态 ↔ hash 双向同步 + popstate/hashchange 回放（`#/add?u=` 原样保留）
+  useEffect(() => installAppRouting(), [])
 
   // 搜索结果面板只属于当前会话
   useEffect(closeSearchPanel, [activeId])

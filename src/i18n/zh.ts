@@ -17,6 +17,8 @@ export const zh = {
   cancel: '取消',
   delete: '删除',
   sessionItemMenuRenameOption: '重命名',
+  sessionItemMenuCopyRef: '复制引用',
+  sessionRefCopied: '已复制引用',
   more: '更多',
   close: '关闭',
   sessionHistoryTimelineLabelToday: '今天',
@@ -550,5 +552,9 @@ export const zh = {
   bootKernelRetrying: '正在重试…',
   bootKernelLoadTimeout: '加载超时，请检查网络后重试',
   bootQueuedStatus: '内核加载中，已排队 {count} 条，加载完成后自动发送',
+  sessionCompletionEmpty: '没有匹配的会话',
+  sessionRouteMissing: '该会话不存在或已删除，已切换到新对话',
+  tradeOpenSider: '打开边栏',
+  sessionCompletionLabel: '会话补全',
   bootQueuedSendRestored: '排队消息未发送，已恢复到输入框草稿',
 } as const

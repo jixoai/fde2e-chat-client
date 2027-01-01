@@ -10,6 +10,7 @@ import {
   IconThinkOutline16,
 } from '../base/icons.js'
 import type { AssistantMessage } from '../../services/chat/types.js'
+import type { SessionRefInfo } from '../../services/markdown/sessionRef.js'
 import { displayToolName } from '../../services/miniapp/tools.js'
 import {
   getAreaTitle,
@@ -48,11 +49,13 @@ export const ReplyArea = memo(function ReplyArea({
   view,
   streaming,
   hasResponse,
+  sessionList,
 }: {
   message: AssistantMessage
   view: ReplyView
   streaming: boolean
   hasResponse: boolean
+  sessionList?: SessionRefInfo[]
 }) {
   useTranslate()
   const [open, setOpen] = useState(true)
@@ -86,6 +89,7 @@ export const ReplyArea = memo(function ReplyArea({
               sources={view.sources}
               streaming={streaming}
               isLast={index === view.steps.length - 1}
+              sessionList={sessionList}
             />
           ))}
         </div>
@@ -105,12 +109,14 @@ const StepItem = ({
   sources,
   streaming,
   isLast,
+  sessionList,
 }: {
   step: Step
   message: AssistantMessage
   sources: Source[]
   streaming: boolean
   isLast: boolean
+  sessionList?: SessionRefInfo[]
 }) => {
   switch (step.type) {
     case 'thinking': {
@@ -124,6 +130,7 @@ const StepItem = ({
             loading={thinking}
             cacheKey={`${message.id}-${step.key}`}
             disableLink
+            sessionList={sessionList}
           />
         </ContentItem>
       )
@@ -137,6 +144,7 @@ const StepItem = ({
             cacheKey={`${message.id}-${step.key}`}
             disableLink={false}
             sources={sources}
+            sessionList={sessionList}
           />
         </ContentItem>
       )
@@ -243,17 +251,17 @@ const ToolStepRow = ({ step, isLast }: { step: ToolStep; isLast: boolean }) => {
   const failed = step.status === 'error'
   const shots = step.resultImages ?? []
   return (
-    <div className={clsx(styles.row, !isLast && styles.withLine, styles.toolRow)} data-testid="tool-step-row" data-tool-name={step.name}>
+    <div
+      className={clsx(styles.row, !isLast && styles.withLine, styles.toolRow)}
+      data-testid="tool-step-row"
+      data-tool-name={step.name}
+    >
       <span className={styles.rowIcon}>
         <IconBrowseOutline16 />
       </span>
       <span className={clsx(styles.toolName, wip && styles.shimmer)}>{label}</span>
       <span className={clsx(styles.toolStatus, failed && styles.toolStatusFailed)}>
-        {wip
-          ? t('toolCallRunning')
-          : failed
-            ? t('toolCallFailed')
-            : t('toolCallDone')}
+        {wip ? t('toolCallRunning') : failed ? t('toolCallFailed') : t('toolCallDone')}
       </span>
       {shots.length > 0 ? (
         <span className={styles.toolShots} data-testid="tool-step-images">
