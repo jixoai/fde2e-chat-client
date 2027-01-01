@@ -65,6 +65,15 @@ const USER: UserMessageType = {
     '请看 [#周报计划](#abc-123) 的第一行\n第二行保持换行与 [#long-1](#long-1)，未知 [#无此会话](#nope) 回退文本',
 }
 
+// 恶意/畸形数字实体文本（渲染期不得抛异常；此前为白屏 P1 回归）
+const USER_BAD_ENTITY: UserMessageType = {
+  id: 'u-2',
+  role: 'user',
+  createdAt: 1,
+  files: [],
+  content: '看 [#x&#99999999;y](#abc-123) 与 [#a&#1114112;b](#target-1) 以及 [#c&#0;d](#nope) 完',
+}
+
 const store = useChatStore
 const seed = (async () => {
   for (const summary of SESSIONS) {
@@ -118,6 +127,17 @@ const App = () => {
           sessionId="cur-1"
           message={USER}
           isFirst
+          isLast
+          busy={false}
+          versions={{ ids: [], index: -1 }}
+          onSelectVersion={() => {}}
+        />
+      </div>
+      <div data-testid="probe-user-bad-entity">
+        <UserMessage
+          sessionId="cur-1"
+          message={USER_BAD_ENTITY}
+          isFirst={false}
           isLast
           busy={false}
           versions={{ ids: [], index: -1 }}
