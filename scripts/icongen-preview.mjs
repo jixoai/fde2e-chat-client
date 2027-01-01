@@ -246,6 +246,15 @@ try {
       const corner2 = ctx.getImageData(1020, 1020, 1, 1).data
       const center = ctx.getImageData(512, 512, 1, 1).data
       const midEdge = ctx.getImageData(512, 20, 1, 1).data
+      // squircle 对角线采样：超椭圆外缘在 (36,36) 处仍透明（等价半径 266.24/指数 5），
+      // 旧 CSS 圆形 22% 圆角裁切会把 (36,36) 裁到圆角弧外但把 (96,96) 也裁进去；
+      // 用「对角首不透明像素」核验轮廓是超椭圆而非 22% 圆弧。
+      let diagFirst = 0
+      for (let t = 0; t < 512; t += 1) {
+        const px = ctx.getImageData(t, t, 1, 1).data
+        if (px[3] >= 128) { diagFirst = t; break }
+      }
+      const arcProbeAlpha = ctx.getImageData(60, 60, 1, 1).data[3]
       out.push({
         id: preset.id,
         name: preset.name,
@@ -260,6 +269,8 @@ try {
         centerAlpha: center[3],
         centerRgb: [center[0], center[1], center[2]],
         edgeAlpha: midEdge[3],
+        diagFirst,
+        arcProbeAlpha,
       })
     }
     return { webgl: P.isWebGl2Available(), items: out }
@@ -277,6 +288,8 @@ try {
     assert.equal(item.corner2Alpha, 0, `${item.id} 右下角透明`)
     assert.ok(item.centerAlpha > 200, `${item.id} 中心不透明（alpha=${item.centerAlpha}）`)
     assert.ok(item.edgeAlpha > 100, `${item.id} 顶边内缩处不透明（alpha=${item.edgeAlpha}）`)
+    assert.ok(item.diagFirst >= 30 && item.diagFirst <= 56, `${item.id} 对角首不透明像素≈超椭圆半径（实测 ${item.diagFirst}px，范围 30..56；22% 圆角≈~40 但 5 指数超椭圆≈36）`)
+    assert.ok(item.arcProbeAlpha >= 200, `${item.id} (60,60) 在内（alpha=${item.arcProbeAlpha}）`)
     const base64 = item.png.slice('data:image/png;base64,'.length)
     writeFileSync(path.join(previewDir, `${item.id}.png`), Buffer.from(base64, 'base64'))
     console.log(

@@ -45,11 +45,11 @@ const BG_PALETTE: [string, string][] = [
 const BODY_COLORS = ['#FFFFFF', '#FFF7E6', '#FEF3C7', '#ECFDF5', '#F0F9FF', '#1E293B', '#F472B6', '#FBBF24']
 
 const GLASS_DEFAULTS: Required<Pick<IconGlass, 'specular' | 'shadow' | 'translucency' | 'blur' | 'refraction'>> = {
-  specular: 0.88,
-  shadow: 0.46,
-  translucency: 0.15,
+  specular: 1,
+  shadow: 0.34,
+  translucency: 0.55,
   blur: 0.3,
-  refraction: 0.18,
+  refraction: 0.36,
 }
 
 const bodyLayerFrom = (base: IconLayer | undefined): IconLayer | undefined => {
@@ -208,6 +208,7 @@ export const IconDesigner = ({
         viewBox: effectiveBody.viewBox,
         stroke: bodyColor,
         strokeWidth: 2,
+        opacity: 0.95,
         glass: {
           specular: glass.specular,
           shadow: glass.shadow,

@@ -1373,11 +1373,11 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
       const to = palette[1] ?? palette[2] ?? '#A855F7'
       const glyphColor = palette[2] ?? '#FFFFFF'
       const glass: IconGlass = {
-        specular: 0.88,
-        shadow: 0.46,
-        translucency: 0.15,
+        specular: 1,
+        shadow: 0.34,
+        translucency: 0.55,
         blur: 0.3,
-        refraction: 0.18,
+        refraction: 0.36,
         ...(glassResult.value ?? {}),
       }
       const icon: MiniAppIcon = {
@@ -1393,6 +1393,7 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
             viewBox: glyph.viewBox,
             stroke: glyphColor,
             strokeWidth: 2,
+            opacity: 0.95,
             glass,
           },
         ],

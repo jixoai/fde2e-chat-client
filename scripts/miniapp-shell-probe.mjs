@@ -1836,17 +1836,22 @@ const HTML_EDIT = `<!doctype html>
   assert.ok(panelSrc.includes("t('miniAppDesktopTitle')") && panelSrc.includes("t('miniAppBackToRunning')"), 'desktop title and back-to-running labels wired')
   assert.ok(panelSrc.includes("window.addEventListener('pointerup'"), 'dock drag window pointerup fallback')
   assert.ok(panelSrc.includes('const targetEl = event.currentTarget'), 'dock capture target saved before timeout')
-  // P1-A：兜底图标必须靠 border-radius 可见；CSS clip-path: path() 是 1024 本地坐标、不随元素尺寸缩放，会整个裁掉小图标
-  const appIconCss = readFileSync(path.join(root, 'src/components/miniapp/AppIcon.module.css'), 'utf8')
+  // 图标外形：渲染 PNG 自带 squircle alpha 轮廓；CSS 不得叠圆形 border-radius 裁剪（会毁掉超椭圆），
+  // 占位/默认由内联 SVG（viewBox 1024，随元素缩放）画 squircle；阴影用 drop-shadow 跟随 alpha 轮廓。
+  const appIconCssRaw = readFileSync(path.join(root, 'src/components/miniapp/AppIcon.module.css'), 'utf8')
+  const appIconCss = appIconCssRaw.replace(/\/\*[\s\S]*?\*\//g, '')
   const fallbackRule = appIconCss.match(/\.fallback\s*\{[^}]*\}/)?.[0] ?? ''
-  assert.ok(/border-radius:\s*22%/.test(appIconCss), 'AppIcon border-radius 22% fallback（.icon/.fallback 圆角兜底）')
-  assert.ok(/border-radius:\s*0/.test(appIconCss) === false, 'AppIcon 不得把兜底圆角置 0')
-  assert.ok(fallbackRule.includes('border-radius: 22%'), '.fallback 规则含 border-radius: 22%')
+  assert.ok(/border-radius/.test(appIconCss) === false, 'AppIcon 不得对 squircle PNG 叠 CSS border-radius 圆形裁剪')
+  assert.ok(fallbackRule.includes('overflow: hidden') === false, '.fallback 不得 overflow:hidden 裁圆角')
+  assert.ok(appIconCss.includes('drop-shadow('), 'AppIcon 阴影用 drop-shadow 跟随 alpha 轮廓')
+  assert.ok(appIconCss.includes('box-shadow') === false, 'AppIcon 不得用 box-shadow（矩形盒方角阴影）')
   assert.ok(appIconCss.includes('clip-path: path(') === false, 'AppIcon 不得用 1024 本地坐标 clip-path: path( 裁剪小图标')
   assert.ok(appIconCss.includes('--squircle-clip') === false, 'AppIcon 不得保留无效的 --squircle-clip 变量')
   const appIconTsx = readFileSync(path.join(root, 'src/components/miniapp/AppIcon.tsx'), 'utf8')
   assert.ok(appIconTsx.includes('squirclePathD(1024)') && appIconTsx.includes('viewBox="0 0 1024 1024"'), '兜底 squircle 轮廓由内联 SVG（viewBox 缩放）负责')
-  assert.ok(appIconTsx.includes("data-fallback={icon ? 'rendering' : 'default'}"), 'AppIcon data-fallback 标记')
+  assert.ok(appIconTsx.includes('linearGradient') && appIconTsx.includes('squircle-bg-'), '占位/默认内联 SVG 渐变填充 squircle')
+  assert.ok(appIconTsx.includes("data-fallback={isDefault ? 'default' : 'rendering'}"), '占位 AppIcon data-fallback 标记（default/rendering）')
+  assert.ok(appIconTsx.includes("data-fallback={isDefault ? 'default' : undefined}"), '渲染完成 img 保留 data-fallback=default 标记（无自定义图标）')
   assert.ok(readFileSync(path.join(root, 'src/components/miniapp/IconDesigner.tsx'), 'utf8').includes('validatePathData'), 'IconDesigner path validation')
   assert.ok(desktopSrc.includes('<AppIcon'), 'desktop uses AppIcon')
   // AppIcon + IconDesigner 静态断言

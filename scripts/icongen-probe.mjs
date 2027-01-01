@@ -236,6 +236,12 @@ const mod2 = mod
     assert.equal(preset.icon.layers[0]?.kind, 'background', `${preset.id} 图标背景层`)
     const body = preset.icon.layers.find((layer) => layer.kind === 'path')
     assert.ok(body && body.d && body.glass, `${preset.id} 图标主体 path + glass`)
+    // 液态玻璃配方门禁：高光拉满、半透明/折射/模糊真实生效（旧配方只有 0.14~0.2 折射/近白线稿 → 塑料感）
+    assert.ok(body.glass.specular >= 0.9, `${preset.id} glass.specular 拉满（${body.glass.specular}）`)
+    assert.ok((body.glass.translucency ?? 0) >= 0.45, `${preset.id} glass.translucency 生效（${body.glass.translucency}）`)
+    assert.ok((body.glass.refraction ?? 0) >= 0.3, `${preset.id} glass.refraction 生效（${body.glass.refraction}）`)
+    assert.ok((body.glass.blur ?? 0) >= 0.25, `${preset.id} glass.blur 生效（${body.glass.blur}）`)
+    assert.ok(body.opacity !== undefined && body.opacity <= 0.96, `${preset.id} 主体 opacity 参与半透明（${body.opacity}）`)
   }
   for (const id of Object.keys(presetIcons.PRESET_ICONS)) {
     assert.equal(validate.validateMiniAppIcon(presetIcons.PRESET_ICONS[id]).ok, true, `${id} PRESET_ICONS 合法`)
