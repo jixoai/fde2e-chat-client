@@ -20,16 +20,18 @@ import {
   renderIconToPng,
 } from '../../services/miniapp/iconGen/glrender.js'
 import {
+  loadKubaiLayers,
   loadKubaiPath,
   searchKubaiIcons,
   type KubaiIconMeta,
+  type KubaiLayerSpec,
 } from '../../services/miniapp/iconGen/kubai.js'
 import type { IconGlass, IconLayer, MiniAppIcon } from '../../services/miniapp/iconGen/types.js'
 import { updateMiniAppIcon, type MiniAppRecord } from '../../services/miniapp/storage.js'
 import { syncInstanceRecord } from '../../services/miniapp/host.js'
 import styles from './IconDesigner.module.css'
 
-type BodyMode = 'kubai' | 'path' | 'svg'
+type BodyMode = 'kubai' | 'kubai-layers' | 'path' | 'svg'
 
 /** 两色混合（只处理 #rrggbb；其余原样回退），用于从 bgFrom/bgTo 派生 Paper mesh 的 5 色色场 */
 const mixHex = (a: string, b: string, t: number): string => {
@@ -103,7 +105,7 @@ export const IconDesigner = ({
   const [bgFrom, setBgFrom] = useState(initialBg.from)
   const [bgTo, setBgTo] = useState(initialBg.to)
   const [bgAngle, setBgAngle] = useState(initialBg.angle)
-  const [bodyMode, setBodyMode] = useState<BodyMode>('kubai')
+  const [bodyMode, setBodyMode] = useState<BodyMode>('kubai-layers')
   const [bodyColor, setBodyColor] = useState(
     initialBody?.stroke ?? (typeof initialBody?.fill === 'string' ? initialBody.fill : '#FFFFFF')
   )
@@ -117,6 +119,7 @@ export const IconDesigner = ({
     }
     return { d: initialBody.d, viewBox: initialBody.viewBox ?? '0 0 24 24' }
   })
+  const [kubaiLayers, setKubaiLayers] = useState<{ layers: KubaiLayerSpec[]; viewBox: string } | null>(null)
   const [pathD, setPathD] = useState(initialBody?.d ?? '')
   const [pathViewBox, setPathViewBox] = useState(initialBody?.viewBox ?? '0 0 24 24')
   const [svgText, setSvgText] = useState('')
@@ -130,7 +133,7 @@ export const IconDesigner = ({
 
   // kubai 搜索（防抖）
   useEffect(() => {
-    if (bodyMode !== 'kubai') {
+    if (bodyMode !== 'kubai' && bodyMode !== 'kubai-layers') {
       return
     }
     let live = true
@@ -174,6 +177,8 @@ export const IconDesigner = ({
           return
         }
         setKubaiPath(loaded)
+        const layersLoaded = await loadKubaiLayers(name).catch(() => null)
+        setKubaiLayers(layersLoaded)
       } catch {
         setError(t('miniAppIconDesignerKubaiMissing', { name }))
       }
@@ -188,6 +193,11 @@ export const IconDesigner = ({
   }>(() => {
     if (bodyMode === 'kubai') {
       return { body: kubaiPath, error: null }
+    }
+    if (bodyMode === 'kubai-layers') {
+      // 分层玻璃：底层（back）+ 前景层由 draftIcon 特殊组装（见下），body 仅取首层 path 作占位
+      const first = kubaiLayers?.layers[0]
+      return { body: first ? { d: first.d, viewBox: kubaiLayers?.viewBox ?? '0 0 16 16' } : null, error: null }
     }
     if (bodyMode === 'svg') {
       if (!svgText.trim()) {
@@ -207,7 +217,7 @@ export const IconDesigner = ({
       return { body: null, error: t('miniAppIconDesignerPathInvalid', { message: checked.message }) }
     }
     return { body: { d: checked.value, viewBox: pathViewBox.trim() || '0 0 24 24' }, error: null }
-  }, [bodyMode, kubaiPath, svgText, pathD, pathViewBox, t])
+  }, [bodyMode, kubaiPath, kubaiLayers, svgText, pathD, pathViewBox, t])
   const effectiveBody = bodyResolution.body
   const bodyError = bodyResolution.error
 
@@ -230,7 +240,30 @@ export const IconDesigner = ({
         },
       },
     ]
-    if (effectiveBody) {
+    if (bodyMode === 'kubai-layers' && kubaiLayers && kubaiLayers.layers.length > 0) {
+      // 分层玻璃（duotone 参考素材）：底层半透明玻璃板 + 前景层玻璃（每层独立材质）
+      for (const layer of kubaiLayers.layers) {
+        const stroke = layer.mode === 'stroke'
+        const back = layer.back === true
+        layers.push({
+          id: `layer-${layer.id}`,
+          kind: 'path',
+          d: layer.d,
+          viewBox: kubaiLayers.viewBox,
+          ...(stroke ? { stroke: bodyColor, strokeWidth: layer.strokeWidth ?? 1.25 } : { fill: bodyColor }),
+          opacity: back ? 0.42 : 0.97,
+          glass: back
+            ? { specular: 1, shadow: 0.46, translucency: 0.72, blur: 0.42, refraction: 0.55 }
+            : {
+                specular: glass.specular,
+                shadow: glass.shadow,
+                translucency: 0.12,
+                blur: 0.1,
+                refraction: 0.22,
+              },
+        })
+      }
+    } else if (effectiveBody) {
       layers.push({
         id: 'glyph',
         kind: 'path',
@@ -249,7 +282,7 @@ export const IconDesigner = ({
       })
     }
     return { generator: 'vitro-web', version: 1, appearance: 'default', layers }
-  }, [bgFrom, bgTo, bgAngle, effectiveBody, bodyColor, glass])
+  }, [bgFrom, bgTo, bgAngle, effectiveBody, bodyColor, glass, bodyMode, kubaiLayers])
 
   const draftHash = useMemo(() => iconSpecHash(draftIcon), [draftIcon])
   const draftValid = useMemo(() => validateMiniAppIcon(draftIcon), [draftIcon])
@@ -452,6 +485,7 @@ export const IconDesigner = ({
             <div className={styles.modeRow} role="tablist" aria-label={t('miniAppIconDesignerBody')}>
               {(
                 [
+                  ['kubai-layers', t('miniAppIconDesignerBodyModeKubaiLayers')],
                   ['kubai', t('miniAppIconDesignerBodyModeKubai')],
                   ['path', t('miniAppIconDesignerBodyModePath')],
                   ['svg', t('miniAppIconDesignerBodyModeSvg')],
@@ -471,7 +505,7 @@ export const IconDesigner = ({
               ))}
             </div>
 
-            {bodyMode === 'kubai' ? (
+            {(bodyMode === 'kubai' || bodyMode === 'kubai-layers') ? (
               <>
                 <input
                   type="text"

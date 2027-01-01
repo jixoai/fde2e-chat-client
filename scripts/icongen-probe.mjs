@@ -254,14 +254,22 @@ const mod2 = mod
   for (const preset of presets.MINI_APP_PRESETS) {
     assert.equal(validate.validateMiniAppIcon(preset.icon).ok, true, `${preset.id} 预设图标合法`)
     assert.equal(preset.icon.layers[0]?.kind, 'background', `${preset.id} 图标背景层`)
-    const body = preset.icon.layers.find((layer) => layer.kind === 'path')
-    assert.ok(body && body.d && body.glass, `${preset.id} 图标主体 path + glass`)
-    // 液态玻璃配方门禁：高光拉满、半透明/折射/模糊真实生效（旧配方只有 0.14~0.2 折射/近白线稿 → 塑料感）
-    assert.ok(body.glass.specular >= 0.9, `${preset.id} glass.specular 拉满（${body.glass.specular}）`)
-    assert.ok((body.glass.translucency ?? 0) >= 0.45, `${preset.id} glass.translucency 生效（${body.glass.translucency}）`)
-    assert.ok((body.glass.refraction ?? 0) >= 0.3, `${preset.id} glass.refraction 生效（${body.glass.refraction}）`)
-    assert.ok((body.glass.blur ?? 0) >= 0.25, `${preset.id} glass.blur 生效（${body.glass.blur}）`)
-    assert.ok(body.opacity !== undefined && body.opacity <= 0.96, `${preset.id} 主体 opacity 参与半透明（${body.opacity}）`)
+    const pathLayers = preset.icon.layers.filter((layer) => layer.kind === 'path')
+    // 分层玻璃：kubai duotone 至少 2 个主体层（底层半透明玻璃板 + 前景玻璃）
+    assert.ok(pathLayers.length >= 2, `${preset.id} 分层玻璃主体 ≥2 层（实际 ${pathLayers.length}）`)
+    for (const layer of pathLayers) {
+      assert.ok(layer.d && layer.glass, `${preset.id}/${layer.id} path + glass`)
+      assert.ok(layer.glass.specular >= 0.9, `${preset.id}/${layer.id} glass.specular 拉满（${layer.glass.specular}）`)
+      assert.ok(layer.opacity !== undefined && layer.opacity <= 0.98, `${preset.id}/${layer.id} opacity 参与半透明（${layer.opacity}）`)
+    }
+    // 底层（back，底板层）必须高半透明/高折射/高模糊（透出 mesh 背景），前景层 crisp
+    const backLayer = pathLayers.find((layer) => (layer.opacity ?? 1) <= 0.6) ?? pathLayers[0]
+    assert.ok((backLayer.glass.translucency ?? 0) >= 0.45, `${preset.id} 底板层 glass.translucency 生效（${backLayer.glass.translucency}）`)
+    assert.ok((backLayer.glass.refraction ?? 0) >= 0.3, `${preset.id} 底板层 glass.refraction 生效（${backLayer.glass.refraction}）`)
+    assert.ok((backLayer.glass.blur ?? 0) >= 0.25, `${preset.id} 底板层 glass.blur 生效（${backLayer.glass.blur}）`)
+    // mesh 背景（Paper Shaders）必须存在（多色色场）
+    const bgFill = preset.icon.layers[0]?.fill
+    assert.ok(bgFill && typeof bgFill === 'object' && Array.isArray(bgFill.mesh) && bgFill.mesh.length >= 3, `${preset.id} Paper mesh 背景 ≥3 色`)
   }
   for (const id of Object.keys(presetIcons.PRESET_ICONS)) {
     assert.equal(validate.validateMiniAppIcon(presetIcons.PRESET_ICONS[id]).ok, true, `${id} PRESET_ICONS 合法`)
@@ -306,7 +314,17 @@ const mod2 = mod
   assert.equal(retriedAgain, retried, '恢复后缓存命中返回同对象')
   kubai.__setKubaiPathLoader(null)
   kubai.__resetKubaiCaches()
-  console.log('OK 4: kubai 按需加载（已知/未知/非法名/缓存/目录搜索 dice/crown/首次失败可重试）')
+  // duotone 分层素材：loadKubaiLayers(crown) 2 层（底层 back + 前景），搜索命中，未知返回 null
+  const crownLayers = await kubai.loadKubaiLayers('crown')
+  assert.ok(crownLayers && crownLayers.layers.length >= 2, 'loadKubaiLayers(crown) ≥2 层')
+  assert.equal(crownLayers.viewBox, '0 0 16 16', 'duotone viewBox 16')
+  assert.ok(crownLayers.layers[0].back === true && crownLayers.layers[0].mode === 'fill', 'duotone 底层 back 填充板')
+  assert.equal(await kubai.loadKubaiLayers('not-a-real-icon-xyz'), null, '未知 duotone 返回 null')
+  const duoResults = await kubai.searchKubaiDuotoneIcons('dice', 10)
+  assert.ok(duoResults.some((item) => item.name === 'dice'), 'duotone 搜索 dice 命中')
+  const gridLayers = await kubai.loadKubaiLayers('grid-3x3')
+  assert.ok(gridLayers && gridLayers.layers.some((layer) => layer.mode === 'stroke'), 'grid-3x3 含 stroke 前景层')
+  console.log('OK 4: kubai 按需加载（已知/未知/非法名/缓存/目录搜索 dice/crown/首次失败可重试）+ duotone 分层 loadKubaiLayers/searchKubaiDuotoneIcons')
 }
 
 // ===========================================================================
@@ -616,6 +634,21 @@ const mod2 = mod
   assert.equal(typeof genJson.pngBytes, 'number')
   const afterGen = await storage.getMiniApp(appId)
   assert.equal(afterGen.icon.layers[1].d, (await kubai.loadKubaiPath('dice')).d, 'generate_icon 写入 kubai path')
+  // generate_icon：kubai-layers（duotone 分层玻璃）→ 写入 ≥3 层（bg + 底层玻璃板 + 前景）且底/前景 glass 不同
+  const genLayers = await execute('miniapp_generate_icon', {
+    id: appId,
+    base: { kind: 'kubai-layers', name: 'crown' },
+    palette: ['#7F1D1D', '#F59E0B', '#FFFFFF'],
+  })
+  assert.equal(genLayers.ok, true, genLayers.text)
+  const genLayersJson = JSON.parse(genLayers.text)
+  assert.equal(genLayersJson.ok, true)
+  assert.ok(genLayersJson.icon.layers.length >= 3, `kubai-layers 写入 ≥3 层（${genLayersJson.icon.layers.length}）`)
+  const afterLayers = await storage.getMiniApp(appId)
+  assert.ok(afterLayers.icon.layers.length >= 3, 'duotone 分层入库')
+  const backL = afterLayers.icon.layers.find((l) => l.opacity !== undefined && l.opacity <= 0.6)
+  assert.ok(backL && backL.glass && (backL.glass.translucency ?? 0) >= 0.45, '底层为高半透明玻璃板')
+  assert.equal(genLayersJson.icon.layers.length, afterLayers.icon.layers.length, '摘要层数一致')
 
   // generate_icon：合法 path + palette 成功
   const genPath = await execute('miniapp_generate_icon', {

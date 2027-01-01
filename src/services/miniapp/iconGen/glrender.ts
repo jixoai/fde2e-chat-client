@@ -33,6 +33,8 @@ export const ICON_THUMB_SIZE = 128
 /** 形状 SDF 网格边长（1024 画布下每纹素 1px；小尺寸按比例缩小以省算力） */
 const SDF_GRID_MAX = 1024
 const SDF_GRID_MIN = 128
+/** 主体在 1024 画布上的目标占比（旧 0.64 边缘留白过大，Owner 反馈放大） */
+const GLYPH_TARGET_RATIO = 0.74
 
 // ---------------------------------------------------------------------------
 // iconSpecHash（确定性缓存键：不含 png/thumb）
@@ -270,7 +272,7 @@ const rasterizeLayer = (layer: IconLayer, size: number): HTMLCanvasElement => {
     return canvas
   }
   ctx.scale(size / SQUIRCLE_SIZE, size / SQUIRCLE_SIZE)
-  ctx.globalAlpha = layer.opacity ?? 1
+  // 不透明度由 shader 的 uOpacity 统一施加（两层都乘会把 0.5 变成 0.25）
 
   if (layer.kind === 'background') {
     ctx.clearRect(0, 0, SQUIRCLE_SIZE, SQUIRCLE_SIZE)
@@ -311,8 +313,8 @@ const rasterizeLayer = (layer: IconLayer, size: number): HTMLCanvasElement => {
     return canvas
   }
   const [vx, vy, vw, vh] = parseViewBox(layer.viewBox)
-  // 主体占据画布约 64%（类似 iOS 图标 glyph 安全区）
-  const target = SQUIRCLE_SIZE * 0.64
+  // 主体占据画布约 74%（iOS 图标 glyph 安全区；旧 64% 边缘留白过大）
+  const target = SQUIRCLE_SIZE * GLYPH_TARGET_RATIO
   const scale = Math.min(target / vw, target / vh)
   const offsetX = (SQUIRCLE_SIZE - vw * scale) / 2 - vx * scale
   const offsetY = (SQUIRCLE_SIZE - vh * scale) / 2 - vy * scale
@@ -849,7 +851,7 @@ const renderIconWebGl = (icon: MiniAppIcon, size: number): string | null => {
         const d = layer.d ?? ''
         if (d) {
           const [vx, vy, vw, vh] = parseViewBox(layer.viewBox)
-          const target = SQUIRCLE_SIZE * 0.64
+          const target = SQUIRCLE_SIZE * GLYPH_TARGET_RATIO
           const s = Math.min(target / vw, target / vh)
           const ox = (SQUIRCLE_SIZE - vw * s) / 2 - vx * s
           const oy = (SQUIRCLE_SIZE - vh * s) / 2 - vy * s
