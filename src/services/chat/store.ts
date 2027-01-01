@@ -118,7 +118,7 @@ import {
 } from './types.js'
 
 /** 所有生成请求统一携带的助手身份说明（Hive 管理员提示词与小程序 system 追加在其后） */
-const DEFAULT_SYSTEM_PROMPT = '该助手为 DeepSeek，由深度求索公司创造。'
+export const DEFAULT_SYSTEM_PROMPT = '该助手为 FDE2E Chat。'
 /** 保留最近打开的详情；当前会话、生成中及尚未成功保存的会话不淘汰。 */
 const SESSION_CACHE_LIMIT = 5
 /** 一次回复里最多允许的客户端工具往返轮数 */

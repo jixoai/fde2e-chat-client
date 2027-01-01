@@ -1,4 +1,4 @@
-# chat-demo
+# fde2e-chat-client
 
 [English](README.md) | 简体中文
 
@@ -31,8 +31,6 @@ Fork 变更：
 准备 Node.js 22.12+ 和 pnpm：
 
 ```sh
-git clone https://github.com/deepseek-ai/chat-demo.git
-cd chat-demo
 pnpm install
 pnpm dev
 ```
@@ -73,7 +71,7 @@ Hive chat 会话令牌与设置保存在浏览器 localStorage，登录者专属
 | `pnpm lint`   | oxlint 检查         |
 | `pnpm format` | oxfmt 格式化        |
 
-[rspack.config.ts](rspack.config.ts) 默认连接 `https://fde2e.aiweb.xin`，`CHAT_CONFIG_URL` / `HIVE_API_ORIGIN` 可覆盖 Hive 端点（`HIVE_API_ORIGIN` 置空即关闭 Hive 登录并回退浏览器本地 Key）。`createConfig({ apiOrigin, devServer })` 支持自定义 API 地址和开发服务器代理。
+[rspack.config.ts](rspack.config.ts) 默认连接 `https://fde2e.aiweb.xin`，`CHAT_CONFIG_URL` / `HIVE_API_ORIGIN` 可覆盖 Hive 端点（`HIVE_API_ORIGIN` 置空即关闭 Hive 登录并回退浏览器本地 Key）。`createConfig({ apiOrigin, chatConfigUrl, hiveApiOrigin, commOrigin, devServer })` 支持自定义 API 地址、Hive 端点与开发服务器代理。
 
 ```text
 src/

@@ -1,6 +1,7 @@
 import { create } from 'zustand'
-import { getGatewayConfig } from '../../services/config.js'
+import { HIVE_ENABLED, getGatewayConfig } from '../../services/config.js'
 import { useSettings } from '../../services/settings.js'
+import { openHiveLogin } from '../auth/hiveAuthState.js'
 
 /** 设置弹窗的分组：通用设置 / 数据管理 */
 export type SettingsSection = 'general' | 'data'
@@ -16,11 +17,19 @@ export const openSettings = (section: SettingsSection) =>
 
 export const closeSettings = () => useSettingsDialog.setState({ open: false })
 
-/** 没有可用网关配置时打开设置并选中 API Key 所在的「数据管理」，返回是否已有配置 */
+/**
+ * 没有可用网关配置时的引导，返回是否已有配置：
+ * - Hive 模式（HIVE_API_ORIGIN 非空）：打开 Hive 登录弹窗（专属 Magpie Key 由登录下发，设置里没有本地 Key 表单）；
+ * - 本地回退模式：打开设置并选中本地 API Key 所在的「数据管理」。
+ */
 export const ensureApiKey = () => {
-  if (useSettings.getState().apiKey || getGatewayConfig()) {
+  if (getGatewayConfig() || (!HIVE_ENABLED && useSettings.getState().apiKey)) {
     return true
   }
-  openSettings('data')
+  if (HIVE_ENABLED) {
+    openHiveLogin()
+  } else {
+    openSettings('data')
+  }
   return false
 }

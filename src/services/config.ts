@@ -284,7 +284,9 @@ const resolveConfig = async (): Promise<{
     const modelOptions = normalizeModelConfigs(remote.models)
     const models = modelOptions.map((option) => option.id)
     const defaultModel = resolveDefaultModel(remote.model, models)
-    const localKey = readLocalApiKey()?.trim()
+    // 本地 API Key 回退只在未启用 Hive 的构建（HIVE_API_ORIGIN 为空）生效；
+    // Hive 构建即使 localStorage 残留旧 chat-demo:api-key 也不得绕过登录门或 401 后静默回退。
+    const localKey = HIVE_ENABLED ? null : readLocalApiKey()?.trim()
     if (localKey) {
       return {
         config: {
@@ -325,7 +327,7 @@ const resolveConfig = async (): Promise<{
       keyError: hive.keyError,
     }
   }
-  const localKey = readLocalApiKey()?.trim()
+  const localKey = HIVE_ENABLED ? null : readLocalApiKey()?.trim()
   if (localKey) {
     return {
       config: {

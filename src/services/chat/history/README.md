@@ -1,6 +1,6 @@
 # 历史导入导出
 
-chat-demo 使用 `export_format_version: 3` 的历史会话 ZIP，导出文件名为 `deepseek_data-日期.zip`。字段定义见 [format.ts](./format.ts)，实际校验规则见 [schema.ts](./schema.ts)。
+FDE2E Chat 使用 `export_format_version: 3` 的历史会话 ZIP，导出文件名为 `fde2e_chat_日期.zip`（如 `fde2e_chat_2027-01-02.zip`）。导入只校验 ZIP 内的 manifest 版本，不校验文件名（旧 `deepseek_data-*.zip` 仍可导入）。字段定义见 [format.ts](./format.ts)，实际校验规则见 [schema.ts](./schema.ts)。
 
 ## 归档结构
 

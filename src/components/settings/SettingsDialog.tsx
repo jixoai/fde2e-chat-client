@@ -25,6 +25,9 @@ import {
   useSettings,
   type ThemePreference,
 } from '../../services/settings.js'
+import { HIVE_ENABLED, useRuntimeConfig } from '../../services/config.js'
+import { availablePoints } from '../../services/hive.js'
+import { formatBalance, openHiveAccount, openHiveLogin } from '../auth/hiveAuthState.js'
 import { useTranslate, type TranslationKey, type TranslationMessage } from '../../i18n/index.js'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
@@ -35,7 +38,9 @@ import { closeSettings, useSettingsDialog, type SettingsSection } from './settin
 import styles from './Settings.module.css'
 
 /**
- * 设置弹窗：分「通用设置」（主题、语言、朗读音色、位置）与「数据管理」（API Key、导入、导出、删除）。
+ * 设置弹窗：分「通用设置」（主题、语言、小程序调试）与「数据管理」。
+ * 数据管理顶部在 Hive 模式显示「账号与积分」入口（账号弹窗/登录弹窗，不展示本地 API Key 表单），
+ * 本地回退模式（HIVE_API_ORIGIN 为空）保留本地 API Key 输入；下方为导入、导出、删除。
  * 桌面端为居中弹窗、左侧导航；移动端为底部弹层、导航横排在内容上方
  */
 export const SettingsDialog = () => {
@@ -105,7 +110,11 @@ const SettingsContent = ({
             </>
           ) : (
             <>
-              <ApiKeyField editor={apiKeyEditor} />
+              {HIVE_ENABLED ? (
+                <AccountEntry />
+              ) : (
+                <ApiKeyField editor={apiKeyEditor} />
+              )}
               <ImportHistory historyImport={historyImport} disabled={historyBusy} />
               <ExportHistory disabled={historyBusy} />
               <SettingCell
@@ -123,7 +132,7 @@ const SettingsContent = ({
                   </Button>
                 }
               />
-              {isMobile ? <ApiKeyConfirm editor={apiKeyEditor} /> : null}
+              {!HIVE_ENABLED && isMobile ? <ApiKeyConfirm editor={apiKeyEditor} /> : null}
             </>
           )}
         </div>
@@ -131,6 +140,46 @@ const SettingsContent = ({
       {historyImport.file ? <ImportConfirm historyImport={historyImport} /> : null}
       {historyDelete.opened ? <DeleteAllConfirm historyDelete={historyDelete} /> : null}
     </>
+  )
+}
+
+/**
+ * Hive 模式「数据管理」顶部：账号与积分入口行。
+ * 登录者走 Hive OIDC + 本人专属 Magpie Key，不再有可手填的本地 API Key；
+ * 已登录显示账号显示名与积分余额（点击打开账号弹窗），未登录点击打开登录弹窗。
+ */
+const AccountEntry = () => {
+  const t = useTranslate()
+  const account = useRuntimeConfig((state) => state.hiveAccount)
+  const key = useRuntimeConfig((state) => state.hiveKey)
+  const points = key?.bound ? availablePoints(key) : null
+  const description = account
+    ? `${account.displayName || account.username}${points !== null ? ` · ${formatBalance(points)}` : ''}`
+    : t('settingsAccountLead')
+  return (
+    <SettingCell
+      label={t('settingsAccountTitle')}
+      description={description}
+      status={null}
+      action={
+        <Button
+          variant="outlined"
+          size="m"
+          className={styles.cellButton}
+          data-testid="settings-account-entry"
+          onClick={() => {
+            closeSettings()
+            if (account) {
+              openHiveAccount()
+            } else {
+              openHiveLogin()
+            }
+          }}
+        >
+          {account ? t('hiveAccountTitle') : t('settingsAccountEntryLogin')}
+        </Button>
+      }
+    />
   )
 }
 
@@ -246,7 +295,12 @@ const ImportConfirm = ({
           <Button variant="outlined" size="m" autoFocus onClick={historyImport.cancel}>
             {t('cancel')}
           </Button>
-          <Button variant="dangerOutlined" size="m" onClick={() => void historyImport.confirm()}>
+          <Button
+            variant="dangerOutlined"
+            size="m"
+            data-testid="history-import-confirm"
+            onClick={() => void historyImport.confirm()}
+          >
             {t('historyImportConfirm')}
           </Button>
         </>
@@ -398,8 +452,11 @@ const useHistoryImport = () => {
         setProgress({ processed, total })
       )
       setStatus({ key: count === 1 ? 'historyImportedOne' : 'historyImported', params: { count } })
-    } catch {
-      setStatus({ key: 'historyImportFailed', error: true })
+    } catch (error) {
+      setStatus({
+        key: error instanceof BackupError ? error.key : 'historyImportFailed',
+        error: true,
+      })
     } finally {
       importing.current = false
       setProgress(null)
@@ -463,6 +520,7 @@ const ImportHistory = ({
             ref={inputRef}
             type="file"
             accept=".zip,application/zip,application/x-zip-compressed"
+            data-testid="history-import-input"
             hidden
             onChange={(event) => {
               const file = event.target.files?.[0]
@@ -534,6 +592,7 @@ const ExportHistory = ({ disabled }: { disabled: boolean }) => {
           variant="outlined"
           size="m"
           className={styles.cellButton}
+          data-testid="history-export-download"
           disabled={disabled || busy || empty}
           onClick={() => void onExport()}
         >

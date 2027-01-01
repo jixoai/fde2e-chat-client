@@ -117,7 +117,7 @@ const toBlocks = (fragments: Fragment[], messageId: string): ReplyBlock[] => {
       case 'TOOL_OPEN':
       case 'TOOL_FIND':
       case 'READ_LINK':
-        // 当前网关只有 web_search 服务端工具；DeepSeek 归档里的打开/查找/读链片段丢弃。
+        // 当前网关只有 web_search 服务端工具；旧版归档里的打开/查找/读链片段丢弃。
         return []
       default:
         return []

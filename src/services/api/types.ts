@@ -1,7 +1,7 @@
 /**
  * Messages API（Anthropic 兼容格式，fde2e.aiweb.xin / magpie）协议类型，只取本应用用到的部分。
  *
- * 与 DeepSeek 官方 demo 的差异：
+ * 与上游 chat-demo 的差异：
  * - 模型名由服务端 /v1/models 下发（如 auto/deepseek-v4.1-flash），不再是固定枚举；
  * - 联网搜索使用 Anthropic 标准 `web_search_20250305` 服务端工具，结果块不带 DeepSeek 扩展字段；
  * - 支持客户端工具（tool_use / tool_result），供 HTML 小程序工具调用；
