@@ -30,6 +30,7 @@
   /* body 顶层 portal（见 TradePanel）：固定定位 + inset 0 兜底；打开时按 <main> 的 rect 内联覆盖 */
   position: fixed;
   z-index: 70;
+  view-transition-name: trade-panel;
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
@@ -45,8 +46,7 @@
 .panelHeader {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-shrink: 0;
   box-sizing: border-box;
   width: 100%;
@@ -56,6 +56,8 @@
 }
 
 .panelTitle {
+  flex: 1;
+  min-width: 0;
   margin: 0;
   font-size: 18px;
   line-height: 26px;
@@ -67,6 +69,8 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
 }
 
 .panelBody {

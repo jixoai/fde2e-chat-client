@@ -1,4 +1,5 @@
 .view {
+  view-transition-name: session-view;
   position: absolute;
   inset: 0;
   display: flex;

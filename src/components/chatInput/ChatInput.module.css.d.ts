@@ -21,6 +21,12 @@ declare const styles: {
   readonly "right": string;
   readonly "sendButton": string;
   readonly "disabled": string;
+  readonly "completion": string;
+  readonly "completionItem": string;
+  readonly "completionItemActive": string;
+  readonly "completionIcon": string;
+  readonly "completionTitle": string;
+  readonly "completionEmpty": string;
 };
 export = styles;
 

@@ -220,15 +220,17 @@
 }
 
 .drawer {
-  position: absolute;
+  /* body 顶层 portal（Sider.tsx）：固定定位贴视口左侧，z800 高于交易面板 portal(z70) */
+  position: fixed;
   top: 0;
   bottom: 0;
   left: 0;
   z-index: 800;
+  view-transition-name: mobile-drawer;
 }
 
 .drawerMask {
-  position: absolute;
+  position: fixed;
   inset: 0;
   z-index: 799;
   background-color: rgba(0, 0, 0, 0.28);

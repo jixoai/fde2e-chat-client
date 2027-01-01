@@ -7,6 +7,8 @@ import {
 } from './services/chat/store.js'
 import { getDraft, hydrateDrafts, setDraftText } from './services/chat/drafts.js'
 import { readActiveSessionId, writeActiveSessionId } from './services/chat/activeSession.js'
+import { parseRoute } from './app/router.js'
+import { initializeRoute } from './app/navigation.js'
 import { loadAllDrafts } from './boot/draftDb.js'
 import { flushQueuedSendsCore, type FlushQueuedSendsResult } from './services/chat/queuedFlush.js'
 
@@ -29,11 +31,20 @@ export const startKernel = async (root: Root): Promise<void> => {
   } catch {
     // IDB 失败不阻塞内核启动
   }
-  // 活跃会话以 localStorage 最新值为准（壳点击会话立即写入）；不存在则清空。
+  // 活跃会话：URL 路由 `#/s/<id>` 优先于 localStorage（可分享/刷新还原）；否则用 localStorage 最新值
+  // （壳点击会话立即写入）；不存在则清空；`#/add?u=` 不参与（保留原样）。
+  const startupRoute = parseRoute(window.location.hash)
+  const routeSessionId =
+    startupRoute.kind === 'session' &&
+    useChatStore.getState().sessions.some((s) => s.id === startupRoute.sessionId)
+      ? startupRoute.sessionId
+      : null
   const storedActiveId = readActiveSessionId()
-  const known = storedActiveId !== null && useChatStore.getState().sessions.some((s) => s.id === storedActiveId)
-  if (known && storedActiveId !== null) {
-    selectSession(storedActiveId)
+  const knownStored =
+    storedActiveId !== null && useChatStore.getState().sessions.some((s) => s.id === storedActiveId)
+  const targetActiveId = routeSessionId ?? (knownStored ? storedActiveId : null)
+  if (targetActiveId !== null) {
+    selectSession(targetActiveId)
   } else {
     writeActiveSessionId(null)
   }
@@ -52,6 +63,8 @@ export const startKernel = async (root: Root): Promise<void> => {
       await new Promise((resolve) => setTimeout(resolve, 25))
     }
   }
+  // 应用 URL 路由剩余部分（交易面板查询、未知 hash/不存在会话归一、`#/add` 保留）并 replaceState 对齐
+  initializeRoute()
   root.render(<App />)
   // 等 App 首帧挂载（DOM 出现 data-boot-app 标记）再置 kernel 阶段；最多 400ms 兜底。
   for (let i = 0; i < 40; i += 1) {

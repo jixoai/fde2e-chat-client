@@ -21,6 +21,8 @@ export const en = {
   cancel: 'Cancel',
   delete: 'Delete',
   sessionItemMenuRenameOption: 'Rename',
+  sessionItemMenuCopyRef: 'Copy reference',
+  sessionRefCopied: 'Reference copied',
   more: 'More',
   close: 'Close',
   sessionHistoryTimelineLabelToday: 'Today',
@@ -560,5 +562,9 @@ export const en = {
   bootKernelRetrying: 'Retrying…',
   bootKernelLoadTimeout: 'Loading timed out. Check your connection and retry.',
   bootQueuedStatus: 'Engine loading — {count} queued, will send when ready',
+  sessionCompletionEmpty: 'No matching chats',
+  sessionRouteMissing: 'That chat no longer exists — switched to a new chat',
+  tradeOpenSider: 'Open sidebar',
+  sessionCompletionLabel: 'Chat suggestions',
   bootQueuedSendRestored: 'Queued message was not sent and has been restored to the draft',
 } satisfies Record<keyof typeof zh, string>

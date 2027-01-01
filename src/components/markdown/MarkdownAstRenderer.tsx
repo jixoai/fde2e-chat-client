@@ -12,6 +12,7 @@ import { CitationLink } from '../search/CitationLink.js'
 import { CodeBlock } from './CodeBlock.js'
 import { ImageAsLink, Link } from './Link.js'
 import { InlineMath, MathBlock } from './MathFormula.js'
+import { SessionRefChip } from './SessionRefChip.js'
 
 const Html = memo(function Html({ value }: { value: string }) {
   if (/^<br\s*\/?>$/i.test(value)) {
@@ -139,6 +140,10 @@ const MarkdownPhrasingContentItem = memo(function MarkdownPhrasingContentItem({
       return <TextContent>{node.value}</TextContent>
     case 'citation':
       return <CitationLink source={node.source} />
+    case 'sessionRef':
+      return <SessionRefChip sessionId={node.sessionId} title={node.title} />
+    case 'sessionRefMissing':
+      return <span className="session-ref-missing">{node.text}</span>
     default:
       // 删除线、脚注、引用式链接已在解析时换成文本
       return null

@@ -7,6 +7,7 @@
  * 仅 UI 状态，不持久化；交易账户/意图/订单等权威状态仍在 services/trade/store.ts。
  */
 import { create } from 'zustand'
+import { withViewTransition } from '../../app/viewTransition.js'
 
 export type TradeRole = 'buyer' | 'seller'
 
@@ -51,34 +52,65 @@ export const useTradeUiState = create<TradeUiState>(() => ({
 export const openTradePanel = (options: { role?: TradeRole; tab?: string } = {}) => {
   const targetRole: TradeRole = options.role ?? 'buyer'
   const requestedTab = options.tab ?? ''
-  if (targetRole === 'seller') {
-    useTradeUiState.setState({
-      panelOpen: true,
-      role: 'seller',
-      sellerTab: isSellerTab(requestedTab) ? requestedTab : DEFAULT_SELLER_TAB,
-    })
+  const next =
+    targetRole === 'seller'
+      ? {
+          panelOpen: true,
+          role: 'seller' as const,
+          sellerTab: isSellerTab(requestedTab) ? requestedTab : DEFAULT_SELLER_TAB,
+        }
+      : {
+          panelOpen: true,
+          role: 'buyer' as const,
+          buyerTab: isBuyerTab(requestedTab) ? requestedTab : DEFAULT_BUYER_TAB,
+        }
+  const state = useTradeUiState.getState()
+  // 幂等：已处于目标态不重复 setState / 不发起空过渡（路由回放/重复点击安全）
+  const same =
+    state.panelOpen === true &&
+    state.role === next.role &&
+    (next.role === 'seller'
+      ? state.sellerTab === (next as { sellerTab: SellerTab }).sellerTab
+      : state.buyerTab === (next as { buyerTab: BuyerTab }).buyerTab)
+  if (same) {
     return
   }
-  useTradeUiState.setState({
-    panelOpen: true,
-    role: 'buyer',
-    buyerTab: isBuyerTab(requestedTab) ? requestedTab : DEFAULT_BUYER_TAB,
+  withViewTransition(() => {
+    useTradeUiState.setState(next)
   })
 }
 
-export const closeTradePanel = () => useTradeUiState.setState({ panelOpen: false })
+export const closeTradePanel = () => {
+  if (!useTradeUiState.getState().panelOpen) {
+    return
+  }
+  withViewTransition(() => {
+    useTradeUiState.setState({ panelOpen: false })
+  })
+}
 
 /** 切换买方/卖方角色：保留各自角色已选中的 Tab */
-export const setTradeRole = (role: TradeRole) => useTradeUiState.setState({ role })
+export const setTradeRole = (role: TradeRole) => {
+  if (useTradeUiState.getState().role === role) {
+    return
+  }
+  withViewTransition(() => useTradeUiState.setState({ role }))
+}
 
 /** 写入当前角色对应的 Tab（不属于该角色的 key 忽略） */
-export const setTradeTab = (key: string) =>
-  useTradeUiState.setState((state) => {
-    if (state.role === 'seller') {
-      return isSellerTab(key) ? { sellerTab: key } : {}
-    }
-    return isBuyerTab(key) ? { buyerTab: key } : {}
-  })
+export const setTradeTab = (key: string) => {
+  const state = useTradeUiState.getState()
+  const nextTab = state.role === 'seller' ? (isSellerTab(key) ? key : null) : isBuyerTab(key) ? key : null
+  if (nextTab === null) {
+    return
+  }
+  if (state.role === 'seller' ? state.sellerTab === nextTab : state.buyerTab === nextTab) {
+    return
+  }
+  withViewTransition(() =>
+    useTradeUiState.setState(state.role === 'seller' ? { sellerTab: nextTab as SellerTab } : { buyerTab: nextTab as BuyerTab })
+  )
+}
 
 export const setConfirmError = (error: string | null) =>
   useTradeUiState.setState({ confirmError: error })

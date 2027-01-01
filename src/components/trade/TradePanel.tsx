@@ -12,7 +12,10 @@ import {
 } from '../../services/trade/store.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
-import { IconCloseOutline16, IconLoadingOutline16, IconRefreshOutline16 } from '../base/icons.js'
+import { IconCloseOutline16, IconLoadingOutline16, IconPanelLeftOutline16, IconRefreshOutline16 } from '../base/icons.js'
+import { useLayoutBreakpoint } from '../../app/viewport.js'
+import { useTranslate } from '../../i18n/index.js'
+import { openMobileSider } from '../sider/mobileSiderState.js'
 import { openHiveLogin } from '../auth/hiveAuthState.js'
 import {
   closeTradePanel,
@@ -133,6 +136,8 @@ const KeyCard = () => {
 }
 
 export const TradePanel = () => {
+  const t = useTranslate()
+  const breakpoint = useLayoutBreakpoint()
   const panelOpen = useTradeUiState((state) => state.panelOpen)
   const role = useTradeUiState((state) => state.role)
   const buyerTab = useTradeUiState((state) => state.buyerTab)
@@ -162,6 +167,25 @@ export const TradePanel = () => {
     }
     void refreshTrade()
   }, [panelOpen, token, hiveAccount])
+
+  // 交易面板打开期间点击任何会话项（桌面侧栏 / 中屏·移动抽屉）都要关闭交易面板——
+  // 切到别的会话由 activeId 变化触发关闭；点击当前同一会话时 activeId 不变，需要这里补上。
+  useEffect(() => {
+    if (!panelOpen) {
+      return
+    }
+    const onClickCapture = (event: MouseEvent) => {
+      const target = event.target
+      if (!(target instanceof Element)) {
+        return
+      }
+      if (target.closest('[data-testid="session-item"], [data-testid="session-bg-item"]')) {
+        closeTradePanel()
+      }
+    }
+    document.addEventListener('click', onClickCapture, true)
+    return () => document.removeEventListener('click', onClickCapture, true)
+  }, [panelOpen])
 
   // Esc 关闭面板（确认图层/密码对话框打开时由 TradeDialogs 接管）
   useEffect(() => {
@@ -308,6 +332,16 @@ export const TradePanel = () => {
         data-tab={tab}
       >
         <div className={styles.panelHeader}>
+          {breakpoint !== 'desktop' ? (
+            <IconButton
+              size="xl"
+              tone="primary"
+              icon={<IconPanelLeftOutline16 />}
+              tooltip={t('tradeOpenSider')}
+              data-testid="trade-open-sider"
+              onClick={openMobileSider}
+            />
+          ) : null}
           <h2 className={styles.panelTitle} tabIndex={-1} ref={headingRef}>
             积分与交易
           </h2>

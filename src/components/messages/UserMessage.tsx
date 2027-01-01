@@ -1,10 +1,11 @@
 import { useTranslate } from '../../i18n/index.js'
 import clsx from 'clsx'
-import { memo, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
 import { IconEditOutline16 } from '../base/icons.js'
 import { getFileViewType, isImage } from '../../services/attachments.js'
-import { editMessage } from '../../services/chat/store.js'
+import { splitSessionRefs } from '../../services/markdown/sessionRef.js'
+import { editMessage, useChatStore } from '../../services/chat/store.js'
 import type { UserMessage as UserMessageType } from '../../services/chat/types.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
@@ -16,6 +17,7 @@ import {
 } from './BranchSwitcher.js'
 import { MessageFile } from './MessageFile.js'
 import { CopyButton } from './CopyButton.js'
+import { SessionRefChip } from '../markdown/SessionRefChip.js'
 import { MiniAppNoticeCard } from './MiniAppNoticeCard.js'
 import styles from './UserMessage.module.css'
 
@@ -37,6 +39,11 @@ export const UserMessage = memo(function UserMessage({
   onSelectVersion: SelectMessageVersion
 }) {
   const t = useTranslate()
+  const sessionList = useChatStore((state) => state.sessions)
+  const sessionTitleById = useMemo(
+    () => new Map(sessionList.map((session) => [session.id, session.title] as const)),
+    [sessionList]
+  )
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(message.content)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -115,7 +122,25 @@ export const UserMessage = memo(function UserMessage({
           {notice ? (
             <MiniAppNoticeCard sessionId={sessionId} notice={notice} />
           ) : message.content ? (
-            <div className={styles.bubble}>{message.content}</div>
+            <div className={styles.bubble}>
+              {splitSessionRefs(message.content).map((segment, index) =>
+                segment.type === 'ref' ? (
+                  sessionTitleById.has(segment.sessionId) ? (
+                    <SessionRefChip
+                      key={index}
+                      sessionId={segment.sessionId}
+                      title={sessionTitleById.get(segment.sessionId) || segment.title}
+                    />
+                  ) : (
+                    <span key={index} className="session-ref-missing">
+                      {segment.title || segment.sessionId}
+                    </span>
+                  )
+                ) : (
+                  segment.text
+                )
+              )}
+            </div>
           ) : null}
           <div className={styles.bottom}>
             <div className={clsx(styles.actions, isLast && styles.alwaysShow)}>
