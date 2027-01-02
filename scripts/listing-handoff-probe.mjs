@@ -568,6 +568,10 @@ try {
   await waitFor(`document.documentElement.dataset.bootPhase === 'kernel'`, 25_000, 'kernel phase success')
   await waitFor(`document.querySelector('[data-testid="trade-product-name"]')?.value === ${JSON.stringify('体彩预测服务·验证版')}`, 20_000, 'prefill again')
   // 清理上架表单里默认的 schema（列表有 2 个字段不影响提交）；设置交易密码
+  // 紧凑外壳（change chat-trade-panel-compact-shell）：密码次级操作收进状态条弹层，
+  // 先展开「交易密码」chip 再点设置入口（断言强度不变：仍需打开弹层并出现设置按钮）。
+  await clickTestId('trade-key-chip')
+  await waitFor(`document.querySelector('[data-testid="trade-key-popover"] [data-testid="trade-set-password"]')`, 5_000, 'key popover set entry')
   await clickTestId('trade-set-password')
   await waitFor(`document.querySelector('[data-testid="trade-password-dialog"]')`, 8_000, 'password dialog')
   await setNativeValue('[data-testid="trade-password-input"]', 'trade-pass-123456')

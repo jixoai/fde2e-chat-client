@@ -47,6 +47,11 @@ export type AnchoredOptions = {
    * 旧位置绘制一帧再回弹，所以需要这个同步入口。
    */
   measureKey?: unknown
+  /**
+   * 外部持有的触发元素 ref：调用方自己渲染触发按钮时传入（如 Popover 底座），
+   * 不传则由 useAnchoredPosition 内部新建并返回给调用方。
+   */
+  anchorRef?: RefObject<HTMLElement | null>
 }
 
 const clampLeft = (left: number, width: number) =>
@@ -93,9 +98,11 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
     minSpace = 160,
     measureFirstChild = false,
     measureKey,
+    anchorRef: externalAnchorRef,
   }: AnchoredOptions = {}
 ) => {
-  const anchorRef = useRef<T | null>(null) as MutableRefObject<T | null>
+  const internalAnchorRef = useRef<T | null>(null) as MutableRefObject<T | null>
+  const anchorRef = (externalAnchorRef ?? internalAnchorRef) as MutableRefObject<T | null>
   const floatingRef = useRef<F | null>(null) as MutableRefObject<F | null>
   const [position, setPosition] = useState<AnchoredPosition | null>(null)
 

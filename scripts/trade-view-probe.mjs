@@ -1390,9 +1390,15 @@ try {
   assert.ok(invalidState.errorText.length > 0, '非法 JSON 显示可读错误 trade-schema-error')
   assert.equal(invalidState.textPreserved, '{"fields": [oops', '非法 JSON 文本保留')
   // 提交按钮点击应被阻止且显示错误（未设置交易密码时先处理密码流程）
-  // 先设置交易密码：上架表单错误区有设置/验证按钮
-  const setPwdVisible = await evaluate(`Boolean(document.querySelector('[data-testid="trade-product-create"] [data-testid="trade-set-password"], [data-testid="trade-set-password"]'))`)
+  // 紧凑外壳：密码次级操作收进状态条「交易密码」chip 弹层，先展开弹层再断言设置入口可见
+  await clickTestId('trade-key-chip')
+  await waitFor(`document.querySelector('[data-testid="trade-key-popover"] [data-testid="trade-set-password"]')`, 4_000, 'key popover set entry')
+  const setPwdVisible = await evaluate(`Boolean(document.querySelector('[data-testid="trade-key-popover"] [data-testid="trade-set-password"]'))`)
   assert.ok(setPwdVisible, '未设置交易密码时可见设置入口')
+  // 关掉弹层，避免遮挡后续断言（Esc 只关弹层，不关面板）
+  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
+  await waitFor(`!document.querySelector('[data-testid="trade-key-popover"]')`, 4_000, 'key popover closed')
+  assert.ok(await evaluate(`Boolean(document.querySelector('[data-testid="trade-panel"]'))`), 'Esc 关闭弹层不关闭交易面板')
   // 点击提交（非法 JSON + 未设置密码）：不应出现成功，且不应关闭视图
   await clickTestId('trade-product-create-submit').catch(() => {})
   await sleep(400)
@@ -1406,7 +1412,9 @@ try {
   assert.equal(afterInvalidSubmit.text, '{"fields": [oops', '非法 JSON 提交后文本仍保留')
 
   // 合法 JSON 提交路径：先设置交易密码（当前 token 已有账户，桌面端）
-  // 点「设置交易密码」→ 填密码 → 提交
+  // 状态条 chip 弹层 → 点「设置交易密码」→ 填密码 → 提交
+  await clickTestId('trade-key-chip')
+  await waitFor(`document.querySelector('[data-testid="trade-key-popover"] [data-testid="trade-set-password"]')`, 4_000, 'key popover set entry again')
   await clickTestId('trade-set-password')
   await waitFor(`document.querySelector('[data-testid="trade-password-dialog"]')`, 6_000, 'password dialog')
   shotFiles.push(await screenshot('1440x900-password-dialog'))
@@ -2023,19 +2031,18 @@ try {
     await clickTestId('trade-schema-json-toggle')
     await sleep(200)
 
-    // 确认/密码对话框（保持模态，全局）：按可用入口打开（设置/验证/修改）
+    // 确认/密码对话框（保持模态，全局）：紧凑外壳下先展开「交易密码」chip 弹层，再按可用入口打开
+    await clickTestId('trade-key-chip')
+    await waitFor(`document.querySelector('[data-testid="trade-key-popover"]')`, 4_000, `key popover ${vp.name}`)
     const openedPwd = await evaluate(`(() => {
-      const ids = ['trade-set-password', 'trade-unlock-password', 'trade-rotate-password', 'trade-lock-password'];
+      const ids = ['trade-set-password', 'trade-unlock-password', 'trade-rotate-password'];
       for (const id of ids) {
-        const el = document.querySelector('[data-testid="' + id + '"]');
+        const el = document.querySelector('[data-testid="trade-key-popover"] [data-testid="' + id + '"]');
         if (el && el.getClientRects().length > 0 && !el.disabled) { el.click(); return id; }
       }
       return '';
     })()`)
-    if (openedPwd === 'trade-lock-password' || openedPwd === '') {
-      // 已解锁时没有验证/设置入口：点修改交易密码打开密码对话框
-      await clickTestId('trade-rotate-password').catch(() => {})
-    }
+    assert.ok(openedPwd, `${vp.name}: 状态条弹层应有可用密码入口（got ${openedPwd}）`)
     await waitFor(`document.querySelector('[data-testid="trade-password-dialog"]')`, 5_000, `password dialog ${vp.name}`)
     const dialogMetrics = await evaluate(`(() => {
       const dialog = document.querySelector('[data-testid="trade-password-dialog"]');

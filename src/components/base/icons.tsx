@@ -605,6 +605,24 @@ export const IconTradeOutline16 = () => (
   </svg>
 )
 
+/** 交易密码：闭锁（单色 16px currentColor；未验证状态） */
+export const IconLockOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect x="3.2" y="7" width="9.6" height="7.2" rx="2" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M5.4 7V5.2a2.6 2.6 0 0 1 5.2 0V7" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    <circle cx="8" cy="10.5" r="1.05" fill="currentColor" />
+  </svg>
+)
+
+/** 交易密码：开锁（单色 16px currentColor；已验证状态） */
+export const IconUnlockOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect x="3.2" y="7" width="9.6" height="7.2" rx="2" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M5.4 7V5.2a2.6 2.6 0 0 1 5.04-.84" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    <circle cx="8" cy="10.5" r="1.05" fill="currentColor" />
+  </svg>
+)
+
 /** 卖家中心：店铺遮阳棚（单色 16px currentColor） */
 export const IconStoreOutline16 = () => (
   <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">

@@ -22,11 +22,8 @@ export const LedgerTab = ({ mode = 'buyer' }: { mode?: LedgerMode }) => {
 
   return (
     <div className={styles.section} data-ledger-mode={mode}>
-      <div className={styles.sectionHeader}>
-        <div>
-          <h3 className={styles.sectionTitle}>{mode === 'seller' ? '销售流水' : '积分流水'}</h3>
-          <p className={styles.sectionHint}>共 {ledger.length} 条记录（最新在前）</p>
-        </div>
+      <div className={styles.toolbar}>
+        <span className={styles.toolbarMeta}>共 {ledger.length} 条记录（最新在前）</span>
         <Button
           size="s"
           variant="outlined"

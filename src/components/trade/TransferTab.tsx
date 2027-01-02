@@ -90,12 +90,10 @@ export const TransferTab = () => {
 
   return (
     <div className={styles.section}>
-      <div>
-        <h3 className={styles.sectionTitle}>转账积分</h3>
-        <p className={styles.sectionHint}>
-          积分余额：{availablePoints(points) ?? '—'} 积分。输入对方用户名或用户 ID 查询后发起，
-          金额单位为整数积分。
-        </p>
+      <div className={styles.toolbar}>
+        <span className={styles.toolbarMeta}>
+          积分余额 {availablePoints(points) ?? '—'} 积分
+        </span>
       </div>
 
       {myPending ? (

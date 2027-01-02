@@ -444,15 +444,8 @@ export const OrdersTab = ({ role = 'buyer' }: { role?: OrderRole }) => {
 
   return (
     <div className={styles.section} data-orders-role={role}>
-      <div className={styles.sectionHeader}>
-        <div>
-          <h3 className={styles.sectionTitle}>{role === 'buyer' ? '我的订单' : '订单'}</h3>
-          <p className={styles.sectionHint}>
-            {role === 'buyer'
-              ? '我买入的商品订单，可查看发货结果或取消待支付订单。'
-              : '买家下的订单，可解密买家输入、发货与核验付款。'}
-          </p>
-        </div>
+      <div className={styles.toolbar}>
+        <span className={styles.toolbarMeta}>共 {sorted.length} 笔订单</span>
         <Button
           size="s"
           variant="outlined"

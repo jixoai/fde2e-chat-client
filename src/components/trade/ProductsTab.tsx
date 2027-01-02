@@ -544,7 +544,6 @@ const CreateProductForm = () => {
 
   return (
     <div className={styles.section} data-testid="trade-product-create">
-      <h3 className={styles.sectionTitle}>上架商品</h3>
       {handoffNotice ? (
         <div
           className={handoffNotice.kind === 'error' ? styles.errorBox : styles.notice}
@@ -712,72 +711,76 @@ const BuyerProducts = () => {
   }
 
   return (
-    <div className={styles.section} data-products-role="buyer">
-      <div className={styles.sectionHeader}>
-        <div>
-          <h3 className={styles.sectionTitle}>逛商品</h3>
-          <p className={styles.sectionHint}>输入卖家用户名浏览并购买，卖家需在线。</p>
+    <div className={styles.splitLayout} data-products-role="buyer">
+      <div className={styles.splitSide}>
+        <div className={styles.toolbar}>
+          <span className={styles.groupTitle}>浏览卖家商品</span>
+          <Button
+            size="s"
+            variant="outlined"
+            data-testid="trade-products-refresh"
+            onClick={() => void refreshProducts()}
+          >
+            刷新
+          </Button>
         </div>
-        <Button
-          size="s"
-          variant="outlined"
-          data-testid="trade-products-refresh"
-          onClick={() => void refreshProducts()}
-        >
-          刷新
-        </Button>
+
+        <div className={styles.row} data-testid="trade-market-browse">
+          <label className={styles.field + ' ' + styles.rowGrow}>
+            <span className={styles.fieldLabel}>卖家用户名</span>
+            <input
+              className={styles.input}
+              data-testid="trade-market-seller-input"
+              aria-label="卖家用户名"
+              placeholder="例如 bob"
+              value={sellerQuery}
+              onChange={(event) => setSellerQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  void browse()
+                }
+              }}
+            />
+          </label>
+          <Button
+            size="l"
+            variant="outlined"
+            data-testid="trade-market-browse-submit"
+            disabled={browsing}
+            onClick={() => void browse()}
+          >
+            {browsing ? '浏览中…' : '浏览商品'}
+          </Button>
+        </div>
+        {browseError ? (
+          <p className={styles.error} role="alert" data-testid="trade-market-browse-error">
+            {browseError}
+          </p>
+        ) : null}
+        {browseMsg ? (
+          <p className={styles.toolbarMeta} data-testid="trade-market-browse-msg">
+            {browseMsg}
+          </p>
+        ) : null}
       </div>
 
-      <div className={styles.row} data-testid="trade-market-browse">
-        <label className={styles.field + ' ' + styles.rowGrow}>
-          <span className={styles.fieldLabel}>卖家用户名</span>
-          <input
-            className={styles.input}
-            data-testid="trade-market-seller-input"
-            aria-label="卖家用户名"
-            placeholder="输入卖家 username 浏览其子域商品"
-            value={sellerQuery}
-            onChange={(event) => setSellerQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                void browse()
-              }
-            }}
-          />
-        </label>
-        <Button
-          size="l"
-          variant="outlined"
-          data-testid="trade-market-browse-submit"
-          disabled={browsing}
-          onClick={() => void browse()}
-        >
-          {browsing ? '浏览中…' : '浏览商品'}
-        </Button>
+      <div className={styles.splitMain}>
+        <div className={styles.toolbar}>
+          <span className={styles.groupTitle}>可购买商品</span>
+          <span className={styles.toolbarMeta}>{activeProducts.length} 件</span>
+        </div>
+        {activeProducts.length === 0 ? (
+          <div className={styles.empty} data-testid="trade-products-empty">
+            暂无可购买商品。输入卖家用户名浏览其子域商品。
+          </div>
+        ) : (
+          <div className={styles.list}>
+            {activeProducts.map((product) => (
+              <ProductCard key={product.id} product={product} meId={meId} />
+            ))}
+          </div>
+        )}
       </div>
-      {browseError ? (
-        <p className={styles.error} role="alert" data-testid="trade-market-browse-error">
-          {browseError}
-        </p>
-      ) : null}
-      {browseMsg ? (
-        <p className={styles.itemMeta} data-testid="trade-market-browse-msg">
-          {browseMsg}
-        </p>
-      ) : null}
-
-      <h3 className={styles.sectionTitle}>可购买商品</h3>
-      {activeProducts.length === 0 ? (
-        <div className={styles.empty} data-testid="trade-products-empty">
-          暂无可购买商品。输入卖家用户名浏览其子域商品。
-        </div>
-      ) : (
-        <div className={styles.list}>
-          {activeProducts.map((product) => (
-            <ProductCard key={product.id} product={product} meId={meId} />
-          ))}
-        </div>
-      )}
     </div>
   )
 }
@@ -809,35 +812,37 @@ const SellerProducts = () => {
   }
 
   return (
-    <div className={styles.section} data-products-role="seller">
-      <div className={styles.sectionHeader}>
-        <div>
-          <h3 className={styles.sectionTitle}>商品管理</h3>
-          <p className={styles.sectionHint}>上架新商品，或管理已上架的商品。</p>
+    <div className={styles.splitLayout} data-products-role="seller">
+      <div className={styles.splitSide}>
+        <div className={styles.toolbar}>
+          <span className={styles.groupTitle}>上架商品</span>
+          <Button
+            size="s"
+            variant="outlined"
+            data-testid="trade-products-refresh"
+            onClick={() => void refreshProducts()}
+          >
+            刷新
+          </Button>
         </div>
-        <Button
-          size="s"
-          variant="outlined"
-          data-testid="trade-products-refresh"
-          onClick={() => void refreshProducts()}
-        >
-          刷新
-        </Button>
+
+        {error ? (
+          <div className={styles.errorBox} role="alert">
+            <p className={styles.error}>{error}</p>
+          </div>
+        ) : null}
+
+        <CreateProductForm />
       </div>
 
-      {error ? (
-        <div className={styles.errorBox} role="alert">
-          <p className={styles.error}>{error}</p>
+      <div className={styles.splitMain}>
+        <div className={styles.toolbar}>
+          <span className={styles.groupTitle}>我的商品</span>
+          <span className={styles.toolbarMeta}>{myProducts.length} 件</span>
         </div>
-      ) : null}
-
-      <CreateProductForm />
-
-      <div className={styles.section}>
-        <h3 className={styles.sectionTitle}>我的商品</h3>
         {myProducts.length === 0 ? (
           <div className={styles.empty} data-testid="trade-products-mine-empty">
-            还没有上架商品。填写上方表单即可上架第一个商品。
+            还没有上架商品。
           </div>
         ) : (
           <div className={styles.list}>

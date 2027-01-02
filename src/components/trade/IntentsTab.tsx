@@ -59,13 +59,8 @@ export const IntentsTab = () => {
 
   return (
     <div className={styles.section}>
-      <div className={styles.sectionHeader}>
-        <div>
-          <h3 className={styles.sectionTitle}>交易记录</h3>
-          <p className={styles.sectionHint}>
-            共 {intents.length} 条交易意图；待确认的交易可在此确认或取消。
-          </p>
-        </div>
+      <div className={styles.toolbar}>
+        <span className={styles.toolbarMeta}>共 {intents.length} 条交易记录</span>
         <Button
           size="s"
           variant="outlined"
