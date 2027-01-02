@@ -63,13 +63,20 @@ application backend.
   `scripts/icongen-glass-verify.mjs` is the quantitative gate: a fully transparent body over a
   concentric-ring source must compress ring spacing (20px → ~10px, ±6% when refraction is off) and
   a mid-gray body must show an edge highlight band (+25 levels) that disappears with specular=0;
-  it also asserts WebGL2 + HDR float targets and zero silent fallbacks.
-  One deliberate deviation from the vendored engine: the blur targets (`texA`/`texR`) use
+  it also asserts WebGL2 + HDR float targets, zero silent fallbacks, and a visible downward shadow
+  (`shadow=1` must darken the band under the shape by ≥12 levels on white, with the top band nearly
+  unchanged) — the specular threshold is `+25`, the measured value is `+42`.
+  Deviations from the vendored engine (all deliberate, each needed by the product model):
+  (a) an extra optional `maskSource` argument / `maskTex` target so the silhouette mask can differ
+  from the translucent body (`density`); (b) `buildSdf` blurs `maskTex` instead of `layerTex`;
+  (c) a `hasHdrTargets` getter for probe observability; (d) the background upload always generates
+  mipmaps and its cache key tracks that; (e) the following mip fix. The blur targets (`texA`/`texR`) use
   `LINEAR_MIPMAP_LINEAR`, and the reference only calls `generateMipmap` when `ceil(radius·3) > 24`;
   with a small blur radius the mip chain is incomplete and sampling returns `(0,0,0,1)`, so the
   glass background turned black/gray at 64–256px (and on drivers that enforce completeness). We now
   always generate the mip chain for the background upload and both blur targets, which makes the
-  body colour identical at 64/128/256/512/1024 (verified by a density×size sweep).
+  body colour identical at 64/128/256/512/1024 (verified by a one-off density×size sweep; the
+  committed gate covers the same idea via `icongen-preview.mjs`'s multi-size outline assertions).
   Without WebGL2 the same pipeline runs its reference no-refraction branch (shadows/bevel/chiclet/
   squircle kept). `squircle.ts` is the Apple continuous corner (0.26×size, straight edge → cubic
   ease-in → arc → cubic ease-out, same construction as Liquid Composer `traceSquircle`) on a 1024
@@ -81,8 +88,10 @@ application backend.
   index load as null — a failed first chunk load returns null and retries on the next call;
   kubai icons are OPTIONAL REFERENCE ARTWORK for the AI (prefer writing your own SVG path that fits
   the app's meaning; kubai is a fallback/reference library, not a requirement). kubai **duotone**
-  icons are layered (2..4 semantic layers, layer 0 = back plate `back:true` suitable as a translucent
-  glass slab, layer 1+ = foreground details); `loadKubaiLayers(name)` + `searchKubaiDuotoneIcons`
+  icons are layered (2..7 semantic layers; `back:true` is kubai's lighter *tone* marker and is NOT
+  guaranteed to be layer 0 — `playing-cards` has its back tone on layer 1 — so presets pick the
+  translucent slab material by that tone, not by z-order, and the rest render as crisp foreground);
+  `loadKubaiLayers(name)` + `searchKubaiDuotoneIcons`
   expose them, `miniapp_generate_icon base:{kind:'kubai-layers',name}` renders a multi-layer glass
   recipe (translucent back glass + crisp foreground glass), and the 6 built-in presets are now
   multi-layer duotone glass composites; the IconDesigner's `kubai-layers` mode previews them.

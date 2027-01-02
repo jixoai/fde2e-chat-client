@@ -322,6 +322,47 @@ try {
     )
   }
 
+  // 3b) 多尺寸连续圆角一致性：默认半径必须按 size 等比缩放（历史 bug：非 1024 用了 1024 的绝对半径）
+  const multiSize = await evaluate(`(async () => {
+    const P = window.__preview
+    const icon = P.presets[0].icon
+    const sizes = [1024, 512, 256, 128, 64]
+    const out = []
+    for (const size of sizes) {
+      const png = await P.renderIconToPng(icon, size)
+      const img = new Image()
+      await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; img.src = png })
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = size
+      const ctx = canvas.getContext('2d')
+      ctx.drawImage(img, 0, 0)
+      const data = ctx.getImageData(0, 0, size, size).data
+      const alphaAt = (x, y) => data[(y * size + x) * 4 + 3]
+      let diag = -1
+      for (let t = 0; t < size; t += 1) { if (alphaAt(t, t) >= 128) { diag = t; break } }
+      const row = Math.round((10 * size) / 1024)
+      let left = -1
+      for (let x = 0; x < size; x += 1) { if (alphaAt(x, row) >= 128) { left = x; break } }
+      out.push({ size, diag, left, center: alphaAt(size >> 1, size >> 1) })
+    }
+    return out
+  })()`)
+  for (const item of multiSize) {
+    const scale = item.size / 1024
+    const expectedDiag = 78 * scale
+    const expectedLeft = 197 * scale
+    assert.ok(
+      Math.abs(item.diag - expectedDiag) <= 2,
+      `${item.size}px 连续圆角对角线首不透明 ≈ ${expectedDiag.toFixed(1)}（实测 ${item.diag}）——半径未按尺寸等比缩放会在这里红`
+    )
+    assert.ok(
+      Math.abs(item.left - expectedLeft) <= 4,
+      `${item.size}px y=${Math.round(10 * scale)} 左缘 ≈ ${expectedLeft.toFixed(1)}（实测 ${item.left}）`
+    )
+    assert.ok(item.center > 200, `${item.size}px 中心不透明（alpha=${item.center}）`)
+  }
+  console.log('OK 多尺寸轮廓:', multiSize.map((item) => `${item.size}px diag=${item.diag}`).join(' / '))
+
   // 4) 预览页（64/128/256 三尺寸排布）截图
   await evaluate(`(() => {
     const P = window.__preview

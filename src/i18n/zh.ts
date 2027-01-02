@@ -493,6 +493,8 @@ export const zh = {
   miniAppIconDesignerTo: '结束色',
   miniAppIconDesignerAngle: '角度',
   miniAppIconDesignerBody: '主体',
+  miniAppIconDesignerBodyRequired: '主体不能为空：请选择图标主体后再保存',
+  miniAppIconDesignerLayersMissing: 'kubai 图标 "{name}" 没有分层数据，请换一个或改用 kubai 线稿/自定义 path',
   miniAppIconDesignerBodyModeKubaiLayers: '分层玻璃（kubai 参考）',
   miniAppIconDesignerBodyModeKubai: 'kubai 线稿参考',
   miniAppIconDesignerBodyModePath: '自定义 path',

@@ -22,6 +22,7 @@ import {
 import {
   loadKubaiLayers,
   loadKubaiPath,
+  searchKubaiDuotoneIcons,
   searchKubaiIcons,
   type KubaiIconMeta,
   type KubaiLayerSpec,
@@ -79,10 +80,18 @@ export const IconDesigner = ({
     return { from: BG_PALETTE[0]?.[0] ?? '#6366F1', to: BG_PALETTE[0]?.[1] ?? '#A855F7', angle: 135 }
   }, [initial])
   const initialBody = bodyLayerFrom(initial?.layers.find((layer) => layer.kind !== 'background'))
+  /** 原图标里所有非背景层：打开设计器时默认原样保留，避免「只改配色 → 保存」把主体/分层抹掉 */
+  const initialBodyLayers = useMemo(
+    () => (initial?.layers ?? []).filter((layer) => layer.kind !== 'background'),
+    [initial]
+  )
   const [bgFrom, setBgFrom] = useState(initialBg.from)
   const [bgTo, setBgTo] = useState(initialBg.to)
   const [bgAngle, setBgAngle] = useState(initialBg.angle)
-  const [bodyMode, setBodyMode] = useState<BodyMode>('kubai-layers')
+  // 有原主体就默认「自定义 path（沿用原字形）」；没有才回到 kubai 分层素材模式
+  const [bodyMode, setBodyMode] = useState<BodyMode>(() => (initialBodyLayers.length > 0 ? 'path' : 'kubai-layers'))
+  const [preserveOriginalLayers, setPreserveOriginalLayers] = useState(initialBodyLayers.length > 0)
+  const markBodyDirty = useCallback(() => setPreserveOriginalLayers(false), [])
   const [bodyColor, setBodyColor] = useState(
     initialBody?.stroke ?? (typeof initialBody?.fill === 'string' ? initialBody.fill : '#FFFFFF')
   )
@@ -116,7 +125,8 @@ export const IconDesigner = ({
     let live = true
     setKubaiLoading(true)
     const timer = setTimeout(() => {
-      void searchKubaiIcons(kubaiQuery, 18)
+      const search = bodyMode === 'kubai-layers' ? searchKubaiDuotoneIcons : searchKubaiIcons
+      void search(kubaiQuery, 18)
         .then((items) => {
           if (live) {
             setKubaiResults(items)
@@ -148,19 +158,32 @@ export const IconDesigner = ({
       setKubaiName(name)
       setError(null)
       try {
+        if (bodyMode === 'kubai-layers') {
+          // 分层模式只认 duotone 分层数据：缺失时显式报错（不能静默退回纯背景）
+          const layersLoaded = await loadKubaiLayers(name).catch(() => null)
+          if (!layersLoaded) {
+            setKubaiLayers(null)
+            setError(t('miniAppIconDesignerLayersMissing', { name }))
+            return
+          }
+          setKubaiLayers(layersLoaded)
+          const first = layersLoaded.layers[0]
+          if (first) {
+            setKubaiPath({ d: first.d, viewBox: layersLoaded.viewBox })
+          }
+          return
+        }
         const loaded = await loadKubaiPath(name)
         if (!loaded) {
           setError(t('miniAppIconDesignerKubaiMissing', { name }))
           return
         }
         setKubaiPath(loaded)
-        const layersLoaded = await loadKubaiLayers(name).catch(() => null)
-        setKubaiLayers(layersLoaded)
       } catch {
         setError(t('miniAppIconDesignerKubaiMissing', { name }))
       }
     },
-    [t]
+    [t, bodyMode]
   )
 
   // 自定义 path / SVG 文本 → 主体路径；解析失败显式记录错误（不得静默保存纯渐变）
@@ -207,7 +230,7 @@ export const IconDesigner = ({
           from: bgFrom,
           to: bgTo,
           angle: bgAngle,
-          // Paper Shaders mesh 渐变背景（5 色流动色场，确定性静态帧；from/to 为降级兜底）
+          // Paper Shaders mesh 渐变背景（7 色多色相流动色场，确定性静态帧；from/to 为降级兜底）
           mesh: buildMeshPalette(bgFrom, bgTo),
           meshDistortion: 0.62,
           meshSwirl: 0.42,
@@ -217,7 +240,12 @@ export const IconDesigner = ({
         },
       },
     ]
-    if (bodyMode === 'kubai-layers' && kubaiLayers && kubaiLayers.layers.length > 0) {
+    if (preserveOriginalLayers && initialBodyLayers.length > 0) {
+      // 未改动主体：原样保留原层（含分层玻璃材质），只让背景跟随配色/角度
+      for (const layer of initialBodyLayers) {
+        layers.push({ ...layer })
+      }
+    } else if (bodyMode === 'kubai-layers' && kubaiLayers && kubaiLayers.layers.length > 0) {
       // 分层玻璃（duotone 参考素材）：底层半透明玻璃板 + 前景层玻璃（每层独立材质）
       for (const layer of kubaiLayers.layers) {
         const stroke = layer.mode === 'stroke'
@@ -230,8 +258,8 @@ export const IconDesigner = ({
           ...(stroke ? { stroke: bodyColor, strokeWidth: layer.strokeWidth ?? 1.25 } : { fill: bodyColor }),
           opacity: 1,
           glass: back
-            ? GLASS_BACK
-            : { ...GLASS_FRONT, specular: glass.specular, shadow: glass.shadow },
+            ? { ...GLASS_BACK, specular: glass.specular, shadow: glass.shadow }
+            : { ...GLASS_FRONT, ...glass },
         })
       }
     } else if (effectiveBody) {
@@ -243,17 +271,11 @@ export const IconDesigner = ({
         stroke: bodyColor,
         strokeWidth: 2,
         opacity: 0.95,
-        glass: {
-          specular: glass.specular,
-          shadow: glass.shadow,
-          translucency: glass.translucency,
-          blur: glass.blur,
-          refraction: glass.refraction,
-        },
+        glass: { ...glass },
       })
     }
     return { generator: 'vitro-web', version: 1, appearance: 'default', layers }
-  }, [bgFrom, bgTo, bgAngle, effectiveBody, bodyColor, glass, bodyMode, kubaiLayers])
+  }, [bgFrom, bgTo, bgAngle, effectiveBody, bodyColor, glass, bodyMode, kubaiLayers, preserveOriginalLayers, initialBodyLayers])
 
   const draftHash = useMemo(() => iconSpecHash(draftIcon), [draftIcon])
   const draftValid = useMemo(() => validateMiniAppIcon(draftIcon), [draftIcon])
@@ -319,7 +341,9 @@ export const IconDesigner = ({
     setBgTo(to)
   }
 
-  const canSave = draftValid.ok && !bodyError
+  // 主体缺失（只剩背景）一律禁止保存：历史上「打开设计器 → 只改配色 → 保存」会抹掉主体
+  const hasBody = draftIcon.layers.some((layer) => layer.kind !== 'background')
+  const canSave = draftValid.ok && !bodyError && hasBody
   const save = async () => {
     if (saving) {
       return
@@ -330,6 +354,10 @@ export const IconDesigner = ({
     }
     if (!draftValid.ok) {
       setError(t('miniAppIconDesignerInvalid', { message: draftValid.message }))
+      return
+    }
+    if (!draftIcon.layers.some((layer) => layer.kind !== 'background')) {
+      setError(t('miniAppIconDesignerBodyRequired'))
       return
     }
     setSaving(true)
@@ -386,6 +414,7 @@ export const IconDesigner = ({
               className={styles.previewCanvas}
               data-testid="icon-designer-preview"
               data-preview-hash={previewHash ?? ''}
+              data-preview-layers={draftIcon.layers.length}
               aria-label={t('miniAppIconDesignerPreview')}
             />
           </div>
@@ -469,7 +498,10 @@ export const IconDesigner = ({
                   aria-selected={bodyMode === mode}
                   className={bodyMode === mode ? `${styles.modeButton} ${styles.modeButtonActive}` : styles.modeButton}
                   data-testid={`icon-designer-mode-${mode}`}
-                  onClick={() => setBodyMode(mode)}
+                  onClick={() => {
+                    markBodyDirty()
+                    setBodyMode(mode)
+                  }}
                 >
                   {label}
                 </button>
@@ -502,7 +534,10 @@ export const IconDesigner = ({
                         title={item.tags.join(', ')}
                         data-testid="icon-designer-kubai-item"
                         data-kubai-name={item.name}
-                        onClick={() => void pickKubai(item.name)}
+                        onClick={() => {
+                          markBodyDirty()
+                          void pickKubai(item.name)
+                        }}
                       >
                         {item.name}
                       </button>
@@ -522,7 +557,10 @@ export const IconDesigner = ({
                     value={pathD}
                     placeholder={t('miniAppIconDesignerPathPlaceholder')}
                     data-testid="icon-designer-path-d"
-                    onChange={(event) => setPathD(event.target.value)}
+                    onChange={(event) => {
+                      markBodyDirty()
+                      setPathD(event.target.value)
+                    }}
                   />
                 </label>
                 <label className={styles.field}>
@@ -547,7 +585,10 @@ export const IconDesigner = ({
                   value={svgText}
                   placeholder={t('miniAppIconDesignerSvgPlaceholder')}
                   data-testid="icon-designer-svg-text"
-                  onChange={(event) => setSvgText(event.target.value)}
+                  onChange={(event) => {
+                    markBodyDirty()
+                    setSvgText(event.target.value)
+                  }}
                 />
               </label>
             ) : null}
@@ -563,7 +604,10 @@ export const IconDesigner = ({
                     style={{ backgroundColor: color }}
                     aria-label={color}
                     aria-pressed={bodyColor.toLowerCase() === color.toLowerCase()}
-                    onClick={() => setBodyColor(color)}
+                    onClick={() => {
+                      markBodyDirty()
+                      setBodyColor(color)
+                    }}
                   />
                 ))}
               </div>
@@ -591,9 +635,10 @@ export const IconDesigner = ({
                   value={glass[key]}
                   className={styles.slider}
                   data-testid={`icon-designer-glass-${key}`}
-                  onChange={(event) =>
+                  onChange={(event) => {
+                    markBodyDirty()
                     setGlass((prev) => ({ ...prev, [key]: Number(event.target.value) }))
-                  }
+                  }}
                 />
                 <span className={styles.sliderValue}>{Math.round(glass[key] * 100)}%</span>
               </label>
