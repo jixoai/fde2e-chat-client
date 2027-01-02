@@ -1153,6 +1153,20 @@ try {
       const sig6 = await frameSig()
       assert.equal(sig5, sig6, 'reduced-motion 壁纸静止（帧签名不变）')
       assert.equal(await evaluate(`document.querySelector('[data-testid="miniapp-desktop-wallpaper"] canvas') !== null`), true, 'reduced-motion 仍保留静止一帧 canvas')
+      // canvas 存在 ≠ 真的画了东西：读回像素，确认不是空/全透明（shader mount 首帧未触发会在这里红）
+      const reducedPixels = await evaluate(`(() => {
+        const c = document.querySelector('[data-testid="miniapp-desktop-wallpaper"] canvas');
+        if (!c) return { ok: false, hits: 0 };
+        const s = document.createElement('canvas');
+        s.width = c.width; s.height = c.height;
+        const x = s.getContext('2d');
+        x.drawImage(c, 0, 0);
+        const d = x.getImageData(0, 0, s.width, s.height).data;
+        let hits = 0;
+        for (let i = 3; i < d.length; i += 4 * 97) { if (d[i] > 8) hits += 1; }
+        return { ok: true, hits };
+      })()`)
+      assert.ok(reducedPixels.ok && reducedPixels.hits > 10, `reduced-motion canvas 有真实像素（非全透明，命中 ${reducedPixels.hits}）`)
       // 恢复无偏好（供后续截图/用例）
       await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
     }
@@ -1229,6 +1243,19 @@ try {
     // 编辑图标 → IconDesigner 弹层：预览 canvas 非空（像素 alpha > 0）
     await clickTestId('miniapp-edit-icon-button')
     await waitFor(`document.querySelector('[data-testid="icon-designer-preview"]')`, 8_000, 'icon designer open')
+    // 回归：打开已有（多层）图标时默认必须保留原层（历史 bug：默认切到 kubai-layers + 无分层数据 → 预览/保存只剩背景）
+    const openedLayers = await evaluate(`Number(document.querySelector('[data-testid="icon-designer-preview"]').getAttribute('data-preview-layers') || '0')`)
+    assert.ok(openedLayers >= 2, `设计器打开已有图标保留原有层（layers=${openedLayers}，应 ≥2 含背景）`)
+    const defaultMode = await evaluate(`['kubai','kubai-layers','path','svg'].filter((m) => document.querySelector('[data-testid="icon-designer-mode-' + m + '"]')?.getAttribute('aria-selected') === 'true').join(',')`)
+    assert.equal(defaultMode, 'path', `已有主体时默认模式为 path（实测 ${defaultMode}）`)
+    // 只改配色（不碰主体控件）→ 层数必须原样保留
+    const openedHash = await evaluate(`document.querySelector('[data-testid="icon-designer-preview"]').getAttribute('data-preview-hash') || ''`)
+    await clickTestId('icon-designer-palette', 1)
+    await sleep(400)
+    const paletteOnlyLayers = await evaluate(`Number(document.querySelector('[data-testid="icon-designer-preview"]').getAttribute('data-preview-layers') || '0')`)
+    const paletteOnlyHash = await evaluate(`document.querySelector('[data-testid="icon-designer-preview"]').getAttribute('data-preview-hash') || ''`)
+    assert.equal(paletteOnlyLayers, openedLayers, `只改配色后层数不变（${openedLayers} → ${paletteOnlyLayers}，主体未丢）`)
+    assert.notEqual(paletteOnlyHash, openedHash, '只改配色后预览更新')
     // 等待预览渲染完成（data-preview-hash 非空 + canvas 像素非空）
     let previewPixels = null
     for (let i = 0; i < 60; i += 1) {

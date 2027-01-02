@@ -10,6 +10,11 @@
  * `SQUIRCLE_EXPONENT` 仅保留作旧探针/参数兼容占位，不再参与轮廓计算。
  */
 export const SQUIRCLE_SIZE = 1024
+/**
+ * 1024 画布下的连续圆角半径（0.26 × 1024）。
+ * 注意：它只是 1024 的参考值；所有 API 的 `radius` 默认 0 = 按 `0.26 × size` 等比缩放，
+ * 不要把这个绝对像素传给非 1024 尺寸（历史 bug：512/256/128/64 轮廓会全错）。
+ */
 export const SQUIRCLE_CORNER_RADIUS = 266.24
 /** @deprecated 连续圆角不再使用超椭圆指数（保留导出以兼容旧参数签名） */
 export const SQUIRCLE_EXPONENT = 5
@@ -25,6 +30,11 @@ const CORNER_A = 2 * CORNER_B
 const CORNER_E = CORNER_P - CORNER_A - CORNER_B - CORNER_C
 const CORNER_RADIUS_RATIO = 0.26
 
+/**
+ * 圆角半径钳制：`radius <= 0` / 未传 / 非有限值 → 按 `0.26 × size` 等比缩放
+ * （连续圆角的定义就是比例，绝不能把 1024 下的绝对像素用到别的尺寸上）；
+ * 显式传入的半径按绝对像素处理，上限 `size / p`（再大几何退化）。
+ */
 const clampRadius = (size: number, radius: number): number => {
   if (!Number.isFinite(radius) || radius <= 0) {
     return CORNER_RADIUS_RATIO * size
@@ -37,7 +47,7 @@ export type Point = { x: number; y: number }
 /** 连续圆角轮廓（顺时针，从顶边距左角 p·r 处开始）→ Polygon 采样点（用于精确 SDF / Canvas 测试） */
 export const squircleOutlinePoints = (
   size: number = SQUIRCLE_SIZE,
-  radius: number = SQUIRCLE_CORNER_RADIUS,
+  radius = 0,
   exponent: number = SQUIRCLE_EXPONENT,
   samplesPerCorner = 8
 ): Point[] => {
@@ -159,7 +169,7 @@ export const squircleSignedDistance = (
   x: number,
   y: number,
   size: number = SQUIRCLE_SIZE,
-  radius: number = SQUIRCLE_CORNER_RADIUS,
+  radius = 0,
   exponent: number = SQUIRCLE_EXPONENT
 ): number => {
   const points = squircleOutlinePoints(size, radius, exponent, 16)
@@ -171,7 +181,7 @@ export const isInsideSquircle = (
   x: number,
   y: number,
   size: number = SQUIRCLE_SIZE,
-  radius: number = SQUIRCLE_CORNER_RADIUS,
+  radius = 0,
   exponent: number = SQUIRCLE_EXPONENT
 ): boolean => squircleSignedDistance(x, y, size, radius, exponent) <= 0
 
@@ -190,7 +200,7 @@ const fmt = (value: number): string => {
  */
 export const squirclePathD = (
   size: number = SQUIRCLE_SIZE,
-  radius: number = SQUIRCLE_CORNER_RADIUS,
+  radius = 0,
   exponent: number = SQUIRCLE_EXPONENT
 ): string => {
   void exponent

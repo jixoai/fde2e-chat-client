@@ -1291,7 +1291,7 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
     name: 'miniapp_generate_icon',
     source: 'custom',
     description:
-      `按规格生成小程序图标并保存（Paper Shaders mesh 渐变背景 + 主体/分层 path + 玻璃材质 → 渲染 PNG → 写库）。优先自己写 path（SVG path d 或 <svg> 文本）设计贴合应用语义的主体；想要真正的液态玻璃层次感时用分层方案（多层 path 各自设玻璃材质，可先以 kubai duotone 分层作参考再自己改写，或用 miniapp_set_icon 直接传完整 layers 数组）。base 支持 {kind:"kubai",name}（line 线稿，单层）| {kind:"kubai-layers",name}（duotone 分层：底层半透明玻璃板 + 前景玻璃，2..4 层，自动按层设玻璃）| {kind:"path",d,viewBox?} | {kind:"svg",text}；kubai 只是可选参考/兜底素材（不是必须）。参数 {id, base, palette?: [from,to] (1..3 颜色), glass?: IconGlass}；校验：name 合法/已知、path≤16KB、颜色合法、层数≤16。返回 {ok:true,id,icon,pngBytes}（icon 摘要不含 png/thumb，结果 <8KB 可解析）或 {error:"E_VALIDATION"|"MINIAPP_NOT_FOUND",message}。`,
+      `按规格生成小程序图标并保存（Paper Shaders mesh 渐变背景 + 主体/分层 path + 玻璃材质 → 渲染 PNG → 写库）。优先自己写 path（SVG path d 或 <svg> 文本）设计贴合应用语义的主体；想要真正的液态玻璃层次感时用分层方案（多层 path 各自设玻璃材质，可先以 kubai duotone 分层作参考再自己改写，或用 miniapp_set_icon 直接传完整 layers 数组）。base 支持 {kind:"kubai",name}（line 线稿，单层）| {kind:"kubai-layers",name}（duotone 分层：淡色 tone 层用半透明玻璃板 + 其余层前景玻璃（2..7 层，back 标记不保证是第 0 层））| {kind:"path",d,viewBox?} | {kind:"svg",text}；kubai 只是可选参考/兜底素材（不是必须）。参数 {id, base, palette?: [from,to] (1..3 颜色), glass?: IconGlass}；校验：name 合法/已知、path≤16KB、颜色合法、层数≤16。返回 {ok:true,id,icon,pngBytes}（icon 摘要不含 png/thumb，结果 <8KB 可解析）或 {error:"E_VALIDATION"|"MINIAPP_NOT_FOUND",message}。`,
     inputSchema: {
       type: 'object',
       properties: {

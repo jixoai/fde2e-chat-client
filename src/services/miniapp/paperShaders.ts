@@ -2,8 +2,8 @@
  * @paper-design/shaders 接入层（Apache-2.0，https://github.com/paper-design/shaders）。
  *
  * 两处消费：
- * 1) 图标生成器背景（`glrender.ts`）：用 Paper 的 `meshGradientFragmentShader` / `staticMeshGradientFragmentShader`
- *    以离屏 WebGL2 跟随确定性 frame（u_time 固定）渲染 1024 网格渐变背景 → 画布纹理，
+ * 1) 图标生成器背景（`glrender.ts`）：用 Paper 的 `meshGradientFragmentShader`
+ *    以离屏 WebGL2 跟随确定性 frame（u_time 固定）渲染网格渐变背景 → 画布纹理，
  *    再走我们的玻璃层合成（图标 PNG 必须确定性，不能跑 rAF 动画）；
  * 2) 小程序桌面壁纸（`MiniAppDesktop`）：用 `ShaderMount` 跑动态 `meshGradientFragmentShader`，
  *    刚进入 1.0× 速度，随后平滑降到 0.1×；遵循 reduced-motion（静态一帧）与主题深浅。
@@ -15,12 +15,10 @@ import {
   getShaderColorFromString,
   meshGradientFragmentShader,
   meshGradientMeta,
-  staticMeshGradientFragmentShader,
-  staticMeshGradientMeta,
   ShaderFitOptions,
   defaultObjectSizing,
 } from '@paper-design/shaders'
-import type { MeshGradientUniforms, StaticMeshGradientUniforms } from '@paper-design/shaders'
+import type { MeshGradientUniforms } from '@paper-design/shaders'
 /**
  * Paper Shaders 对象模式顶点着色器的等价实现（仅取 `v_objectUV`）：
  * 与 @paper-design/shaders/dist/vertex-shader.js 一致——gl_Position.xy*0.5 ∈ [-0.5,0.5]，
@@ -288,11 +286,3 @@ export const mountPaperMeshWallpaper = (
   }
 }
 
-/** 由于 Paper 的 staticMeshGradient 也用同一套 fragment 结构，这里导出 meta 以防未来切换 */
-export const paperShaderMeta = {
-  meshGradient: meshGradientMeta,
-  staticMeshGradient: staticMeshGradientMeta,
-  staticMeshGradientFragmentShader,
-} as const
-
-void (null as unknown as StaticMeshGradientUniforms)

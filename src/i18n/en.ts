@@ -504,6 +504,8 @@ export const en = {
   miniAppIconDesignerTo: 'To',
   miniAppIconDesignerAngle: 'Angle',
   miniAppIconDesignerBody: 'Glyph',
+  miniAppIconDesignerBodyRequired: 'Glyph is required: pick a glyph before saving',
+  miniAppIconDesignerLayersMissing: 'kubai icon "{name}" has no layered data; pick another or use the line glyph / custom path mode',
   miniAppIconDesignerBodyModeKubaiLayers: 'Layered glass (kubai ref)',
   miniAppIconDesignerBodyModeKubai: 'kubai line ref',
   miniAppIconDesignerBodyModePath: 'Custom path',

@@ -1,7 +1,8 @@
 /**
  * Liquid Composer 的原始 GLSL（逐字搬运，未改动）。
  *
- * 来源：https://github.com/frontedu/liquid-composer —— src/engine/shaders/*.glsl
+ * 来源：https://github.com/frontedu/liquid-composer —— src/engine/shaders/*.glsl（逐字节拷贝，
+ * 不再保留 .glsl 副本，避免同一份源码两处漂移；需要比对时对照上游仓库）
  * 许可：MIT License, Copyright (c) 2026 Eddu
  * 目的：图标前景的液态玻璃必须走参考工程真实管线（JFA SDF + 折射/色散 + VCM 高光），
  *      不再使用自研近似 shader。

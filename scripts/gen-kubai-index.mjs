@@ -18,7 +18,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createRequire } from 'node:module'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -205,4 +204,3 @@ console.log(
     `duotone catalog ${duoCatalog.length} (${readFileSync(path.join(outDir, 'kubaiDuotoneCatalog.json')).length}B), ` +
     `layers ${Object.keys(sortedLayers).length} (${readFileSync(path.join(outDir, 'kubaiLayers.json')).length}B)`
 )
-void createRequire

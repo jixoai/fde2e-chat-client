@@ -342,12 +342,22 @@ function backgroundLuma(canvas: HTMLCanvasElement): number {
   return luma
 }
 
-function composite(dst: CanvasRenderingContext2D, src: HTMLCanvasElement, alpha: number, x = 0, y = 0, w = src.width, h = src.height): void {
+function composite(
+  dst: CanvasRenderingContext2D,
+  src: HTMLCanvasElement,
+  alpha: number,
+  blendMode: GlobalCompositeOperation = 'source-over',
+  x = 0,
+  y = 0,
+  w = src.width,
+  h = src.height
+): void {
   if (alpha <= 0) {
     return
   }
   dst.save()
   dst.globalAlpha = Math.min(1, alpha)
+  dst.globalCompositeOperation = blendMode
   dst.drawImage(src, x, y, w, h)
   dst.restore()
 }
@@ -359,7 +369,8 @@ function layerShadow(content: HTMLCanvasElement, size: number, shadowValue: numb
   if (shadowValue <= 0) {
     return null
   }
-  const alpha = Math.min(1, (LAYER_SHADOW.neutralOpacity * shadowValue) / 100)
+  // shadowValue 是产品模型里的 0..1（参考实现是 0..100，此处不再 /100）
+  const alpha = Math.min(1, LAYER_SHADOW.neutralOpacity * shadowValue)
   const overdraw = Math.min(1, translucency / LAYER_SHADOW.translucencyForMaxOverdraw) * LAYER_SHADOW.maxOverdraw.neutral
   const work = Math.min(size, LAYER_SHADOW_WORK_SIZE)
   const q = work / size
@@ -1000,14 +1011,14 @@ export function renderLiquidIcon(
     const lc = renderLayer(layer, size, iconBright, feedBg, renderer, opacity, paintIndex === 0 ? bgKey : '')
     paintIndex += 1
     if (lc.shadow) {
-      composite(c, lc.shadow.canvas, lc.shadow.alpha * opacity, lc.shadow.x, lc.shadow.y, lc.shadow.w, lc.shadow.w)
-      composite(rbCtx, lc.shadow.canvas, lc.shadow.alpha * opacity, lc.shadow.x, lc.shadow.y, lc.shadow.w, lc.shadow.w)
+      composite(c, lc.shadow.canvas, lc.shadow.alpha * opacity, 'multiply', lc.shadow.x, lc.shadow.y, lc.shadow.w, lc.shadow.w)
+      composite(rbCtx, lc.shadow.canvas, lc.shadow.alpha * opacity, 'multiply', lc.shadow.x, lc.shadow.y, lc.shadow.w, lc.shadow.w)
     }
     composite(c, lc.canvas, opacity)
     composite(rbCtx, lc.canvas, opacity)
     if (lc.over) {
-      composite(c, lc.over.canvas, lc.over.alpha * opacity)
-      composite(rbCtx, lc.over.canvas, lc.over.alpha * opacity)
+      composite(c, lc.over.canvas, lc.over.alpha * opacity, 'multiply')
+      composite(rbCtx, lc.over.canvas, lc.over.alpha * opacity, 'multiply')
     }
   }
 

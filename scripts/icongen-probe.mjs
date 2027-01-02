@@ -126,7 +126,9 @@ const mod2 = mod
   assert.ok(Math.abs(dLeft - dRight) < 1e-6, 'SDF 左右对称')
   assert.ok(dLeft > 0, '直边外 SDF > 0')
   assert.ok(squircle.squircleSignedDistance(512, 5) < 0, '直边内 SDF < 0')
-  // 圆角连续性：Apple 连续圆角对角首不透明像素 = 78px（(60,60) 外 / (100,100) 内）
+  // 圆角连续性：Apple 连续圆角对角首不透明像素 = 78px（(60,60) 外 / (100,100) 内）。
+  // 行跨度参考值取自 Liquid Composer 官方 public/icon-1024.png 逐像素实测：
+  //   y=2 [262,761] / y=10 [197,826] / y=40 [126,897] / y=200 [10,1013]
   assert.equal(squircle.isInsideSquircle(40, 40), false, '(40,40) 在连续圆角外（旧超椭圆 n=5 在此为内）')
   assert.equal(squircle.isInsideSquircle(300, 2), true, '顶边内缩处（y=2）在连续圆角内')
   assert.equal(squircle.isInsideSquircle(300, 300), true, '直边角区外沿以内')

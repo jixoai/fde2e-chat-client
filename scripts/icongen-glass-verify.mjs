@@ -79,6 +79,12 @@ const glassLayer = (glass: unknown, fill = '#FFFFFF') => [
     // 中灰不透明本体：VCM 高光在中灰上可见（白/黑都会顶到 VCM 端点）
     specMid: glassLayer({ specular: 1, shadow: 0, translucency: 0, blur: 0, refraction: 0 }, '#808080'),
     specOff: glassLayer({ specular: 0, shadow: 0, translucency: 0, blur: 0, refraction: 0 }, '#808080'),
+    // 投影：shadow 0..1 必须产生可见、且方向朝下的偏移投影（参考实现 offsetY=32、multiply 合成）
+    shadowOn: glassLayer({ specular: 0, shadow: 1, translucency: 0, blur: 0, refraction: 0 }, '#808080'),
+    shadowOff: glassLayer({ specular: 0, shadow: 0, translucency: 0, blur: 0, refraction: 0 }, '#808080'),
+    // 本体透明度：density 必须让背景混进本体（蒙版/倒角不受影响）
+    densityFull: glassLayer({ specular: 0, shadow: 0, translucency: 0, blur: 0, refraction: 0, density: 1 }, '#FFFFFF'),
+    densityHalf: glassLayer({ specular: 0, shadow: 0, translucency: 0, blur: 0, refraction: 0, density: 0.5 }, '#FFFFFF'),
   },
 }
 `
@@ -300,9 +306,45 @@ try {
     }
     const specMid = spec(grab(rendered.specMid))
     const specOff = spec(grab(rendered.specOff))
+    // 投影区域：形状下方 / 上方的平均亮度（环形背景两图完全一致，均值差只可能来自投影）
+    const bandMean = (data, fromY, toY) => {
+      let sum = 0
+      let n = 0
+      for (let x = 412; x < 612; x += 1) for (let y = fromY; y < toY; y += 1) { sum += gray(data, x, y); n += 1 }
+      return sum / n
+    }
+    // 投影单独用纯白底渲染：multiply 在白底上最灵敏（环形底会把差值平均掉）
+    const white = document.createElement('canvas')
+    white.width = white.height = SIZE
+    const whiteCtx = white.getContext('2d')
+    whiteCtx.fillStyle = '#ffffff'
+    whiteCtx.fillRect(0, 0, SIZE, SIZE)
+    const shadowOnData = grab(copy(G.renderLiquidIcon(white, G.cases.shadowOn, SIZE)))
+    const shadowOffData = grab(copy(G.renderLiquidIcon(white, G.cases.shadowOff, SIZE)))
+    // 密度：纯橙背景（#FF8000）+ 白本体，density=1 应为纯白、density=0.5 应为 50% 白 + 50% 橙
+    const orange = document.createElement('canvas')
+    orange.width = orange.height = SIZE
+    const orangeCtx = orange.getContext('2d')
+    orangeCtx.fillStyle = '#FF8000'
+    orangeCtx.fillRect(0, 0, SIZE, SIZE)
+    const rgbAt = (data, x, y) => {
+      const i = (y * SIZE + x) * 4
+      return [data[i], data[i + 1], data[i + 2]]
+    }
+    const density = {
+      full: rgbAt(grab(copy(G.renderLiquidIcon(orange, G.cases.densityFull, SIZE))), 512, 512),
+      half: rgbAt(grab(copy(G.renderLiquidIcon(orange, G.cases.densityHalf, SIZE))), 512, 512),
+    }
+    // 投影是「贴边接触影」：采样紧贴形状外缘（圆底 y≈793、圆顶 y≈231），带内才看得到 multiply 压暗
+    const shadow = {
+      belowOn: Math.round(bandMean(shadowOnData, 795, 824)),
+      belowOff: Math.round(bandMean(shadowOffData, 795, 824)),
+      aboveOn: Math.round(bandMean(shadowOnData, 202, 229)),
+      aboveOff: Math.round(bandMean(shadowOffData, 202, 229)),
+    }
     const images = { control: control.toDataURL('image/png') }
     for (const [key, canvas] of Object.entries(rendered)) images[key] = canvas.toDataURL('image/png')
-    return { spacing, specMid, specOff, stats: G.__getLiquidRenderStats(), images }
+    return { spacing, specMid, specOff, shadow, density, stats: G.__getLiquidRenderStats(), images }
   })()`)
 
   for (const [key, png] of Object.entries(result.images)) {
@@ -340,7 +382,29 @@ try {
     `specular=0 时顶边不得出现高光带（边缘峰值 - 内部均值 = ${offGap}，应 ≤8）`
   )
 
-  console.log(`OK: 环间距 ${ctlSpacing}px → 折射 ${onSpacing}px（负向对照 ${offSpacing}px）、specular 边缘 +${litGap}（负向 ${offGap}）、0 降级`)
+  const [dFullR, dFullG, dFullB] = result.density.full
+  const [dHalfR, dHalfG, dHalfB] = result.density.half
+  assert.ok(
+    Math.min(dFullR, dFullG, dFullB) >= 245,
+    `density=1 本体是纯白（实测 rgb(${result.density.full.join(',')})）`
+  )
+  assert.ok(
+    dHalfR >= 245 && dHalfG >= 160 && dHalfG <= 220 && dHalfB >= 95 && dHalfB <= 160,
+    `density=0.5 本体混入 50% 背景色（橙底期望 ≈ rgb(255,191,127)，实测 rgb(${result.density.half.join(',')})）`
+  )
+
+  const belowDelta = result.shadow.belowOff - result.shadow.belowOn
+  const aboveDelta = result.shadow.aboveOff - result.shadow.aboveOn
+  assert.ok(
+    belowDelta >= 12,
+    `shadow=1 时形状下方出现可见投影（下方亮度 ${result.shadow.belowOff} → ${result.shadow.belowOn}，差 ${belowDelta}，应 ≥12）`
+  )
+  assert.ok(
+    aboveDelta < belowDelta / 2,
+    `投影方向朝下（上方差 ${aboveDelta} 应远小于下方差 ${belowDelta}）——shadow 值单位或合成方式错了会在这里红`
+  )
+
+  console.log(`OK: 环间距 ${ctlSpacing}px → 折射 ${onSpacing}px（负向对照 ${offSpacing}px）、specular 边缘 +${litGap}（负向 ${offGap}）、投影下方 -${belowDelta}/上方 -${aboveDelta}、密度 ${dFullR}/${dHalfG}、0 降级`)
   console.log(`screenshots: ${previewDir}/{control,refrOn,refrOff,specMid,specOff}.png + summary.json`)
 } catch (error) {
   console.error('GLASS VERIFY FAIL:', error)

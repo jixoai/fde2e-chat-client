@@ -3,7 +3,7 @@
  *
  * - `searchKubaiIcons(query)`：读取 kubai line 图标目录（name/category/tags 过滤）；
  * - `loadKubaiPath(name)`：按名字取 line 图标的 2px 档 `<path d>`，带缓存；
- * - `searchKubaiDuotoneIcons(query)` / `loadKubaiLayers(name)`：duotone 分层素材（2..4 个语义层，
+ * - `searchKubaiDuotoneIcons(query)` / `loadKubaiLayers(name)`：duotone 分层素材（2..7 个语义层，`back` 是 kubai 的淡色 tone 标记、不保证是第 0 层，
  *   每层 { d, mode, strokeWidth?, back? }；AI 可据此理解分层再自己写 path 或直接做多层玻璃）；
  * - 数据来自仓库内的索引 JSON（`kubaiCatalog.json` / `kubaiPaths.json`，由
  *   `scripts/gen-kubai-index.mjs` 从 `kubai-icons@0.38.0`（MIT）生成并提交），
@@ -198,7 +198,7 @@ const getDuotoneCatalog = (): Promise<CatalogList | null> => {
 }
 
 /**
- * 按需加载 kubai duotone 分层素材（name → 2..4 个语义层）。这是 AI 的参考素材：
+ * 按需加载 kubai duotone 分层素材（name → 2..7 个语义层，back 为淡色 tone 标记）。这是 AI 的参考素材：
  * 典型 layer0 = 底形（back=true，适合做半透明玻璃板），layer1+ = 前景细节（玻璃描边/点）。
  * 非法名字/未知图标/索引加载失败安全返回 null，不缓存 null（可重试）。
  */

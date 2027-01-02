@@ -161,7 +161,7 @@ const letterPath = (letter: string): string => {
 }
 
 // ---------------------------------------------------------------------------
-// 背景层：Paper Shaders Mesh 渐变（确定性帧）/ 线性渐变兜底
+// 背景层：Paper Shaders Mesh 渐变（7 色多色相确定性帧）/ 线性渐变兜底
 // ---------------------------------------------------------------------------
 
 const makeOffscreen = (size: number): HTMLCanvasElement => {
