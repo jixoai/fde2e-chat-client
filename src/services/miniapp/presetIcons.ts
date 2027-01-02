@@ -47,17 +47,17 @@ const makeIcon = (bgFill: NonNullable<IconLayer['fill']>, kubaiName: string): Mi
 
 export const PRESET_ICONS = {
   /** 玄枰 · 3D 中国象棋 — 王者之冠（赤金渐变）（kubai duotone: crown） */
-  'xiangqi-3d': makeIcon({"from": "#7F1D1D", "to": "#F59E0B", "angle": 140, "mesh": ["#7F1D1D", "#F59E0B", "#FDE68A", "#DC2626", "#78350F"], "meshDistortion": 0.55, "meshSwirl": 0.32, "meshGrainMixer": 0.1, "meshGrainOverlay": 0.04, "meshFrame": 0}, 'crown'),
+  'xiangqi-3d': makeIcon({"from": "#7F1D1D", "to": "#F59E0B", "angle": 140, "mesh": ["#7F1D1D", "#F59E0B", "#FDE68A", "#7C2D12", "#B91C1C", "#BE185D", "#4C1D95"], "meshDistortion": 0.62, "meshSwirl": 0.42, "meshGrainMixer": 0.1, "meshGrainOverlay": 0.04, "meshFrame": 0}, 'crown'),
   /** 五子棋 · 3D — 棋盘格（墨绿玻璃）（kubai duotone: grid-3x3） */
-  'gomoku-3d': makeIcon({"from": "#064E3B", "to": "#34D399", "angle": 135, "mesh": ["#064E3B", "#34D399", "#A7F3D0", "#0F766E", "#065F46"], "meshDistortion": 0.55, "meshSwirl": 0.32, "meshGrainMixer": 0.1, "meshGrainOverlay": 0.04, "meshFrame": 1600}, 'grid-3x3'),
+  'gomoku-3d': makeIcon({"from": "#064E3B", "to": "#34D399", "angle": 135, "mesh": ["#064E3B", "#34D399", "#A7F3D0", "#065F46", "#0F766E", "#22D3EE", "#BEF264"], "meshDistortion": 0.62, "meshSwirl": 0.42, "meshGrainMixer": 0.1, "meshGrainOverlay": 0.04, "meshFrame": 1600}, 'grid-3x3'),
   /** 斗地主 · 3D — 牌堆（靛紫玻璃）（kubai duotone: playing-cards） */
-  'doudizhu-3d': makeIcon({"from": "#3730A3", "to": "#8B5CF6", "angle": 130, "mesh": ["#3730A3", "#8B5CF6", "#C4B5FD", "#4C1D95", "#EC4899"], "meshDistortion": 0.55, "meshSwirl": 0.32, "meshGrainMixer": 0.1, "meshGrainOverlay": 0.04, "meshFrame": 3200}, 'playing-cards'),
+  'doudizhu-3d': makeIcon({"from": "#3730A3", "to": "#8B5CF6", "angle": 130, "mesh": ["#3730A3", "#8B5CF6", "#C4B5FD", "#4C1D95", "#6366F1", "#EC4899", "#22D3EE"], "meshDistortion": 0.62, "meshSwirl": 0.42, "meshGrainMixer": 0.1, "meshGrainOverlay": 0.04, "meshFrame": 3200}, 'playing-cards'),
   /** 掼蛋 · 3D — 叠层牌面（玫红玻璃）（kubai duotone: layers） */
-  'guandan-3d': makeIcon({"from": "#831843", "to": "#FB7185", "angle": 145, "mesh": ["#831843", "#FB7185", "#FECDD3", "#BE123C", "#881337"], "meshDistortion": 0.55, "meshSwirl": 0.32, "meshGrainMixer": 0.1, "meshGrainOverlay": 0.04, "meshFrame": 900}, 'layers'),
+  'guandan-3d': makeIcon({"from": "#831843", "to": "#FB7185", "angle": 145, "mesh": ["#831843", "#FB7185", "#FECDD3", "#881337", "#BE123C", "#A78BFA", "#F59E0B"], "meshDistortion": 0.62, "meshSwirl": 0.42, "meshGrainMixer": 0.1, "meshGrainOverlay": 0.04, "meshFrame": 900}, 'layers'),
   /** 摇骰子 · 3D — 骰子（天蓝玻璃）（kubai duotone: dice） */
-  'dice-3d': makeIcon({"from": "#075985", "to": "#38BDF8", "angle": 135, "mesh": ["#075985", "#38BDF8", "#BAE6FD", "#0369A1", "#1E3A8A"], "meshDistortion": 0.55, "meshSwirl": 0.32, "meshGrainMixer": 0.1, "meshGrainOverlay": 0.04, "meshFrame": 2400}, 'dice'),
+  'dice-3d': makeIcon({"from": "#075985", "to": "#38BDF8", "angle": 135, "mesh": ["#2DD4BF", "#38BDF8", "#075985", "#818CF8", "#BAE6FD", "#1E3A8A", "#0369A1"], "meshDistortion": 0.62, "meshSwirl": 0.42, "meshGrainMixer": 0.1, "meshGrainOverlay": 0.04, "meshFrame": 2400}, 'dice'),
   /** 加法练习 · 3D — 计算器（橙黄玻璃）（kubai duotone: calculator） */
-  'math-3d': makeIcon({"from": "#9A3412", "to": "#FBBF24", "angle": 140, "mesh": ["#9A3412", "#FBBF24", "#FEF3C7", "#EA580C", "#7C2D12"], "meshDistortion": 0.55, "meshSwirl": 0.32, "meshGrainMixer": 0.1, "meshGrainOverlay": 0.04, "meshFrame": 4000}, 'calculator'),
+  'math-3d': makeIcon({"from": "#9A3412", "to": "#FBBF24", "angle": 140, "mesh": ["#9A3412", "#FBBF24", "#FEF3C7", "#7C2D12", "#EA580C", "#F472B6", "#0EA5E9"], "meshDistortion": 0.62, "meshSwirl": 0.42, "meshGrainMixer": 0.1, "meshGrainOverlay": 0.04, "meshFrame": 4000}, 'calculator'),
 } as const satisfies Record<string, MiniAppIcon>
 
 /** 取预设图标（未知预设名返回 undefined） */

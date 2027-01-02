@@ -61,6 +61,7 @@ import {
 import { loadKubaiLayers, loadKubaiPath } from './iconGen/kubai.js'
 import { iconSpecHash, ICON_CACHE_PNG_SIZE, ICON_THUMB_SIZE, renderIconToPng } from './iconGen/glrender.js'
 import { GLASS_BACK, GLASS_FRONT, GLASS_SINGLE } from './iconGen/glassPresets.js'
+import { buildMeshPalette } from './iconGen/meshPalette.js'
 import type { IconGlass, IconLayer, MiniAppIcon } from './iconGen/types.js'
 import { utf8ByteLength } from './utf8.js'
 
@@ -1386,18 +1387,7 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
       const to = palette[1] ?? palette[2] ?? '#A855F7'
       const glyphColor = palette[2] ?? '#FFFFFF'
       const glass: IconGlass = { ...GLASS_SINGLE, ...(glassResult.value ?? {}) }
-      // 背景用 @paper-design/shaders 的 mesh 渐变（5 色流动色场，确定性静态帧）；from/to 为降级兜底
-      const mixHex = (a: string, b: string, t: number): string => {
-        const p = /^#([0-9a-f]{6})$/i.exec(a.trim())
-        const q = /^#([0-9a-f]{6})$/i.exec(b.trim())
-        if (!p || !q) {
-          return a
-        }
-        const ca = parseInt(p[1] as string, 16)
-        const cb = parseInt(q[1] as string, 16)
-        const ch = (shift: number) => Math.round((((ca >> shift) & 255) * (1 - t)) + (((cb >> shift) & 255) * t))
-        return `#${((ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).padStart(6, '0').toUpperCase()}`
-      }
+      // 背景用 @paper-design/shaders 的 mesh 渐变（7 色多色相流动色场，确定性静态帧）；from/to 为降级兜底
       const bgLayer: IconLayer = {
         id: 'bg',
         kind: 'background',
@@ -1405,9 +1395,9 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
           from,
           to,
           angle: 135,
-          mesh: [from, to, mixHex(from, '#FFFFFF', 0.45), mixHex(from, '#000000', 0.28), mixHex(to, '#000000', 0.22)],
-          meshDistortion: 0.55,
-          meshSwirl: 0.32,
+          mesh: buildMeshPalette(from, to),
+          meshDistortion: 0.62,
+          meshSwirl: 0.42,
           meshGrainMixer: 0.1,
           meshGrainOverlay: 0.04,
           meshFrame: 2400,

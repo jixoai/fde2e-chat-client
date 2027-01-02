@@ -51,8 +51,8 @@ const EMPTY_INSTANCES: MiniAppInstance[] = []
 
 /** 桌面壁纸配色：Paper Shaders mesh 渐变（深浅色主题各一套） */
 const DESKTOP_WALLPAPER_COLORS: Record<'dark' | 'light', string[]> = {
-  dark: ['#0B1220', '#1E1B4B', '#312E81', '#4338CA', '#7C3AED', '#BE185D', '#0F766E'],
-  light: ['#EEF2FF', '#E0E7FF', '#C7D2FE', '#BAE6FD', '#FBCFE8', '#FDE68A', '#A7F3D0'],
+  dark: ['#0B1220', '#312E81', '#7C3AED', '#C026D3', '#F43F5E', '#F59E0B', '#0EA5E9'],
+  light: ['#FDF2F8', '#E0E7FF', '#BAE6FD', '#CFFAFE', '#FEF3C7', '#FBCFE8', '#BBF7D0'],
 }
 
 /**

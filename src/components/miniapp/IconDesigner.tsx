@@ -27,31 +27,13 @@ import {
   type KubaiLayerSpec,
 } from '../../services/miniapp/iconGen/kubai.js'
 import { GLASS_BACK, GLASS_FRONT, GLASS_SINGLE, type GlassValues } from '../../services/miniapp/iconGen/glassPresets.js'
+import { buildMeshPalette } from '../../services/miniapp/iconGen/meshPalette.js'
 import type { IconLayer, MiniAppIcon } from '../../services/miniapp/iconGen/types.js'
 import { updateMiniAppIcon, type MiniAppRecord } from '../../services/miniapp/storage.js'
 import { syncInstanceRecord } from '../../services/miniapp/host.js'
 import styles from './IconDesigner.module.css'
 
 type BodyMode = 'kubai' | 'kubai-layers' | 'path' | 'svg'
-
-/** 两色混合（只处理 #rrggbb；其余原样回退），用于从 bgFrom/bgTo 派生 Paper mesh 的 5 色色场 */
-const mixHex = (a: string, b: string, t: number): string => {
-  const parse = (hex: string): [number, number, number] | null => {
-    const m = /^#([0-9a-f]{6})$/i.exec(hex.trim())
-    if (!m) {
-      return null
-    }
-    const v = parseInt(m[1] as string, 16)
-    return [(v >> 16) & 255, (v >> 8) & 255, v & 255]
-  }
-  const ca = parse(a)
-  const cb = parse(b)
-  if (!ca || !cb) {
-    return a
-  }
-  const ch = (i: number) => Math.round((ca[i] as number) + ((cb[i] as number) - (ca[i] as number)) * t)
-  return `#${[0, 1, 2].map((i) => ch(i).toString(16).padStart(2, '0')).join('').toUpperCase()}`
-}
 
 const BG_PALETTE: [string, string][] = [
   ['#7F1D1D', '#F59E0B'],
@@ -226,9 +208,9 @@ export const IconDesigner = ({
           to: bgTo,
           angle: bgAngle,
           // Paper Shaders mesh 渐变背景（5 色流动色场，确定性静态帧；from/to 为降级兜底）
-          mesh: [bgFrom, bgTo, mixHex(bgFrom, '#FFFFFF', 0.45), mixHex(bgFrom, '#000000', 0.28), mixHex(bgTo, '#000000', 0.22)],
-          meshDistortion: 0.55,
-          meshSwirl: 0.32,
+          mesh: buildMeshPalette(bgFrom, bgTo),
+          meshDistortion: 0.62,
+          meshSwirl: 0.42,
           meshGrainMixer: 0.1,
           meshGrainOverlay: 0.04,
           meshFrame: 1200,

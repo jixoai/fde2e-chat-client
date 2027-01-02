@@ -75,12 +75,12 @@ export const iconSpecHash = (icon: MiniAppIcon | { layers?: unknown }): string =
 
 /** 默认图标调色板（与 AppIcon 占位一致）：首字按名称哈希选色；mesh = Paper Shaders 渐变 5 色 */
 export const DEFAULT_ICON_PALETTE: { from: string; to: string; mesh: string[] }[] = [
-  { from: '#6366F1', to: '#A855F7', mesh: ['#6366F1', '#A855F7', '#C4B5FD', '#4C1D95', '#EC4899'] },
-  { from: '#0EA5E9', to: '#22D3EE', mesh: ['#0EA5E9', '#22D3EE', '#BAE6FD', '#0369A1', '#1E3A8A'] },
-  { from: '#F59E0B', to: '#F97316', mesh: ['#F59E0B', '#F97316', '#FEF3C7', '#EA580C', '#7C2D12'] },
-  { from: '#10B981', to: '#34D399', mesh: ['#065F46', '#34D399', '#A7F3D0', '#0F766E', '#10B981'] },
-  { from: '#EC4899', to: '#F43F5E', mesh: ['#831843', '#EC4899', '#FECDD3', '#BE123C', '#881337'] },
-  { from: '#8B5CF6', to: '#6366F1', mesh: ['#3730A3', '#8B5CF6', '#C4B5FD', '#6D28D9', '#4C1D95'] },
+  { from: '#6366F1', to: '#A855F7', mesh: ['#6366F1', '#A855F7', '#C4B5FD', '#4C1D95', '#4338CA', '#EC4899', '#22D3EE'] },
+  { from: '#0EA5E9', to: '#22D3EE', mesh: ['#0EA5E9', '#22D3EE', '#BAE6FD', '#1E3A8A', '#0369A1', '#2DD4BF', '#818CF8'] },
+  { from: '#F59E0B', to: '#F97316', mesh: ['#F59E0B', '#F97316', '#FEF3C7', '#7C2D12', '#EA580C', '#F472B6', '#FDE047'] },
+  { from: '#10B981', to: '#34D399', mesh: ['#10B981', '#34D399', '#A7F3D0', '#065F46', '#0F766E', '#22D3EE', '#BEF264'] },
+  { from: '#EC4899', to: '#F43F5E', mesh: ['#EC4899', '#F43F5E', '#FECDD3', '#831843', '#BE123C', '#A78BFA', '#F59E0B'] },
+  { from: '#8B5CF6', to: '#6366F1', mesh: ['#8B5CF6', '#6366F1', '#C4B5FD', '#4C1D95', '#3730A3', '#EC4899', '#22D3EE'] },
 ]
 
 /** 默认图标（无 icon 时按名称首字生成：mesh 渐变 squircle + 液态玻璃笔画 + 字母） */
@@ -105,8 +105,8 @@ export const defaultIconForName = (name: string): MiniAppIcon => {
           to: paletteEntry.to,
           angle: 135,
           mesh: paletteEntry.mesh,
-          meshDistortion: 0.5,
-          meshSwirl: 0.3,
+          meshDistortion: 0.62,
+          meshSwirl: 0.42,
           meshGrainMixer: 0.1,
           meshGrainOverlay: 0.04,
           meshFrame: (sum % 6) * 1000,
