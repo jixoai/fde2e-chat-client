@@ -147,7 +147,7 @@ const browser = await chromium.launch({ executablePath: CHROME, headless: true }
 let requestLog = [];
 
 async function newPage(opts = {}) {
-  const ctx = await browser.newContext({ viewport: opts.viewport || { width: 390, height: 844 }, colorScheme: opts.colorScheme || 'light', reducedMotion: opts.reducedMotion || 'reduce' });
+  const ctx = await browser.newContext({ viewport: opts.viewport || { width: 390, height: 844 }, colorScheme: opts.colorScheme || 'light', reducedMotion: opts.reducedMotion || 'no-preference' });
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -1041,6 +1041,79 @@ async function runToDeepPrep(mode) {
   assert.deepEqual(errors, []);
   pass('screenshots saved + network: ' + requestLog.length + ' requests all file:// (' + [...new Set(requestLog.map((u) => u.split('/').pop()))].join(', ') + '), zero http/https');
   await ctx.close();
+}
+
+/* ================= 11b) 封面首屏门禁：390×844 / 480×900 无纵向溢出、mbti-start 在视口内、折叠区块 ================= */
+{
+  for (const vp of [{ width: 390, height: 844, isMobile: true }, { width: 480, height: 900, isMobile: false }, { width: 390, height: 844, isMobile: false }]) {
+    const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, deviceScaleFactor: 1, isMobile: vp.isMobile, hasTouch: vp.isMobile });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.addInitScript(mockInitScript);
+    await page.addInitScript(() => { window.__mbtiMock.chatMode = 'none'; });
+    await page.goto(URL, { waitUntil: 'load' });
+    await page.waitForSelector('[data-testid="mbti-start"]');
+    await page.waitForTimeout(350);
+    const measure = async () => page.evaluate(() => {
+      const vw = window.innerWidth, vh = window.innerHeight, de = document.documentElement;
+      const el = document.querySelector('[data-testid="mbti-start"]');
+      const r = el.getBoundingClientRect();
+      return {
+        vw, vh, scrollWidth: de.scrollWidth, scrollHeight: de.scrollHeight,
+        inView: r.width >= 20 && r.height >= 20 && r.left >= -1 && r.right <= vw + 1 && r.top >= -1 && r.bottom <= vh + 1,
+      };
+    });
+    const check = async (label) => {
+      const m = await measure();
+      assert.ok(m.scrollWidth <= m.vw + 1, `cover ${label} @${vp.width}x${vp.height}: 横向溢出 ${m.scrollWidth} > ${m.vw}`);
+      assert.ok(m.scrollHeight <= m.vh + 1, `cover ${label} @${vp.width}x${vp.height}: 纵向溢出 ${m.scrollHeight} > ${m.vh}`);
+      assert.ok(m.inView, `cover ${label} @${vp.width}x${vp.height}: mbti-start 不在首屏视口内`);
+    };
+    // 默认封面
+    await check('default');
+    // 折叠默认收起：测试说明 / 免责声明
+    assert.equal(await page.locator('[data-testid="mbti-about"]').evaluate((e) => e.open), false, 'mbti-about 默认收起');
+    assert.equal(await page.locator('[data-testid="mbti-cover-disclaimer"]').evaluate((e) => e.open), false, 'mbti-cover-disclaimer 默认收起');
+    assert.ok((await page.locator('[data-testid="mbti-cover-disclaimer"] summary').innerText()).includes('仅供娱乐'), '一行免责可见');
+    assert.ok((await page.locator('[data-testid="mbti-about"] summary').innerText()).includes('30–40 分钟'), '说明标题含时长');
+    // 展开两个 details 后仍不做硬性要求（允许展开后滚动），但收起态必须通过 — 再收起
+    // 续答态（答 10 题）
+    await page.locator('[data-testid="mbti-start"]').click();
+    await page.waitForSelector('[data-testid="mbti-question"]');
+    await page.evaluate(async () => { for (let i = 0; i < 10; i += 1) await window.FDE2E_APP.apply('answer', { index: i, value: 3 }); });
+    await page.locator('[data-testid="mbti-exit"]').click();
+    await page.waitForSelector('[data-testid="mbti-continue"]');
+    await page.waitForTimeout(250);
+    await check('resume');
+    // 4 档案 + 续答 + 历史结果（最满的封面）
+    await page.evaluate(() => window.FDE2E_APP.apply('create_profile', { name: '妈妈' }));
+    await page.evaluate(() => window.FDE2E_APP.apply('create_profile', { name: '爸爸' }));
+    await page.evaluate(() => window.FDE2E_APP.apply('create_profile', { name: '小宝' }));
+    await page.evaluate(() => window.FDE2E_APP.apply('select_profile', { profileId: 'p_me' }));
+    await page.waitForTimeout(300);
+    const visibleRows = await page.locator('[data-testid="mbti-profile-list"] > [data-testid="mbti-profile-row"]').count();
+    assert.equal(visibleRows, 2, '4 档案续答态：可见 2 + 更多折叠 2，实际可见行数 ' + visibleRows);
+    const moreRows = await page.locator('[data-testid="mbti-profile-list-more"] > [data-testid="mbti-profile-row"]').count();
+    assert.equal(moreRows, 2, '更多档案折叠 2 行');
+    assert.equal(await page.locator('[data-testid="mbti-profile-more"]').count(), 1, '更多档案折叠存在');
+    await check('4profiles-resume');
+    // 展开「更多档案」后能看到其余档案并可选中
+    await page.locator('[data-testid="mbti-profile-more"] summary').click();
+    await page.waitForTimeout(120);
+    const moreOpen = await page.locator('[data-testid="mbti-profile-more"]').evaluate((e) => e.open);
+    assert.equal(moreOpen, true, '更多档案展开');
+    assert.equal(await page.locator('[data-testid="mbti-profile-row"]').count(), 4, '展开更多后 4 行');
+    const momRow = page.locator('[data-testid="mbti-profile-row"]', { hasText: '妈妈' });
+    assert.equal(await momRow.count(), 1);
+    await momRow.locator('[data-testid="mbti-profile"]').click();
+    await page.waitForTimeout(150);
+    assert.equal((await api(page, 'list_profiles')).activeId !== 'p_me', true, '可选中折叠区档案');
+    assert.deepEqual(errors, []);
+    if (vp.width === 390 && vp.isMobile) await page.screenshot({ path: path.join(OUT_DIR, 'cover-fold-more-390.png') });
+    await ctx.close();
+  }
+  pass('cover viewport gate: 390×844/480×900 (default/resume/4profiles-resume) scrollHeight<=vh+1, scrollWidth<=vw+1, mbti-start in view; about/disclaimer folded by default; 更多档案 folds extra profiles and stays selectable');
 }
 
 /* ================= 12) skip_deep / 深挖中途续答 / 宿主延迟注入 ================= */

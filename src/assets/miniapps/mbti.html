@@ -188,7 +188,7 @@ button, input, textarea { font-family: inherit; }
   background: var(--accent-soft);
   border: 1px solid var(--accent-line);
   color: var(--accent-ink);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   vertical-align: 1px;
 }
@@ -630,7 +630,7 @@ button, input, textarea { font-family: inherit; }
 }
 .scene-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .scene-name { font-size: 12.5px; font-weight: 650; color: var(--ink); }
-.scene-tag { font-size: 10.5px; color: var(--faint); }
+.scene-tag { font-size: 11px; color: var(--faint); }
 .scene-type { margin-top: 4px; font-size: 20px; font-weight: 800; letter-spacing: .08em; color: var(--accent-ink); }
 .scene-dims { margin-top: 6px; display: grid; gap: 3px; }
 .sd { display: flex; align-items: baseline; gap: 3px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -751,6 +751,78 @@ button, input, textarea { font-family: inherit; }
 .profile-actions .danger:hover { background: var(--danger-soft); }
 .profile-actions { flex-wrap: wrap; justify-content: flex-end; }
 
+/* ---------- folded sections (cover compaction) ---------- */
+.cover { padding-top: 16px; }
+.cover-head { margin-bottom: 10px; }
+.fold {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card-soft);
+}
+.fold + .fold { margin-top: 8px; }
+.fold summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 38px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+  -webkit-tap-highlight-color: transparent;
+}
+.fold summary::-webkit-details-marker { display: none; }
+.fold summary::marker { content: ""; }
+.fold summary:hover { background: var(--accent-soft); color: var(--accent-ink); }
+.fold summary .fold-link { font-size: 11.5px; font-weight: 600; color: var(--accent-ink); flex: 0 0 auto; }
+.fold[open] summary { border-bottom: 1px solid var(--line); border-radius: 12px 12px 0 0; }
+.fold[open] summary .fold-link::after { content: ""; }
+.fold-body { padding: 10px 12px 11px; }
+.fold-body p { margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--ink-2); }
+.fold-body p + p { margin-top: 6px; }
+.fold-body .facts { margin-top: 8px; gap: 5px; }
+.fold-body .facts li { font-size: 12px; line-height: 1.5; }
+.fold-body .facts .dot { margin-top: 6px; width: 4px; height: 4px; }
+.fold-body .fine { margin-top: 8px; }
+.fold-more { margin-top: 8px; }
+.fold-more[open] { padding-bottom: 8px; }
+.fold-more .profile-list { margin: 8px 10px 0; }
+.fold-disclaimer { margin-top: 8px; }
+.fold-disclaimer summary { font-size: 11.5px; font-weight: 500; color: var(--muted); min-height: 34px; }
+.cover .profiles { margin-top: 12px; padding-top: 12px; }
+.cover .profile-list { margin-top: 8px; }
+.cover .profile-row { padding: 3px; }
+.cover .profile-chip { min-height: 40px; }
+.cover .inline-form { margin-top: 6px; }
+.cover .inline-form input { height: 38px; }
+.cover .cta { margin-top: 12px; gap: 6px; }
+.cover .cta .btn-lg { min-height: 48px; }
+.cover .cta-hint { font-size: 11.5px; }
+.cover .resume { margin-top: 10px; padding: 10px 12px; }
+.cover .resume-hint { margin-bottom: 8px; }
+.cover .disclaimer { margin-top: 10px; padding: 8px 12px; font-size: 11.5px; }
+.cover .fold-disclaimer summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; gap: 6px; }
+.cover .fold-disclaimer summary > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cover .fold-disclaimer summary .fold-link { flex: 0 0 auto; }
+/* 展开态下的说明/声明内容给足间距 */
+.fold-body .fold-body { padding: 0; }
+.cover .title { margin-top: 10px; font-size: clamp(28px, 7.6vw, 34px); }
+.cover .lead { margin-top: 8px; font-size: 14px; line-height: 1.6; }
+.cover .meta { margin-top: 6px; font-size: 12px; }
+.cover .facts { margin-top: 0; }
+.cover .notice { margin-top: 10px; padding: 8px 10px; display: flex; align-items: flex-start; gap: 6px; font-size: 11.5px; line-height: 1.45; }
+.cover .history-line { margin-top: 6px; }
+.cover .sec-hint { font-size: 11.5px; }
+.cover .sec-head { gap: 2px; }
+.cover .sec-head h2 { font-size: 13px; }
+.cover .foot { display: none; }
+.cover .brand { font-size: 11.5px; }
+.cover .brand-mark { width: 24px; height: 24px; }
+
 </style>
 </head>
 <body>
@@ -839,6 +911,7 @@ window.MBTI_BANK_STATS = {"scenes":{"social":{"count":28,"dims":{"EI":7,"SN":7,"
     confirmDeleteId: null,
     copyFallback: null,
     copyStatus: '',
+    openMore: false,
     lastFocusKey: '',
     lastPhase: '',
     addSeq: 0,
@@ -2027,7 +2100,7 @@ window.MBTI_BANK_STATS = {"scenes":{"social":{"count":28,"dims":{"EI":7,"SN":7,"
   /* ---------- 渲染：封面 ---------- */
   function storageNoticeHTML() {
     if (!state.storage.notice) return '';
-    return '<div class="notice" role="status" data-testid="mbti-storage-notice">' + icon('info') + ' 当前环境不支持持久化：档案、进度与历史结果仅保存在本次会话中，刷新后会丢失。</div>';
+    return '<div class="notice" role="status" data-testid="mbti-storage-notice">' + icon('info') + '<span>当前环境不支持持久化，刷新后数据会丢失。</span></div>';
   }
   function profileMetaText(p) {
     if (p.id === state.activeId) {
@@ -2074,6 +2147,24 @@ window.MBTI_BANK_STATS = {"scenes":{"social":{"count":28,"dims":{"EI":7,"SN":7,"
       delBtn +
       '</div></div>';
   }
+  function visibleProfiles(resumable) {
+    // 封面只展开前 3 个档案（续答态 2 个，给继续按钮留出首屏空间）；当前档案在选中的位置保持原序，
+    // 正在重命名/删除确认的档案即使被折叠也临时提升进可见区；其余折叠进 details「更多档案」。
+    var limit = resumable ? 2 : 3;
+    var keep = [];
+    var add = function (id) {
+      if (!id || keep.length >= limit || keep.indexOf(id) >= 0) return;
+      if (!state.profiles.some(function (x) { return x.id === id; })) return;
+      keep.push(id);
+    };
+    add(state.activeId);
+    for (var i = 0; i < state.profiles.length && keep.length < limit; i += 1) add(state.profiles[i].id);
+    add(state.renameId);
+    add(state.confirmDeleteId);
+    var visible = state.profiles.filter(function (x) { return keep.indexOf(x.id) >= 0; });
+    var hidden = state.profiles.filter(function (x) { return keep.indexOf(x.id) < 0; });
+    return { visible: visible, hidden: hidden };
+  }
   function renderCover() {
     var p = activeProfile();
     var resumable = state.progress && resumableProgress(state.progress);
@@ -2091,22 +2182,44 @@ window.MBTI_BANK_STATS = {"scenes":{"social":{"count":28,"dims":{"EI":7,"SN":7,"
         '</div>';
     }
     var lastResult = state.history.length ? state.history[0] : null;
-    var profileError = '';
-    var rows = state.profiles.map(profileRowHTML).join('');
-    return '<div class="stage"><div class="card cover">' +
-      '<div class="brand"><span class="brand-mark">' + icon('logo') + '</span><span>FDE2E 小程序 · 人格探索</span></div>' +
-      '<h1 class="title">四场景 · 人格香水</h1>' +
-      '<p class="lead">像香水有前调、中调、后调：同一份性格，在社交场、工作与关系里、独处压力下，可能呈现不同的侧面。用四个场景的原创题目，画出你的融合人格与三层人格画像。</p>' +
-      '<p class="meta">共 ' + BASE_COUNT + ' 题（四场景各 ' + SCENE_QS.social.length + ' 题）· 预计 30–40 分钟（112+10）· 可随时退出并自动保存</p>' +
+    var split = visibleProfiles(resumable);
+    var rows = split.visible.map(profileRowHTML).join('');
+    var moreBlock = '';
+    if (split.hidden.length) {
+      moreBlock = '<details class="fold fold-more" data-testid="mbti-profile-more"' + (state.openMore ? ' open' : '') + '>' +
+        '<summary><span>更多档案（' + split.hidden.length + '）</span><span class="fold-link">展开</span></summary>' +
+        '<div class="profile-list" data-testid="mbti-profile-list-more" role="list">' + split.hidden.map(profileRowHTML).join('') + '</div>' +
+        '</details>';
+    }
+    var aboutBlock = '<details class="fold feed" data-testid="mbti-about">' +
+      '<summary><span>测试说明（约 30–40 分钟）</span><span class="fold-link">展开</span></summary>' +
+      '<div class="fold-body">' +
+      '<p>像香水有前调、中调、后调：同一份性格，在社交场、工作与关系里、独处压力下会呈现不同侧面。共 ' + BASE_COUNT + ' 题（四场景各 ' + SCENE_QS.social.length + ' 题），若四维方向不够清晰最多追加 ' + DEEP_COUNT + ' 道深挖题（AI 临场出题，失败或超时自动回退本地题库）。</p>' +
       '<ul class="facts">' +
-      '<li><span class="dot"></span><span>若四维方向不够清晰，最多追加 ' + DEEP_COUNT + ' 道深挖题（AI 临场出题，失败或超时自动回退本地题库）。</span></li>' +
       '<li><span class="dot"></span><span>结果包含：融合人格 + 前调 / 中调 / 后调三层人格 + 四场景差异 + 稀有度与稀缺度。</span></li>' +
       '<li><span class="dot"></span><span>每个档案独立保存进度、历史结果与已问题目；换人测试只需新建档案。</span></li>' +
+      '<li><span class="dot"></span><span>可随时退出并自动保存；每题选择后才能下一题，键盘 1–5 选择、Enter 下一题、← 上一题。</span></li>' +
       '</ul>' +
+      '<p class="fine">无外链 · 离线可运行 · 数据只保存在本机</p>' +
+      '</div>' +
+      '</details>';
+    var disclaimerBlock = '<details class="fold feed fold-disclaimer" data-testid="mbti-cover-disclaimer">' +
+      '<summary><span>非官方 MBTI 风格测试，仅供娱乐，非心理诊断</span><span class="fold-link">完整声明</span></summary>' +
+      '<div class="fold-body"><p>本测试为非官方 MBTI 风格趣味测试，不构成心理诊断、医疗或专业建议，仅供娱乐；题目、称号与文案均为原创，「MBTI」仅作风格说明，与 Myers-Briggs 相关机构及 16Personalities 无关联。</p></div>' +
+      '</details>';
+    return '<div class="stage"><div class="card cover">' +
+      '<div class="cover-head">' +
+      '<div class="brand"><span class="brand-mark">' + icon('logo') + '</span><span>FDE2E 小程序 · 人格探索</span></div>' +
+      '<h1 class="title">四场景 · 人格香水</h1>' +
+      '<p class="lead">用四个场景的 ' + BASE_COUNT + ' 道原创题，画出你的融合人格与三层人格画像。</p>' +
+      '<p class="meta">' + BASE_COUNT + ' 题 + 最多 ' + DEEP_COUNT + ' 道深挖 · 约 30–40 分钟 · 自动保存</p>' +
+      '</div>' +
+      aboutBlock +
       storageNoticeHTML() +
       '<section class="profiles" aria-labelledby="profiles-h">' +
-      '<div class="sec-head"><h2 id="profiles-h">测试档案</h2><p class="sec-hint">默认档案「我」；给家里小朋友或家人新建档案，进度与结果互不影响。</p></div>' +
+      '<div class="sec-head"><h2 id="profiles-h">测试档案</h2><p class="sec-hint">每档案独立保存进度与结果</p></div>' +
       '<div class="profile-list" data-testid="mbti-profile-list" role="list">' + rows + '</div>' +
+      moreBlock +
       '<form class="inline-form" data-form="add" data-testid="mbti-profile-add-form">' +
       '<input type="text" name="profileName" maxlength="16" placeholder="新档案名（如：妈妈、小宝）" data-testid="mbti-profile-input" aria-label="新档案名" autocomplete="off" />' +
       '<button type="submit" class="btn btn-soft btn-sm" data-testid="mbti-profile-add">' + icon('plus') + '新建</button>' +
@@ -2119,8 +2232,7 @@ window.MBTI_BANK_STATS = {"scenes":{"social":{"count":28,"dims":{"EI":7,"SN":7,"
       '<button type="button" class="btn ' + (resumable ? 'btn-ghost' : 'btn-primary') + ' btn-block btn-lg" data-action="start" data-testid="mbti-start">' + (resumable ? '重新开始测试' : '开始测试') + '</button>' +
       '<p class="cta-hint">' + (resumable ? '重新开始会清空当前档案的进行中进度，历史结果保留。' : '按当前档案开始作答；每题选择后按下一题，键盘 1–5 也可选择。') + '</p>' +
       '</div>' +
-      '<div class="disclaimer">本测试为非官方 MBTI 风格趣味测试，不构成心理诊断、医疗或专业建议，仅供娱乐；题目、称号与文案均为原创，「MBTI」仅作风格说明，与 Myers-Briggs 相关机构及 16Personalities 无关联。</div>' +
-      '<p class="foot">无外链 · 离线可运行 · 数据只保存在本机</p>' +
+      disclaimerBlock +
       '</div></div>';
   }
 
@@ -2347,6 +2459,7 @@ window.MBTI_BANK_STATS = {"scenes":{"social":{"count":28,"dims":{"EI":7,"SN":7,"
     else if (state.phase === 'result') html = renderResult();
     else html = renderCover();
     root.innerHTML = html;
+    state.openMore = false;
     afterRender();
   }
   function afterRender() {
@@ -2409,6 +2522,7 @@ window.MBTI_BANK_STATS = {"scenes":{"social":{"count":28,"dims":{"EI":7,"SN":7,"
     if (action === 'profile-rename-open') {
       state.renameId = el.getAttribute('data-id');
       state.confirmDeleteId = null;
+      state.openMore = true;
       render();
       var inp = document.querySelector('[data-testid="mbti-profile-rename-input"]');
       if (inp) { try { inp.focus(); inp.select(); } catch (e) { /* ignore */ } }
@@ -2418,6 +2532,7 @@ window.MBTI_BANK_STATS = {"scenes":{"social":{"count":28,"dims":{"EI":7,"SN":7,"
     if (action === 'profile-delete') {
       state.confirmDeleteId = el.getAttribute('data-id');
       state.renameId = null;
+      state.openMore = true;
       render();
       return;
     }
