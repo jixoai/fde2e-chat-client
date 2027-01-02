@@ -1,5 +1,5 @@
 /**
- * 内置 6 个预设小程序的图标（由液态玻璃图标生成器设计）。
+ * 内置 7 个预设小程序的图标（由液态玻璃图标生成器设计）。
  *
  * 主体分层来自 kubai duotone（`kubai-icons@0.38.0` MIT，每图标 2..7 个语义层）：
  * kubai 的淡色 tone 层（`back:true`，不保证是第 0 层）= 半透明玻璃板
@@ -59,6 +59,8 @@ export const PRESET_ICONS = {
   'dice-3d': makeIcon({"from": "#075985", "to": "#38BDF8", "angle": 135, "mesh": ["#2DD4BF", "#38BDF8", "#075985", "#818CF8", "#BAE6FD", "#1E3A8A", "#0369A1"], "meshDistortion": 0.62, "meshSwirl": 0.42, "meshGrainMixer": 0.1, "meshGrainOverlay": 0.04, "meshFrame": 2400}, 'dice'),
   /** 加法练习 · 3D — 计算器（橙黄玻璃）（kubai duotone: calculator） */
   'math-3d': makeIcon({"from": "#9A3412", "to": "#FBBF24", "angle": 140, "mesh": ["#9A3412", "#FBBF24", "#FEF3C7", "#7C2D12", "#EA580C", "#F472B6", "#0EA5E9"], "meshDistortion": 0.62, "meshSwirl": 0.42, "meshGrainMixer": 0.1, "meshGrainOverlay": 0.04, "meshFrame": 4000}, 'calculator'),
+  /** MBTI · 人格香水 — 香水瓶（靛紫玻璃）（kubai duotone: perfume） */
+  'mbti': makeIcon({"from": "#312E81", "to": "#A78BFA", "angle": 135, "mesh": ["#312E81", "#A78BFA", "#DDD6FE", "#4C1D95", "#6366F1", "#C084FC", "#22D3EE"], "meshDistortion": 0.62, "meshSwirl": 0.42, "meshGrainMixer": 0.1, "meshGrainOverlay": 0.04, "meshFrame": 2800}, 'perfume'),
 } as const satisfies Record<string, MiniAppIcon>
 
 /** 取预设图标（未知预设名返回 undefined） */

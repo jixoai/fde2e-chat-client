@@ -252,7 +252,7 @@ const mod2 = mod
     const def = glrender.defaultIconForName(name)
     assert.equal(validate.validateMiniAppIcon(def).ok, true, `默认图标合法（${name}）`)
   }
-  assert.equal(presets.MINI_APP_PRESETS.length, 6)
+  assert.equal(presets.MINI_APP_PRESETS.length, 7)
   for (const preset of presets.MINI_APP_PRESETS) {
     assert.equal(validate.validateMiniAppIcon(preset.icon).ok, true, `${preset.id} 预设图标合法`)
     assert.equal(preset.icon.layers[0]?.kind, 'background', `${preset.id} 图标背景层`)
@@ -461,9 +461,9 @@ const mod2 = mod
     assert.ok(!('html' in preset), `${preset.id} 元数据无 html 字段`)
     assert.ok(preset.icon, `${preset.id} 元数据带 icon`)
   }
-  assert.equal(presets.MINI_APP_PRESETS.length, 6)
+  assert.equal(presets.MINI_APP_PRESETS.length, 7)
   const ids = presets.MINI_APP_PRESETS.map((item) => item.id).sort()
-  assert.deepEqual(ids, ['dice-3d', 'doudizhu-3d', 'gomoku-3d', 'guandan-3d', 'math-3d', 'xiangqi-3d'])
+  assert.deepEqual(ids, ['dice-3d', 'doudizhu-3d', 'gomoku-3d', 'guandan-3d', 'math-3d', 'mbti', 'xiangqi-3d'])
   // 加载
   presets.__resetPresetCache()
   const diceHtml = await presets.loadPresetHtml('dice-3d')
@@ -477,8 +477,8 @@ const mod2 = mod
   assert.equal(diceHtml, source, 'loadPresetHtml 结果与源文件一致')
   // 未知 id
   await assert.rejects(() => presets.loadPresetHtml('unknown-preset'), (error) => error?.code === 'PRESET_NOT_FOUND')
-  // 预加载顺序（实际字节升序：math 74931 < dice 75289 < gomoku 133834 < doudizhu 229570 < guandan 255610 < xiangqi 1366183）
-  assert.deepEqual([...presets.PRESET_PRELOAD_ORDER], ['math-3d', 'dice-3d', 'gomoku-3d', 'doudizhu-3d', 'guandan-3d', 'xiangqi-3d'])
+  // 预加载顺序（实际字节升序：math 74931 < dice 75289 < gomoku 133834 < mbti 162267 < doudizhu 229570 < guandan 255610 < xiangqi 1366183）
+  assert.deepEqual([...presets.PRESET_PRELOAD_ORDER], ['math-3d', 'dice-3d', 'gomoku-3d', 'mbti', 'doudizhu-3d', 'guandan-3d', 'xiangqi-3d'])
   assert.equal(await presets.preloadPreset('dice-3d'), true)
   assert.equal(await presets.preloadPreset('unknown'), false)
   // preloadAllPresets（无 requestIdleCallback → setTimeout 分片；每片 1 个）

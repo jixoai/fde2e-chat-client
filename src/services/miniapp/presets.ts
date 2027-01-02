@@ -4,7 +4,7 @@
  * - 预设与用户导入走同一条 `importMiniAppFromText` 校验/注入/存储路径：同一内容哈希得到同一 id，
  *   已存在则复用记录并保留原有 meta（标题/语义动作）。
  * - HTML 不再内联在 `MINI_APP_PRESETS`：`loadPresetHtml(id)` 动态 import 独立 chunk（构建后
- *   `dist/static/js/async/` 6 个预设 chunk），内存缓存；`preloadAllPresets()` 在空闲时按体积升序
+ *   `dist/static/js/async/` 7 个预设 chunk），内存缓存；`preloadAllPresets()` 在空闲时按体积升序
  *   预取（dice → math → gomoku → doudizhu → guandan → xiangqi），不阻塞首屏。
  * - 未知 id 抛 `PRESET_NOT_FOUND`；动态 import 失败抛 `PRESET_LOAD_FAILED`（code 挂在 Error 上）。
  */
@@ -74,6 +74,13 @@ export const MINI_APP_PRESETS: readonly MiniAppPreset[] = [
     actionCount: 5,
     icon: PRESET_ICONS['math-3d'],
   },
+  {
+    id: 'mbti',
+    name: 'MBTI · 人格香水',
+    description: '四场景（社交/工作/居家/独处）112 题 + AI 深挖题：融合人格与前/中/后调三层画像、稀有度与多档案，约 30–40 分钟。',
+    actionCount: 13,
+    icon: PRESET_ICONS['mbti'],
+  },
 ]
 
 export const findMiniAppPreset = (id: string): MiniAppPreset | undefined =>
@@ -81,13 +88,14 @@ export const findMiniAppPreset = (id: string): MiniAppPreset | undefined =>
 
 /**
  * 预加载顺序（按实际 HTML 字节数升序）：
- * math-3d 74,931 < dice-3d 75,289 < gomoku-3d 133,834 < doudizhu-3d 229,570
+ * math-3d 74,931 < dice-3d 75,289 < gomoku-3d 133,834 < mbti 162,267 < doudizhu-3d 229,570
  * < guandan-3d 255,610 < xiangqi-3d 1,366,183
  */
 export const PRESET_PRELOAD_ORDER: readonly string[] = [
   'math-3d',
   'dice-3d',
   'gomoku-3d',
+  'mbti',
   'doudizhu-3d',
   'guandan-3d',
   'xiangqi-3d',
@@ -103,6 +111,7 @@ const loaders: Record<string, () => Promise<{ presetHtml: string }>> = {
   'doudizhu-3d': () => import(/* webpackChunkName: "preset-doudizhu-3d" */ './presetHtml/doudizhu-3d.js'),
   'guandan-3d': () => import(/* webpackChunkName: "preset-guandan-3d" */ './presetHtml/guandan-3d.js'),
   'xiangqi-3d': () => import(/* webpackChunkName: "preset-xiangqi-3d" */ './presetHtml/xiangqi-3d.js'),
+  'mbti': () => import(/* webpackChunkName: "preset-mbti" */ './presetHtml/mbti.js'),
 }
 
 /** 已加载的预设 HTML（缓存命中返回同步读取，供探针断言不重复 import） */

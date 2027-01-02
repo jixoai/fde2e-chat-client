@@ -1,5 +1,5 @@
 /**
- * 小程序桌面（iOS/Android 主屏风格）：网格图标 + 名称、搜索、导入、内置 6 预设区、
+ * 小程序桌面（iOS/Android 主屏风格）：网格图标 + 名称、搜索、导入、内置 7 预设区、
  * 我的小程序区（点击图标运行；hover/长按菜单：编辑图标/编辑元数据/删除）、空/加载/错误状态。
  *
  * 与面板标题栏/Dock 共用 `<AppIcon>`；testid 保留 `miniapp-presets` / `miniapp-preset-<id>` /

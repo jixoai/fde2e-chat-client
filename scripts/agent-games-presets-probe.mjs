@@ -79,11 +79,12 @@ const EXPECTED_COUNTS = {
   'guandan-3d': 8,
   'dice-3d': 4,
   'math-3d': 5,
+  'mbti': 13,
 }
 assert.deepEqual(
   presets.MINI_APP_PRESETS.map((item) => item.id).sort(),
   Object.keys(EXPECTED_COUNTS).sort(),
-  '6 个预设应精确保留'
+  '7 个预设应精确保留'
 )
 for (const item of presets.MINI_APP_PRESETS) {
   assert.ok(!('html' in item), `${item.id} 元数据不应内联 html（按需加载）`)
@@ -982,6 +983,7 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
         'guandan-3d': ['[data-testid="guandan-hint-button"]', '#settings-btn'],
         'dice-3d': ['#dock-roll', '#settings-btn'],
         'math-3d': ['[data-key="1"]', '[data-key="submit"]', '#settings-btn'],
+        'mbti': ['[data-testid="mbti-start"]'],
       }
       for (const vp of viewports) {
         const p = await browser.newPage({ viewport: { width: vp.width, height: vp.height }, deviceScaleFactor: 1, isMobile: vp.isMobile, hasTouch: vp.isMobile })
@@ -1029,7 +1031,7 @@ if (existsSync(PW_CORE) && existsSync(CHROME)) {
           await p.close()
         }
       }
-      console.log('OK portrait: 6 个预设 390×844/480×900 无溢出且关键控件在视口内')
+      console.log('OK portrait: 7 个预设 390×844/480×900 无溢出且关键控件在视口内')
     }
   } finally {
     if (browser) await browser.close()
