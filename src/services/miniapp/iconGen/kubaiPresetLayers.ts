@@ -1,5 +1,5 @@
 /**
- * 6 个内置预设用到的 kubai duotone 分层数据（由 scripts/gen-kubai-index.mjs 生成的 kubaiLayers.json 摘录；
+ * 7 个内置预设用到的 kubai duotone 分层数据（由 scripts/gen-kubai-index.mjs 生成的 kubaiLayers.json 摘录；
  * kubai-icons@0.38.0 MIT）。内联为 TS 常量避免 JSON import attribute 与首屏异步 chunk 依赖。
  * 其余 800+ duotone 图标仍按需动态 import kubaiLayers.json（见 kubai.ts）。
  */

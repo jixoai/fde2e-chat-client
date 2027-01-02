@@ -10,7 +10,7 @@
  * 5) storage v2：DB_VERSION===2；新鲜安装（严格模式 missing store 即抛错 → 必须 createObjectStore）；
  *    v1 库（apps + 旧记录）→ open v2 upgrade 旧记录保留；图标读写（updateMiniAppIcon/非法/不存在/写 png）；
  *    importMiniAppFromText options.icon（仅新建，已有自定义 icon 不被覆盖）；
- * 6) 默认图标（defaultIconForName）与预设图标（PRESET_ICONS 6 个）规格校验通过；
+ * 6) 默认图标（defaultIconForName）与预设图标（PRESET_ICONS 7 个）规格校验通过；
  * 7) 预设懒加载：元数据无 html、loadPresetHtml 与源一致/缓存命中/未知 id PRESET_NOT_FOUND、
  *    preloadPreset、preloadAllPresets（真实体积升序、分段、取消后可重试）；
  * 8) WebMCP 真执行 registry.executeTool：miniapp_set_icon / miniapp_generate_icon 校验（17 层/路径穿越/

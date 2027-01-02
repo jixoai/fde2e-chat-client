@@ -1,5 +1,5 @@
 /**
- * 6 个内置预设图标的视觉预览脚本（Chrome CDP + 真实 WebGL2/Canvas2D 渲染）：
+ * 7 个内置预设图标的视觉预览脚本（Chrome CDP + 真实 WebGL2/Canvas2D 渲染）：
  *   node scripts/icongen-preview.mjs
  *
  * 步骤：
@@ -9,7 +9,7 @@
  *    - 返回 data:image/png;base64；
  *    - 同 icon 二次渲染输出一致（确定性缓存）；
  *    - 四角像素 alpha=0（squircle 圆角裁切）、中心像素 alpha>0（不透明）、边缘内缩可见；
- * 4) 把 6 个 PNG 写入 /private/tmp/icon-gen-preview/<id>.png，并生成预览页截图
+ * 4) 把 7 个 PNG 写入 /private/tmp/icon-gen-preview/<id>.png，并生成预览页截图
  *    /private/tmp/icon-gen-preview/preview.png（6 图标 64/128/256 排布）；
  * 5) 释放 Chrome 与全部进程（finally 清理）。
  *
@@ -29,7 +29,7 @@ const previewDir = '/private/tmp/icon-gen-preview'
 const chromePath = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
 if (!existsSync(chromePath)) {
-  console.log('SKIP: Chrome 不存在，跳过 6 个预置图标预览（逻辑断言见 icongen-probe）')
+  console.log('SKIP: Chrome 不存在，跳过 7 个预置图标预览（逻辑断言见 icongen-probe）')
   process.exit(0)
 }
 

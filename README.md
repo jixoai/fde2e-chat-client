@@ -28,7 +28,7 @@ Fork changes:
   sending. The same picker lives in the composer row and can be hidden by Hive
   (`showModelSelector`).
 - Built-in single-file HTML mini-app presets (3D Xiangqi human-vs-AI, Gomoku, Dou Dizhu,
-  Guandan, dice, math) open from the mini-app panel; Settings → Mini-app debug panel is
+  Guandan, dice, math, MBTI personality-perfume test) open from the mini-app panel; Settings → Mini-app debug panel is
   off by default and, when enabled, adds an edge-docked floating ball that opens the debug
   drawer (tool/semantic/host-call/push-chat logs, manual tool calls, push-chat, reload).
 - Agent runtime: AI tools can manage local mini-apps (`miniapp_list/get/create/update/

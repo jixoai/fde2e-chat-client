@@ -522,7 +522,7 @@ const pass = (msg) => { lines.push('PASS ' + msg); console.log('PASS ' + msg); }
   assert.equal(socialEI.leftPct, 50, 'social EI 恰在中位：' + socialEI.leftPct);
   assert.ok(Math.abs(aloneEI.leftPct - 46) <= 1 || Math.abs(aloneEI.leftPct - 54) <= 1, 'alone EI 近中位：' + JSON.stringify(aloneEI));
   assert.deepEqual(r.switches.map((sw) => sw.dim), ['EI'], '2 个百分点越线也计切换型：' + r.switches.map((sw) => sw.dim).join(','));
-  assert.ok(r.explanation.some((p) => p.includes('50%')), '说明文案给出切换型阈值（50% 中位）');
+  assert.ok(r.explanation.some((p) => p.includes('越过 50% 中位即算')), '说明文案给出切换型阈值（越过 50% 中位即算）');
   assert.deepEqual(errors, []);
   pass('near-median switch: social EI 50/50 vs alone EI ~46/54 → exactly 1 switch (EI) + copy states 50% threshold');
   await ctx.close();
