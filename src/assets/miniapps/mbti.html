@@ -1,0 +1,2771 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#F3F2EE">
+<title>四场景 · 人格香水 · MBTI 风格测试</title>
+<meta name="description" content="四场景 × 人格香水：112 道原创四场景题 + AI 临场深挖，给出融合人格、前/中/后调三层人格、场景差异、稀有度与多档案记录。">
+<meta name="application-name" content="四场景 · 人格香水">
+<meta name="fde2e-app-id" content="html-6d0b00000001">
+<link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTYiIGZpbGw9IiM0NDU3QzgiLz48Y2lyY2xlIGN4PSIzMiIgY3k9IjMyIiByPSIxOSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjMuNSIvPjxwYXRoIGQ9Ik0zMiAxM3YzOE0xMyAzMmgzOCIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjMuNSIvPjxjaXJjbGUgY3g9IjMyIiBjeT0iMzIiIHI9IjUiIGZpbGw9IiNmZmYiLz48L3N2Zz4=">
+<style>
+:root {
+  color-scheme: light;
+  --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --bg: #F3F2EE;
+  --bg-grad:
+    radial-gradient(110% 70% at 50% 0%, #FBFAF6 0%, rgba(251, 250, 246, 0) 60%),
+    linear-gradient(180deg, #F4F3EF 0%, #ECEAE3 100%);
+  --card: #FFFFFF;
+  --card-soft: #F9F8F4;
+  --inset: #F2F1EC;
+  --ink: #1B1B19;
+  --ink-2: #3B3A36;
+  --muted: #67655E;
+  --faint: #8C897F;
+  --line: rgba(27, 27, 25, .10);
+  --line-strong: rgba(27, 27, 25, .20);
+  --accent: #4457C8;
+  --accent-strong: #2E3E9E;
+  --accent-soft: #EAEDFB;
+  --accent-line: #C2CAF1;
+  --accent-ink: #1E2B78;
+  --on-accent: #FFFFFF;
+  --track: #E7E5DE;
+  --track-soft: #F0EEE8;
+  --bar-fill: var(--accent);
+  --bar-rest: var(--track);
+  --tier-active-bg: var(--accent);
+  --tier-active-ink: var(--on-accent);
+  --tier-idle-bg: var(--track-soft);
+  --tier-idle-ink: var(--muted);
+  --shadow: 0 22px 64px rgba(27, 27, 25, .08), 0 2px 8px rgba(27, 27, 25, .04);
+  --danger: #B3412F;
+  --danger-soft: #FBEDEA;
+  --ok: #1F6B4F;
+  --ok-soft: #E6F4EE;
+  --focus: #2E3E9E;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #0F100F;
+    --bg-grad:
+      radial-gradient(110% 70% at 50% 0%, #1A1B19 0%, rgba(26, 27, 25, 0) 62%),
+      linear-gradient(180deg, #111211 0%, #0B0C0B 100%);
+    --card: #181917;
+    --card-soft: #1F211E;
+    --inset: #222420;
+    --ink: #F2F1EB;
+    --ink-2: #D8D6CD;
+    --muted: #A5A297;
+    --faint: #7F7C73;
+    --line: rgba(242, 241, 235, .10);
+    --line-strong: rgba(242, 241, 235, .22);
+    --accent: #97A6FF;
+    --accent-strong: #C6CEFF;
+    --accent-soft: rgba(151, 166, 255, .14);
+    --accent-line: rgba(151, 166, 255, .38);
+    --accent-ink: #DDE2FF;
+    --on-accent: #141833;
+    --track: #2C2E2A;
+    --track-soft: #232521;
+    --shadow: 0 28px 80px rgba(0, 0, 0, .55);
+    --danger: #F08C7C;
+    --danger-soft: rgba(240, 140, 124, .12);
+    --ok: #7FD3AF;
+    --ok-soft: rgba(127, 211, 175, .12);
+    --focus: #C6CEFF;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body {
+  min-height: 100dvh;
+  background: var(--bg);
+  background-image: var(--bg-grad);
+  background-attachment: fixed;
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 15px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+.stage {
+  min-height: 100dvh;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: max(14px, env(safe-area-inset-top)) 14px max(28px, env(safe-area-inset-bottom));
+}
+.card {
+  width: 100%;
+  max-width: 560px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  box-shadow: var(--shadow);
+  padding: 22px 20px 20px;
+}
+@media (min-width: 720px) {
+  .stage { padding-top: clamp(24px, 9vh, 110px); padding-left: 24px; padding-right: 24px; }
+  .card { padding: 32px 30px 28px; border-radius: 28px; }
+}
+h1, h2, h3, p, ul, ol { margin: 0; }
+button { font-family: inherit; font-size: inherit; color: inherit; }
+button, input, textarea { font-family: inherit; }
+.ico { display: inline-block; vertical-align: middle; flex: 0 0 auto; }
+
+/* ---------- shared controls ---------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 0 18px;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: .01em;
+  cursor: pointer;
+  transition: background-color .16s ease, border-color .16s ease, color .16s ease, transform .12s ease;
+  -webkit-tap-highlight-color: transparent;
+  text-align: center;
+}
+.btn:active:not(:disabled) { transform: translateY(1px); }
+.btn:disabled { opacity: .42; cursor: not-allowed; }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.btn-primary:hover:not(:disabled) { background: var(--accent-strong); border-color: var(--accent-strong); }
+.btn-ghost { background: transparent; border-color: var(--line-strong); color: var(--ink-2); }
+.btn-ghost:hover:not(:disabled) { border-color: var(--accent-line); color: var(--accent-ink); background: var(--accent-soft); }
+.btn-soft { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-ink); }
+.btn-block { width: 100%; }
+.btn-lg { min-height: 52px; font-size: 16px; border-radius: 16px; }
+.btn-sm { min-height: 36px; padding: 0 12px; font-size: 13px; border-radius: 10px; }
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.icon-btn:hover { background: var(--accent-soft); color: var(--accent-ink); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.fine { font-size: 12px; line-height: 1.55; color: var(--faint); }
+.disclaimer {
+  margin-top: 18px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--inset);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+}
+.badge-close {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  color: var(--accent-ink);
+  font-size: 10.5px;
+  font-weight: 600;
+  vertical-align: 1px;
+}
+.badge-switch {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .02em;
+}
+
+/* ---------- cover ---------- */
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .08em;
+}
+.brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  color: var(--accent);
+}
+.cover .title {
+  margin-top: 18px;
+  font-size: clamp(30px, 8vw, 38px);
+  font-weight: 750;
+  letter-spacing: -.02em;
+  line-height: 1.12;
+}
+.cover .lead {
+  margin-top: 12px;
+  font-size: 15.5px;
+  line-height: 1.7;
+  color: var(--ink-2);
+}
+.meta {
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.facts {
+  list-style: none;
+  margin: 16px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.facts li {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+.facts .dot {
+  margin-top: 7px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: 0 0 auto;
+}
+.profiles {
+  margin-top: 22px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.sec-head { display: flex; flex-direction: column; gap: 4px; }
+.sec-head h2 { font-size: 14px; font-weight: 700; letter-spacing: .02em; }
+.sec-hint { font-size: 12px; color: var(--muted); line-height: 1.5; }
+.profile-list { margin-top: 10px; display: grid; gap: 8px; }
+.profile-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--card-soft);
+  padding: 4px;
+}
+.profile-row.is-active {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+.profile-chip {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 44px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+.profile-row:not(.is-active) .profile-chip:hover { background: var(--track-soft); }
+.profile-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.profile-meta { font-size: 11.5px; color: var(--muted); flex: 0 0 auto; }
+.profile-row.is-active .profile-meta { color: var(--accent-ink); }
+.profile-actions { display: flex; align-items: center; gap: 2px; flex: 0 0 auto; }
+.profile-actions .icon-btn { min-width: 34px; padding: 0 8px; }
+.profile-actions .danger { color: var(--danger); }
+.profile-actions .danger:hover { background: var(--danger-soft); color: var(--danger); }
+.inline-form {
+  margin-top: 8px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.inline-form input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+  color: var(--ink);
+  font-size: 14px;
+}
+.inline-form input::placeholder { color: var(--faint); }
+.form-error { margin-top: 6px; font-size: 12px; color: var(--danger); }
+.profile-foot { margin-top: 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.notice {
+  margin-top: 16px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--inset);
+  border: 1px dashed var(--line-strong);
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.resume {
+  margin-top: 18px;
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--card-soft);
+  border: 1px solid var(--line);
+}
+.resume-hint { font-size: 12.5px; color: var(--muted); margin-bottom: 10px; }
+.cta { margin-top: 16px; display: grid; gap: 10px; }
+.cta-hint { font-size: 12px; color: var(--faint); text-align: center; line-height: 1.5; }
+.foot { margin-top: 16px; font-size: 11px; color: var(--faint); text-align: center; letter-spacing: .02em; }
+
+/* ---------- question ---------- */
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: -6px -6px 12px;
+}
+.topbar-title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .06em;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.topbar-profile {
+  font-size: 12px;
+  color: var(--faint);
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  padding-right: 6px;
+}
+.progress { margin-bottom: 14px; }
+.progress-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 7px; }
+.progress-label { font-size: 13px; font-weight: 600; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.progress-sub { font-size: 11.5px; color: var(--accent-ink); font-weight: 600; }
+.progress-track { height: 6px; border-radius: 999px; background: var(--track); overflow: hidden; }
+.progress-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width .25s ease; }
+.chip-row { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--track-soft);
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: .02em;
+}
+.chip-accent { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-ink); }
+.chip-note { font-size: 11.5px; color: var(--faint); }
+.stem {
+  font-size: clamp(20px, 5.6vw, 23px);
+  font-weight: 650;
+  line-height: 1.5;
+  letter-spacing: .005em;
+  color: var(--ink);
+  min-height: 2.9em;
+  outline: none;
+  scroll-margin-top: 16px;
+}
+.stem:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; border-radius: 6px; }
+.options { margin-top: 18px; display: grid; gap: 8px; }
+.opt {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--card-soft);
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .14s ease, background-color .14s ease, color .14s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.opt:hover { border-color: var(--accent-line); background: var(--accent-soft); }
+.opt-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
+}
+.opt-label { flex: 1 1 auto; }
+.opt.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 650;
+}
+.opt.is-selected .opt-key { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.keyhint { margin-top: 12px; font-size: 11.5px; color: var(--faint); text-align: center; }
+.nav { margin-top: 16px; display: flex; gap: 10px; }
+.nav .btn { flex: 1 1 0; }
+.nav .btn-ghost { flex: 0 0 38%; }
+
+/* ---------- deep prep ---------- */
+.prep { text-align: center; padding-top: 34px; padding-bottom: 28px; }
+.prep-mark {
+  width: 52px; height: 52px; margin: 0 auto 16px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 16px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  color: var(--accent);
+}
+.prep h2 { font-size: 21px; font-weight: 700; letter-spacing: -.01em; }
+.prep p { margin-top: 10px; font-size: 13.5px; line-height: 1.7; color: var(--ink-2); text-align: left; }
+.prep-status {
+  margin-top: 16px !important;
+  font-size: 12.5px !important;
+  color: var(--accent-ink) !important;
+  text-align: center !important;
+  font-weight: 600;
+}
+.prep-bar { margin: 12px 0 20px; height: 4px; border-radius: 999px; background: var(--track); overflow: hidden; }
+.prep-bar-fill { width: 40%; height: 100%; border-radius: 999px; background: var(--accent); animation: prepSlide 1.1s ease-in-out infinite alternate; }
+.prep .btn { width: 100%; }
+@keyframes prepSlide { from { transform: translateX(-20%); } to { transform: translateX(160%); } }
+
+/* ---------- result ---------- */
+.result { padding-top: 14px; }
+.result .topbar { margin-bottom: 4px; }
+.result-body { outline: none; }
+.eyebrow { font-size: 11.5px; font-weight: 650; letter-spacing: .1em; color: var(--muted); }
+.hero { padding: 4px 0 2px; }
+.type-line { margin-top: 4px; }
+.type-code {
+  display: inline-block;
+  font-size: clamp(46px, 14vw, 60px);
+  font-weight: 800;
+  letter-spacing: .1em;
+  line-height: 1.05;
+  color: var(--ink);
+}
+.type-title { margin-top: 2px; font-size: 19px; font-weight: 650; color: var(--accent-ink); }
+.type-line1 { margin-top: 8px; font-size: 14px; line-height: 1.65; color: var(--muted); }
+.sec { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
+.sec-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  color: var(--ink-2);
+}
+.sec-sub { font-size: 11.5px; font-weight: 500; letter-spacing: 0; color: var(--faint); }
+
+/* rarity */
+.rarity {
+  margin-top: 16px;
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--card-soft);
+  border: 1px solid var(--line);
+}
+.rarity-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+.rarity-kicker { font-size: 11.5px; font-weight: 650; letter-spacing: .08em; color: var(--muted); }
+.rarity-tier { font-size: 15px; font-weight: 700; color: var(--ink); }
+.rarity-tier em { font-style: normal; font-size: 11.5px; font-weight: 500; color: var(--muted); }
+.rarity-share { margin-left: auto; font-size: 12px; font-weight: 600; color: var(--accent-ink); font-variant-numeric: tabular-nums; }
+.tier-scale {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0 0;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 5px;
+}
+@media (min-width: 440px) {
+  .tier-scale { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.tier {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--tier-idle-bg);
+  color: var(--tier-idle-ink);
+  border: 1px solid transparent;
+  font-size: 11px;
+  line-height: 1.3;
+  min-width: 0;
+}
+.tier-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tier-range { font-size: 10px; opacity: .85; flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.tier.is-active {
+  background: var(--tier-active-bg);
+  color: var(--tier-active-ink);
+  border-color: var(--tier-active-bg);
+}
+.rarity .fine { margin-top: 9px; }
+
+/* dimension bars */
+.dims { margin-top: 16px; display: grid; gap: 13px; }
+.dim-row { display: grid; gap: 6px; }
+.dim-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.dim-side { display: inline-flex; align-items: baseline; gap: 5px; min-width: 64px; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12.5px; }
+.dim-side b { font-size: 15px; font-weight: 750; color: var(--muted); }
+.dim-side.right { justify-content: flex-end; }
+.dim-side.is-strong { color: var(--accent-ink); }
+.dim-side.is-strong b { color: var(--accent-ink); }
+.dim-name { font-size: 11.5px; color: var(--faint); text-align: center; white-space: nowrap; }
+.dim-bar {
+  display: flex;
+  height: 9px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bar-rest);
+  gap: 2px;
+}
+.dim-fill { height: 100%; background: var(--bar-fill); border-radius: 999px 0 0 999px; transition: width .4s ease; }
+.dim-rest { height: 100%; background: var(--bar-rest); border-radius: 0 999px 999px 0; }
+
+/* description */
+.desc { margin-top: 10px; display: grid; gap: 8px; }
+.desc p { font-size: 14px; line-height: 1.75; color: var(--ink-2); }
+.two-col { margin-top: 14px; display: grid; gap: 10px; }
+@media (min-width: 520px) { .two-col { grid-template-columns: 1fr 1fr; } }
+.list-card {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--card-soft);
+  border: 1px solid var(--line);
+}
+.list-card h3 { font-size: 12px; font-weight: 700; letter-spacing: .04em; color: var(--accent-ink); }
+.list-card ul { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.list-card li {
+  position: relative;
+  padding-left: 14px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+.list-card li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 8px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* scenes */
+.scene-grid { margin-top: 12px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.scene-card {
+  padding: 10px 11px;
+  border-radius: 14px;
+  background: var(--card-soft);
+  border: 1px solid var(--line);
+  min-width: 0;
+}
+.scene-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.scene-name { font-size: 12.5px; font-weight: 650; color: var(--ink); }
+.scene-tag { font-size: 10.5px; color: var(--faint); }
+.scene-type { margin-top: 4px; font-size: 20px; font-weight: 800; letter-spacing: .08em; color: var(--accent-ink); }
+.scene-dims { margin-top: 6px; display: grid; gap: 3px; }
+.sd { display: flex; align-items: baseline; gap: 3px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sd b { font-weight: 700; }
+.sd .on-left { color: var(--accent-ink); }
+.sd .on-right { color: var(--ink-2); }
+.switches { margin-top: 12px; display: grid; gap: 8px; }
+.switch-item {
+  padding: 11px 13px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+}
+.switch-item .badge-switch { margin-right: 6px; }
+.switch-dim { font-size: 12.5px; font-weight: 700; color: var(--accent-ink); }
+.switch-letters { margin-left: 6px; font-size: 11.5px; color: var(--accent-ink); font-variant-numeric: tabular-nums; }
+.switch-text { margin-top: 6px; font-size: 12.5px; line-height: 1.65; color: var(--ink-2); }
+.scene-none { margin-top: 10px; font-size: 12.5px; color: var(--muted); line-height: 1.6; }
+
+/* layers */
+.layer-list { margin-top: 12px; display: grid; gap: 10px; }
+.layer-card {
+  padding: 13px 14px;
+  border-radius: 16px;
+  background: var(--card-soft);
+  border: 1px solid var(--line);
+}
+.layer-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.layer-label { font-size: 11.5px; font-weight: 700; letter-spacing: .05em; color: var(--accent-ink); }
+.layer-rarity { font-size: 11px; color: var(--faint); }
+.layer-type-row { margin-top: 3px; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.layer-type { font-size: 25px; font-weight: 800; letter-spacing: .09em; color: var(--ink); }
+.layer-title { font-size: 13.5px; font-weight: 650; color: var(--ink-2); }
+.layer-hint { margin-top: 2px; font-size: 12px; line-height: 1.55; color: var(--muted); }
+.mdims { margin-top: 9px; display: grid; gap: 5px; }
+.mdim { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.mdim-label { flex: 0 0 62px; text-align: left; white-space: nowrap; }
+.mdim-label b { color: var(--ink-2); font-weight: 700; }
+.mdim-label.right { text-align: right; }
+.mdim-track { flex: 1 1 auto; height: 6px; border-radius: 999px; background: var(--bar-rest); overflow: hidden; }
+.mdim-fill { display: block; height: 100%; border-radius: 999px; background: var(--bar-fill); }
+
+/* scarcity */
+.scarcity-box {
+  margin-top: 12px;
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--card-soft);
+  border: 1px solid var(--line);
+}
+.scarcity-score { flex: 0 0 auto; display: flex; align-items: baseline; gap: 3px; color: var(--accent-ink); }
+.score-num { font-size: 40px; font-weight: 800; letter-spacing: -.02em; line-height: 1; font-variant-numeric: tabular-nums; }
+.score-max { font-size: 12px; color: var(--muted); }
+.scarcity-info { min-width: 0; }
+.scarcity-tier { font-size: 14px; font-weight: 700; color: var(--ink); }
+.scarcity-info .fine { margin-top: 4px; }
+
+.deep-info { margin-top: 14px; font-size: 12px; color: var(--muted); line-height: 1.6; }
+.history-line { margin-top: 6px; font-size: 11.5px; color: var(--faint); }
+.result-actions { margin-top: 18px; display: grid; gap: 8px; }
+.copy-status { margin-top: 10px; min-height: 18px; font-size: 12px; color: var(--accent-ink); text-align: center; }
+.copy-fallback-wrap { margin-top: 10px; }
+.copy-fallback {
+  width: 100%;
+  min-height: 150px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--card-soft);
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+/* motion */
+.card { animation: cardIn .26s ease; }
+@keyframes cardIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.opt, .btn, .dim-fill, .progress-fill { transition-duration: .16s; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .001ms !important;
+    scroll-behavior: auto !important;
+  }
+  .prep-bar-fill { animation: none !important; width: 100%; }
+}
+
+/* narrow tweaks */
+@media (max-width: 368px) {
+  .card { padding: 18px 14px 16px; }
+  .tier-scale { grid-template-columns: 1fr; }
+  .mdim-label { flex-basis: 56px; }
+}
+
+/* ---------- additions ---------- */
+.dim-close { margin-top: 2px; text-align: center; }
+.close-note {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--inset);
+  border: 1px solid var(--line);
+}
+.sd-sep { opacity: .5; }
+.mdim-label.is-on { color: var(--accent-ink); }
+.mdim-label.is-on b { color: var(--accent-ink); }
+.profile-actions .btn-sm { min-height: 32px; padding: 0 10px; }
+.profile-actions .danger { color: var(--danger); border-color: var(--danger); }
+.profile-actions .danger:hover { background: var(--danger-soft); }
+.profile-actions { flex-wrap: wrap; justify-content: flex-end; }
+
+</style>
+</head>
+<body>
+<div id="root"><div class="stage"><div class="card"><p>正在载入…</p></div></div></div>
+<script>
+window.BANK = {"questions":[{"id":"s01","text":"朋友生日聚会上，你很快就能和刚认识的人聊成一片，还顺手攒下几个新联系方式。","dim":"EI","pole":"E","reverse":false,"scene":"social"},{"id":"s02","text":"听完朋友讲一件小事，你会自动联想到更大的画面，甚至帮对方看到隐藏的可能。","dim":"SN","pole":"N","reverse":false,"scene":"social"},{"id":"s03","text":"朋友向你吐槽矛盾，你会先问清前因后果，再指出他哪里可以换个做法。","dim":"TF","pole":"T","reverse":false,"scene":"social"},{"id":"s04","text":"朋友约周末，你更习惯提前几天定好时间地点，大家好安排。","dim":"JP","pole":"P","reverse":true,"scene":"social"},{"id":"s05","text":"排队等位时，你会和旁边的陌生人自然地搭话，甚至交换推荐的小店。","dim":"EI","pole":"I","reverse":true,"scene":"social"},{"id":"s06","text":"新认识一个人，你更先捕捉到他的气质和给人的整体感觉，而不是具体履历。","dim":"SN","pole":"S","reverse":true,"scene":"social"},{"id":"s07","text":"朋友做了明显不划算的决定，你会直接说出你的判断，哪怕气氛会冷一下。","dim":"TF","pole":"F","reverse":true,"scene":"social"},{"id":"s08","text":"说走就走的旅行最对你胃口，行程到了当地再决定。","dim":"JP","pole":"J","reverse":true,"scene":"social"},{"id":"s09","text":"热闹的饭局结束后，你更想独自走一段路回家，让脑子慢慢静下来。","dim":"EI","pole":"I","reverse":false,"scene":"social"},{"id":"s10","text":"朋友推荐餐厅，你会先看距离、人均、招牌菜和排队时间，再做决定。","dim":"SN","pole":"S","reverse":false,"scene":"social"},{"id":"s11","text":"聚会里有人被冷落，你会很自然地走过去把他拉进话题。","dim":"TF","pole":"F","reverse":false,"scene":"social"},{"id":"s12","text":"组织聚会时，你会提前把流程和分工写清楚，连谁买单都事先说好。","dim":"JP","pole":"P","reverse":true,"scene":"social"},{"id":"s13","text":"聚会里你更常坐在熟悉的朋友旁边，人数一多就自动切换成倾听模式。","dim":"EI","pole":"E","reverse":true,"scene":"social"},{"id":"s14","text":"聚会里你能把谁说了什么、点了哪道菜记得清清楚楚，回头复述得像回放。","dim":"SN","pole":"S","reverse":false,"scene":"social"},{"id":"s15","text":"在群里讨论有分歧的话题，你更在意谁说的事实更站得住脚。","dim":"TF","pole":"F","reverse":true,"scene":"social"},{"id":"s16","text":"朋友临时喊你出门，你能在十分钟内收拾好自己，欣然赴约。","dim":"JP","pole":"P","reverse":false,"scene":"social"},{"id":"s17","text":"群里有人提议周末组局，你往往是第一个响应并主动建群的人。","dim":"EI","pole":"E","reverse":false,"scene":"social"},{"id":"s18","text":"闲聊时，你常抛出一个脑洞问题，让原本平常的话题拐进意想不到的方向。","dim":"SN","pole":"S","reverse":true,"scene":"social"},{"id":"s19","text":"朋友深夜发来一大段情绪，你还没看完就先想着怎么陪他度过这一晚。","dim":"TF","pole":"T","reverse":true,"scene":"social"},{"id":"s20","text":"旅行中遇到更有意思的小巷，你会立刻改掉原本的路线去探索。","dim":"JP","pole":"J","reverse":true,"scene":"social"},{"id":"s21","text":"在陌生人较多的活动上，你会主动把冷场的话题接起来，让气氛松一松。","dim":"EI","pole":"I","reverse":true,"scene":"social"},{"id":"s22","text":"约人见面，你会把时间、地点、交通路线和备选方案一次确认到位。","dim":"SN","pole":"N","reverse":true,"scene":"social"},{"id":"s23","text":"有人转来一条耸动的消息，你会先去核实来源，再决定要不要跟着转。","dim":"TF","pole":"T","reverse":false,"scene":"social"},{"id":"s24","text":"收到请柬后，你会第一时间回复是否参加，并把它记进日历。","dim":"JP","pole":"J","reverse":false,"scene":"social"},{"id":"s25","text":"认识新朋友时，你更喜欢一对一深聊，一群人七嘴八舌反而让你累。","dim":"EI","pole":"I","reverse":false,"scene":"social"},{"id":"s26","text":"朋友讲起未来打算，你很快能听出他真正想要的是一种什么样的生活。","dim":"SN","pole":"N","reverse":false,"scene":"social"},{"id":"s27","text":"组织聚会时，你最在意的是每个人都玩得尽兴，哪怕流程有点乱。","dim":"TF","pole":"F","reverse":false,"scene":"social"},{"id":"s28","text":"朋友之间约好的时间，你通常会提前十分钟到，顺便看看周围环境。","dim":"JP","pole":"J","reverse":false,"scene":"social"},{"id":"w01","text":"周一早会前，你已经和三位同事聊完周末，才想起会议还没开始。","dim":"EI","pole":"E","reverse":false,"scene":"work"},{"id":"w02","text":"接到新项目时，你会先想它三年后能变出什么形态，再倒推第一步怎么走。","dim":"SN","pole":"N","reverse":false,"scene":"work"},{"id":"w03","text":"下属交来一份有明显漏洞的方案，你会先直说问题在哪，再谈怎么补救。","dim":"TF","pole":"T","reverse":false,"scene":"work"},{"id":"w04","text":"项目启动当天，你会先把里程碑和截止日期填进日历，再动手做事。","dim":"JP","pole":"J","reverse":false,"scene":"work"},{"id":"w05","text":"茶水间碰到同事，你会顺口聊上几句近况，而不是点个头就回工位。","dim":"EI","pole":"I","reverse":true,"scene":"work"},{"id":"w06","text":"同事汇报一堆细碎数据时，你更容易记住其中暗含的趋势，而不是某个具体数字。","dim":"SN","pole":"S","reverse":true,"scene":"work"},{"id":"w07","text":"评估供应商时，你更看重对方的报价和交付条款，而不是合作起来是否投缘。","dim":"TF","pole":"F","reverse":true,"scene":"work"},{"id":"w08","text":"计划赶不上变化时，你会笑着说「先做着看」，边做边调整路线。","dim":"JP","pole":"J","reverse":true,"scene":"work"},{"id":"w09","text":"连续三小时没人打扰的独立任务，是你的效率黄金档。","dim":"EI","pole":"I","reverse":false,"scene":"work"},{"id":"w10","text":"写操作手册时，你习惯把每个步骤拆到新人照着做也不会出错。","dim":"SN","pole":"S","reverse":false,"scene":"work"},{"id":"w11","text":"组里有人情绪明显低落时，你会先放下手头报表，问一句「还好吗」。","dim":"TF","pole":"F","reverse":false,"scene":"work"},{"id":"w12","text":"出差报销单你会在截止前几天就整理好，而不是攒到最后一晚。","dim":"JP","pole":"J","reverse":false,"scene":"work"},{"id":"w13","text":"协作群消息响个不停时，你会先把群设为免打扰，攒到整块时间再集中回复。","dim":"EI","pole":"E","reverse":true,"scene":"work"},{"id":"w14","text":"排期时你更相信过往项目的数据和工时记录，而不是拍脑袋的直觉。","dim":"SN","pole":"S","reverse":false,"scene":"work"},{"id":"w15","text":"绩效面谈里，你宁愿把差距摊开讲清楚，也不想用模糊的好话让对方误会。","dim":"TF","pole":"T","reverse":false,"scene":"work"},{"id":"w16","text":"开会前十分钟你才发现议程变了，也能临场重新组织思路，不慌。","dim":"JP","pole":"P","reverse":false,"scene":"work"},{"id":"w17","text":"客户临时来访，需要有人先出来寒暄暖场，你通常会自然接住这个角色。","dim":"EI","pole":"E","reverse":false,"scene":"work"},{"id":"w18","text":"产品评审里，你最常追问的是「这对用户意味着什么」，而不是「这一栏间距对不对」。","dim":"SN","pole":"S","reverse":true,"scene":"work"},{"id":"w19","text":"裁掉一个项目时，你最在意的是团队成员的感受与后续安排，而不是账面数字本身。","dim":"TF","pole":"T","reverse":true,"scene":"work"},{"id":"w20","text":"桌面和浏览器标签常常开得满满当当，但你能凭记忆找回需要的任务。","dim":"JP","pole":"P","reverse":false,"scene":"work"},{"id":"w21","text":"头脑风暴时，你常是第一个把想法说出口的人，而不是会后往群里发长文。","dim":"EI","pole":"I","reverse":true,"scene":"work"},{"id":"w22","text":"你桌上的项目便签总是按截止日期和具体待办排列，很少写抽象口号。","dim":"SN","pole":"N","reverse":true,"scene":"work"},{"id":"w23","text":"争论方案时，你常说「先看证据」，而不是「先看大家舒不舒服」。","dim":"TF","pole":"F","reverse":true,"scene":"work"},{"id":"w24","text":"每周五下班前，你习惯把下周的待办清单排好序，才安心过周末。","dim":"JP","pole":"J","reverse":false,"scene":"work"},{"id":"w25","text":"一整天远程办公不开摄像头、只靠文档异步推进，你反而觉得更自在。","dim":"EI","pole":"I","reverse":false,"scene":"work"},{"id":"w26","text":"面对一份还没成形的草图，你能自动补全它完整使用起来的样子。","dim":"SN","pole":"N","reverse":false,"scene":"work"},{"id":"w27","text":"同事请你帮忙看代码，你通常会先留意对方最近是不是在赶工，再提修改意见。","dim":"TF","pole":"F","reverse":false,"scene":"work"},{"id":"w28","text":"选供应商时你会先列一张评分表逐项打分，再下结论。","dim":"JP","pole":"P","reverse":true,"scene":"work"},{"id":"h01","text":"周末家里来客人，你忙前忙后招呼，散场后才发现自己一口水都没顾上喝。","dim":"EI","pole":"E","reverse":false,"scene":"home"},{"id":"h02","text":"布置客厅时，你会先想象一家人生活在这个空间里的画面，再决定买什么家具。","dim":"SN","pole":"N","reverse":false,"scene":"home"},{"id":"h03","text":"家人因为小事争执，你会先把事实和各自道理摆清楚，再谈和好。","dim":"TF","pole":"T","reverse":false,"scene":"home"},{"id":"h04","text":"采购前，你会先写好购物清单，从超市第一排按顺序拿齐。","dim":"JP","pole":"P","reverse":true,"scene":"home"},{"id":"h05","text":"邻居在楼道里遇见你，你会主动聊起最近小区的新鲜事。","dim":"EI","pole":"I","reverse":true,"scene":"home"},{"id":"h06","text":"逛家居店时，一件小摆件能让你联想到整个房间的风格故事。","dim":"SN","pole":"S","reverse":true,"scene":"home"},{"id":"h07","text":"伴侣抱怨工作委屈时，你的第一反应是帮他列出解决办法，而不是先抱抱他。","dim":"TF","pole":"F","reverse":true,"scene":"home"},{"id":"h08","text":"周末起床后，你常常临时决定今天是出门还是宅家，计划留着中午再说。","dim":"JP","pole":"J","reverse":true,"scene":"home"},{"id":"h09","text":"家务做完后，你最享受的是窝在沙发上，谁也别来打扰的那段安静。","dim":"EI","pole":"I","reverse":false,"scene":"home"},{"id":"h10","text":"买家电前，你会把尺寸、功率、耗材成本逐项列出来比对。","dim":"SN","pole":"S","reverse":false,"scene":"home"},{"id":"h11","text":"家庭群里有人发来长辈近况，你总会先回一句暖心的话，再继续忙。","dim":"TF","pole":"F","reverse":false,"scene":"home"},{"id":"h12","text":"换季时，你会把衣柜按季节整理好，连抽屉里的袜子都有固定位置。","dim":"JP","pole":"P","reverse":true,"scene":"home"},{"id":"h13","text":"家庭聚会时，你宁愿在厨房帮忙备菜，也不想站在客厅中心招呼所有人。","dim":"EI","pole":"E","reverse":true,"scene":"home"},{"id":"h14","text":"你家的收纳盒都贴着标签，连备用灯泡放在哪一格都一清二楚。","dim":"SN","pole":"S","reverse":false,"scene":"home"},{"id":"h15","text":"商量假期去哪玩，你更关注预算、路程和天气数据，而不是谁更想去哪。","dim":"TF","pole":"F","reverse":true,"scene":"home"},{"id":"h16","text":"朋友临时说来家里吃饭，你能用冰箱里现有的东西随手拼出一桌。","dim":"JP","pole":"P","reverse":false,"scene":"home"},{"id":"h17","text":"孩子学校办活动需要家长志愿者，你比孩子还积极，现场总能找到熟人聊天。","dim":"EI","pole":"E","reverse":false,"scene":"home"},{"id":"h18","text":"看到一段空墙，你脑子里会先蹦出好几种让它变好看的点子。","dim":"SN","pole":"S","reverse":true,"scene":"home"},{"id":"h19","text":"亲戚请你评理时，你往往会先顾着各方的面子和情绪，而不是急着判谁对谁错。","dim":"TF","pole":"T","reverse":true,"scene":"home"},{"id":"h20","text":"你的旅行攻略只写到机场怎么走，剩下的到了当地再随缘决定。","dim":"JP","pole":"P","reverse":false,"scene":"home"},{"id":"h21","text":"家里装修要跟师傅沟通，你三言两语就能把气氛聊热，顺便把细节敲定。","dim":"EI","pole":"I","reverse":true,"scene":"home"},{"id":"h22","text":"家里东西坏掉时，你会先按说明书一步步排查，再决定要不要报修。","dim":"SN","pole":"N","reverse":true,"scene":"home"},{"id":"h23","text":"孩子想要新玩具，你会先讲清楚「为什么现在不买」的理由，而不是先安抚哭闹。","dim":"TF","pole":"T","reverse":false,"scene":"home"},{"id":"h24","text":"每月水电物业账单，你会在到期前几天就处理掉，从不拖到催缴。","dim":"JP","pole":"J","reverse":false,"scene":"home"},{"id":"h25","text":"和伴侣在家过周末，你们各占一个角落安静看书，对你来说这就是最舒服的相处。","dim":"EI","pole":"I","reverse":false,"scene":"home"},{"id":"h26","text":"给阳台添绿植时，你更在意它和整体氛围搭不搭，而不是具体品种好不好养。","dim":"SN","pole":"N","reverse":false,"scene":"home"},{"id":"h27","text":"装修超支时，你最担心的是家人因为钱的事心里不痛快。","dim":"TF","pole":"F","reverse":false,"scene":"home"},{"id":"h28","text":"家里要添大件，你会先做好预算和时间表，再下单。","dim":"JP","pole":"J","reverse":false,"scene":"home"},{"id":"a01","text":"独处一整个下午后，你会突然很想找个人吃饭，把攒下的话倒一倒。","dim":"EI","pole":"E","reverse":false,"scene":"alone"},{"id":"a02","text":"一个人发呆时，你常常顺着一个念头想到很远的地方，回过神已经过了半小时。","dim":"SN","pole":"N","reverse":false,"scene":"alone"},{"id":"a03","text":"回顾一天的失误，你会先分析哪一步的决策出了问题，再想情绪怎么平复。","dim":"TF","pole":"T","reverse":false,"scene":"alone"},{"id":"a04","text":"独处的周末，你也会给自己列一份想做的小清单，完成一项划掉一项。","dim":"JP","pole":"P","reverse":true,"scene":"alone"},{"id":"a05","text":"一个人待久了，你会主动给朋友发消息，甚至约人出门走走。","dim":"EI","pole":"I","reverse":true,"scene":"alone"},{"id":"a06","text":"听一首歌时，你更容易被它勾出的画面和回忆打动，而不是歌词字面写了什么。","dim":"SN","pole":"S","reverse":true,"scene":"alone"},{"id":"a07","text":"一个人冷静下来时，你会把困扰自己的事列成优缺点，逼自己做个理性决定。","dim":"TF","pole":"F","reverse":true,"scene":"alone"},{"id":"a08","text":"一个人在家时，你常常想到什么就做什么，打扫到一半又去翻书。","dim":"JP","pole":"J","reverse":true,"scene":"alone"},{"id":"a09","text":"周末推掉所有邀约，一个人整理房间、听点声音，你觉得这是必要的充电。","dim":"EI","pole":"I","reverse":false,"scene":"alone"},{"id":"a10","text":"一个人在家时，你会注意房间里的声音、光线和气味，哪不舒服就立刻调整。","dim":"SN","pole":"S","reverse":false,"scene":"alone"},{"id":"a11","text":"深夜回想白天朋友的那句话，你会反复琢磨对方是不是受了委屈。","dim":"TF","pole":"F","reverse":false,"scene":"alone"},{"id":"a12","text":"给房间做大扫除，你会分区推进，按顺序一间一间搞定。","dim":"JP","pole":"P","reverse":true,"scene":"alone"},{"id":"a13","text":"深夜独处时，你脑子里会冒出一连串想法，却不太想马上找人分享。","dim":"EI","pole":"E","reverse":true,"scene":"alone"},{"id":"a14","text":"整理房间时，你会把每样东西放回固定位置，顺手整理出一个干净利落的桌面。","dim":"SN","pole":"S","reverse":false,"scene":"alone"},{"id":"a15","text":"面对一个很难的选择，你独处时会假设几种结果逐一推演，而不是跟随心的偏向。","dim":"TF","pole":"F","reverse":true,"scene":"alone"},{"id":"a16","text":"一个人的夜晚，你能随意切换电影、游戏和发呆，不太在意时间表。","dim":"JP","pole":"P","reverse":false,"scene":"alone"},{"id":"a17","text":"独自旅行时，你会很快在青旅或咖啡馆认识新朋友，一起拼车拼饭。","dim":"EI","pole":"E","reverse":false,"scene":"alone"},{"id":"a18","text":"半夜醒来，你会突然想通一个困扰很久的问题，或者对人生冒出新的设想。","dim":"SN","pole":"S","reverse":true,"scene":"alone"},{"id":"a19","text":"压力很大时，你更能安慰到自己的方式，是允许自己难过一会儿，而不是逼自己立刻振作。","dim":"TF","pole":"T","reverse":true,"scene":"alone"},{"id":"a20","text":"你给自己定的存钱或健身计划，常常因为一时兴起改来改去。","dim":"JP","pole":"J","reverse":true,"scene":"alone"},{"id":"a21","text":"心情低落时，比起一个人窝着，你更想找朋友聊到深夜。","dim":"EI","pole":"I","reverse":true,"scene":"alone"},{"id":"a22","text":"一个人做饭时，你会认真按步骤来，火候和调味都尽量稳定复现。","dim":"SN","pole":"N","reverse":true,"scene":"alone"},{"id":"a23","text":"看到一条触动自己的新闻，你会先想这事背后的原因和责任，再决定自己的态度。","dim":"TF","pole":"T","reverse":false,"scene":"alone"},{"id":"a24","text":"即使没人监督，你的作息和日常习惯也保持得比较稳定。","dim":"JP","pole":"J","reverse":false,"scene":"alone"},{"id":"a25","text":"一个人吃饭、看电影、逛展，对你来说不是凑合，而是享受。","dim":"EI","pole":"I","reverse":false,"scene":"alone"},{"id":"a26","text":"独处时，你更常想的是「以后我想成为什么样的人」这类长远问题。","dim":"SN","pole":"N","reverse":false,"scene":"alone"},{"id":"a27","text":"一个人走路时，你会不自觉地替别人设想心情，甚至替陌生人感到开心或难过。","dim":"TF","pole":"F","reverse":false,"scene":"alone"},{"id":"a28","text":"一个人旅行前，你会把行程、住宿和预算提前安排妥当才安心。","dim":"JP","pole":"J","reverse":false,"scene":"alone"}],"deep":{"EI":[{"id":"d01","text":"聚会里你通常是那个主动介绍彼此认识的人。","dim":"EI","pole":"E","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d02","text":"一个人待着的时候，你反而更能想清楚事情。","dim":"EI","pole":"E","reverse":true,"scene":"deep","source":"local-deep"},{"id":"d03","text":"需要有人出来活跃气氛时，你会自然地站出来。","dim":"EI","pole":"I","reverse":true,"scene":"deep","source":"local-deep"},{"id":"d04","text":"长时间和很多人待在一起，会让你明显感到疲惫。","dim":"EI","pole":"I","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d05","text":"你很容易在排队或等车时和旁边的陌生人聊起来。","dim":"EI","pole":"E","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d06","text":"你更愿意把想法写成文字，而不是当场说给别人听。","dim":"EI","pole":"E","reverse":true,"scene":"deep","source":"local-deep"},{"id":"d07","text":"听到有趣的消息，你会忍不住立刻找人分享。","dim":"EI","pole":"E","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d08","text":"在热闹的饭局上，你常常自动切换成安静观察的那一个。","dim":"EI","pole":"I","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d09","text":"你享受成为一群人注意力的焦点。","dim":"EI","pole":"I","reverse":true,"scene":"deep","source":"local-deep"},{"id":"d10","text":"遇到烦心事，你会先自己消化一阵，再决定要不要说。","dim":"EI","pole":"E","reverse":true,"scene":"deep","source":"local-deep"},{"id":"d11","text":"周末没人约你出门，你会主动去联系朋友。","dim":"EI","pole":"E","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d12","text":"你更喜欢小范围深聊，而不是人多热闹的场合。","dim":"EI","pole":"I","reverse":false,"scene":"deep","source":"local-deep"}],"SN":[{"id":"d13","text":"看到一件事，你常会联想到它背后更大的图景。","dim":"SN","pole":"S","reverse":true,"scene":"deep","source":"local-deep"},{"id":"d14","text":"你更相信亲眼看到、亲手验证过的事实。","dim":"SN","pole":"S","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d15","text":"你经常会想「如果换个方式会怎样」，哪怕现状已经不错。","dim":"SN","pole":"N","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d16","text":"做事时你习惯按清楚的步骤一步步来。","dim":"SN","pole":"N","reverse":true,"scene":"deep","source":"local-deep"},{"id":"d17","text":"你对概念、隐喻和抽象的想法有天然的兴趣。","dim":"SN","pole":"S","reverse":true,"scene":"deep","source":"local-deep"},{"id":"d18","text":"别人描述一件事时，你最在意具体发生了什么。","dim":"SN","pole":"S","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d19","text":"你常常突然冒出一个与当下无关的新点子。","dim":"SN","pole":"N","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d20","text":"你更愿意用熟悉、稳妥的方法解决眼前的问题。","dim":"SN","pole":"N","reverse":true,"scene":"deep","source":"local-deep"},{"id":"d21","text":"你容易对现状感到不满足，总想探索别的可能。","dim":"SN","pole":"N","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d22","text":"你对细节的记忆常常比周围人更牢。","dim":"SN","pole":"S","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d23","text":"读一篇文章时，你更在意作者想表达的深意。","dim":"SN","pole":"S","reverse":true,"scene":"deep","source":"local-deep"},{"id":"d24","text":"你更享受把一件具体的事做到位，而不是空想。","dim":"SN","pole":"S","reverse":false,"scene":"deep","source":"local-deep"}],"TF":[{"id":"d25","text":"做决定时，你会先把利弊摆出来再选。","dim":"TF","pole":"T","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d26","text":"朋友难过时，你的第一反应是安慰而不是分析。","dim":"TF","pole":"T","reverse":true,"scene":"deep","source":"local-deep"},{"id":"d27","text":"别人指出你的错误，你会先判断他说得对不对。","dim":"TF","pole":"F","reverse":true,"scene":"deep","source":"local-deep"},{"id":"d28","text":"你很容易被别人的情绪影响。","dim":"TF","pole":"F","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d29","text":"你更看重一件事是否讲得通，而不是它听起来暖不暖。","dim":"TF","pole":"T","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d30","text":"争论中你会留意对方的语气，避免把话说重。","dim":"TF","pole":"T","reverse":true,"scene":"deep","source":"local-deep"},{"id":"d31","text":"你更愿意听真话，哪怕它不太好听。","dim":"TF","pole":"T","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d32","text":"你常会为了照顾气氛而在争论中先让步。","dim":"TF","pole":"T","reverse":true,"scene":"deep","source":"local-deep"},{"id":"d33","text":"看到不公平的规则，你会先去想它哪里不合理。","dim":"TF","pole":"T","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d34","text":"你会记得朋友不经意说过的小愿望。","dim":"TF","pole":"F","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d35","text":"评价一个方案时，你更关注效率和结果。","dim":"TF","pole":"F","reverse":true,"scene":"deep","source":"local-deep"},{"id":"d36","text":"在做选择时，你会优先考虑「在意的人会不会失望」。","dim":"TF","pole":"F","reverse":false,"scene":"deep","source":"local-deep"}],"JP":[{"id":"d37","text":"做计划让你安心，不确定性让你烦躁。","dim":"JP","pole":"J","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d38","text":"你常常在最后一刻才把事做完。","dim":"JP","pole":"J","reverse":true,"scene":"deep","source":"local-deep"},{"id":"d39","text":"你更喜欢把待办列出来，完成一项划掉一项。","dim":"JP","pole":"P","reverse":true,"scene":"deep","source":"local-deep"},{"id":"d40","text":"计划赶不上变化时，你觉得临场调整也很有趣。","dim":"JP","pole":"P","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d41","text":"出差或旅行前，你会提前把行程安排妥当。","dim":"JP","pole":"J","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d42","text":"你的桌面或收藏夹常常有点乱，但你知道东西在哪。","dim":"JP","pole":"J","reverse":true,"scene":"deep","source":"local-deep"},{"id":"d43","text":"你习惯把重要的事提前做完，留出缓冲时间。","dim":"JP","pole":"J","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d44","text":"你更容易被新出现的机会吸引，而改掉原计划。","dim":"JP","pole":"P","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d45","text":"截止日期对你来说是一条必须先守住的安全线。","dim":"JP","pole":"P","reverse":true,"scene":"deep","source":"local-deep"},{"id":"d46","text":"你不太喜欢给周末排满安排。","dim":"JP","pole":"J","reverse":true,"scene":"deep","source":"local-deep"},{"id":"d47","text":"面对多个选择，你会先定好标准，再逐项比较。","dim":"JP","pole":"J","reverse":false,"scene":"deep","source":"local-deep"},{"id":"d48","text":"你常常想到什么就做什么，不太受计划约束。","dim":"JP","pole":"P","reverse":false,"scene":"deep","source":"local-deep"}]},"scenes":[{"key":"social","name":"社交","note":"朋友与人群","layer":"前调"},{"key":"work","name":"工作","note":"任务与协作","layer":"中调"},{"key":"home","name":"居家","note":"生活与家人","layer":"中调"},{"key":"alone","name":"独处","note":"独处与压力","layer":"后调"}]};
+window.TYPES = {"ISTJ":{"title":"守夜的档案员","share":12.9,"oneLiner":"把混乱整理成秩序，是最让人安心的那种可靠。","desc":["你习惯用事实、流程和过去的经验丈量世界，答应的事会按时交付，也很少让细节溜走。","面对新任务，你更愿意先把步骤和规则理清楚，再稳稳地往前推进。","你的存在感不喧闹，但团队或家庭一旦少了你，很多事情会立刻失去章法。","压力之下你倾向于回到熟悉的做法，用可控的节奏把局面稳住。"],"strengths":["执行可靠，交付质量稳定","对细节和规则有敏锐的嗅觉","面对突发状况能保持冷静与秩序"],"cautions":["容易把「以前的做法」当成唯一正确答案","对计划的临时变动需要更多缓冲时间","心里有想法时，表达得往往不够及时"]},"ISFJ":{"title":"细心的护巢者","share":10.6,"oneLiner":"记得别人随口一提的小事，也记得把灯留到最后。","desc":["你对他人的需要很敏感，常常在对方开口之前，就已经把细节安排妥当。","你重视安稳的关系与熟悉的环境，愿意用持续而具体的小行动照顾身边的人。","做事时你很在意「大家能不能都舒服」，因此常常默默承担了不被看见的那部分。","遇到冲突时，你倾向于先缓和气氛，事后再独自消化情绪。"],"strengths":["体贴周到，记得住很多重要细节","耐心持久，能把琐事做成长期习惯","在人际中给予稳定的安全感"],"cautions":["不习惯拒绝，容易把别人的需求排在自己前面","受了委屈时常常选择沉默，直到积压过久","面对剧烈变化时需要更长的适应期"]},"INFJ":{"title":"深水的看灯人","share":0.9,"oneLiner":"看得见别人没说出口的那一层，也守着心里的那盏灯。","desc":["你习惯透过表面去理解人：一句话背后的动机、一个选择背后的处境，你都能隐约读到。","你内心有一套很坚定的价值秩序，外表温和，但关键处并不容易被说服。","你渴望做有长远意义的事，也常在心里为他人和世界留一份理想主义的期待。","因为感受得太多，你需要独处来整理情绪和思绪，否则容易心力透支。"],"strengths":["洞察人心，能捕捉到微妙的情绪信号","理想感强，愿意为长期价值投入","表达细腻，能把复杂感受讲得动人"],"cautions":["想得太深，容易把简单的事复杂化","对他人期待高，失望时受伤也更深","长期忽略自己的消耗，容易突然疲惫"]},"INTJ":{"title":"远山的棋手","share":2.6,"oneLiner":"先在脑子里推演十步，再安静地走出最关键的下一步。","desc":["你习惯用系统和长远的眼光看问题，喜欢先把蓝图想清楚，再用最少的步骤把它变成现实。","你对效率和逻辑有近乎苛刻的要求，不容易被人情或流行观点左右判断。","你享受独立思考，也愿意为了一个更好的方案与多数人意见相左。","在学习或兴趣上，你常常是那个会自己啃完一整套体系的人。"],"strengths":["战略感强，能在混乱中抓住主线","独立思考，不轻易随大流","对复杂问题有耐心直至拆解到底"],"cautions":["表达直接，容易忽略对方的感受","对不够高效的人或事容易失去耐心","想法装在心里，团队难以跟上你的节奏"]},"ISTP":{"title":"利落的拆械师","share":6.4,"oneLiner":"动手之前先看清结构，动手之后往往一针见血。","desc":["你偏爱用实际动手的方式理解世界，遇到问题会拆开来看，找到关键零件再组装回去。","你冷静、灵活，不喜欢被繁琐的规则束缚，更信任现场观察和即时判断。","在危机里你往往是那个不太慌的人，因为你的注意力天然落在「下一步怎么处理」上。","你不太爱长篇解释，更愿意直接做出结果让人看到。"],"strengths":["动手与应变能力突出","冷静克制，不易被情绪带偏","聚焦实质，很少做无效消耗"],"cautions":["对抽象的计划与长线承诺缺乏耐心","遇到情绪话题时容易退场或沉默","兴趣来得快也去得快，容易半途转向"]},"ISFP":{"title":"随心的画板客","share":7.2,"oneLiner":"不急着解释自己，但会把生活画出只有你懂的颜色。","desc":["你用感受和审美去接触世界，喜欢在具体的生活里发现细微而真实的美。","你温和不争，但内心有很清晰的喜欢与不喜欢，很难被外界强推着走。","你享受当下，反感被过度计划和被评价，更愿意把热情留给真正打动自己的事。","在关系里你很真诚，也更擅长通过行动与陪伴来表达关心。"],"strengths":["感知细腻，有独特的生活审美","真诚随和，让人感到放松","在压力中懂得用自己的方式自我修复"],"cautions":["不擅长长期规划和提前安排","被批评时容易往心里去却不直接说","对不喜欢的事很难勉强坚持"]},"INFP":{"title":"静默的造梦者","share":5.2,"oneLiner":"心里住着一整个世界，只是不轻易打开门。","desc":["你相信人应该忠于内心，做选择时最先问的是「这件事对我有意义吗」。","你敏感而富有想象，常常从一件小事里读出很深的情绪与故事。","你外表安静，内心的价值感却很强，碰到原则问题时出乎意料地倔强。","你期待的往往不是热闹的成就，而是被真正理解与接纳。"],"strengths":["共情力强，能接住别人细小的情绪","有自己的价值坐标，不随波逐流","想象力丰富，能看见不同的可能"],"cautions":["容易陷入自我怀疑和反复内耗","在现实事务上常觉得无从下手","对冲突敏感，倾向于回避而非正面沟通"]},"INTP":{"title":"贪玩的推演师","share":4,"oneLiner":"对「为什么」的兴趣，永远大过对「怎么办」的耐心。","desc":["你天生好奇，面对任何现象都想弄懂它背后的机制和逻辑。","你喜欢在脑中搭建模型，反复推敲一个想法的前提是否成立、推论是否严密。","你不喜欢被教条束缚，也常能一眼看出别人论证里那道细微的裂缝。","你把大量热情花在思考本身，而不太在意外部的头衔和评价。"],"strengths":["逻辑敏锐，善于发现漏洞","学习能力强，能快速进入新领域","思考独立，不轻易被说服"],"cautions":["想法很多，但落地与收尾常常拖延","对情绪表达不敏感，容易显得疏离","兴趣过于发散，难以专注单一目标"]},"ESTP":{"title":"街头的破风手","share":7,"oneLiner":"先上场面再说，答案往往在动起来之后才出现。","desc":["你行动力很强，喜欢真实、即时、有反馈的场合，越有挑战越来劲。","你对眼前局面的变化非常敏感，总能迅速找到对自己有利的切入点。","你不喜欢空谈和冗长的铺垫，更愿意在行动中边做边调整。","你擅长活跃气氛，也很懂得如何让一群人迅速熟络起来。"],"strengths":["反应快，处理现场问题很有一套","胆子大，愿意试错并承担风险","人际感强，能迅速拉近距离"],"cautions":["耐心不足，容易忽略长线规划","冲动之下可能低估后果","对规则与流程常显得不耐烦"]},"ESFP":{"title":"人群的打光师","share":8,"oneLiner":"走到哪里就把哪里点亮，快乐是你的第一生产力。","desc":["你热爱生活的鲜活体验，善于把寻常时刻变得有趣、有温度。","你很在意身边人的状态，总能用笑容和行动让气氛轻松起来。","你偏好具体而即时的反馈，喜欢看得见、摸得着的成果和体验。","面对压力，你更愿意先和信任的人待在一起，再慢慢找回状态。"],"strengths":["感染力强，能快速点亮氛围","贴近生活，善于发现当下的美好","对人真诚热情，关系建立很快"],"cautions":["容易被即时快乐带走，忽略长期安排","不喜欢沉重的讨论，容易回避问题","独处时反而容易感到空落与焦虑"]},"ENFP":{"title":"原野的点火者","share":6.8,"oneLiner":"看见可能性就忍不住分享，把热情变成别人眼里的光。","desc":["你对世界保持着旺盛的好奇，总能在平凡处发现新的可能和连接。","你热情而真诚，尤其擅长点燃别人，让人看见自己都没注意到的闪光点。","你在意意义感，讨厌被一成不变的规则困住，也不喜欢敷衍地完成一件事。","情绪上来时你很有感染力，低落时也需要一段安静的空间慢慢复原。"],"strengths":["创意和感染力兼具，能带动周围人","共情真实，善于发现他人的潜能","兴趣广泛，适应新场景很快"],"cautions":["想法太多，容易半途转向或拖延收尾","对重复琐碎的事容易失去耐心","情绪起伏较大，需要留意自我调节"]},"ENTP":{"title":"反调的发散者","share":4.2,"oneLiner":"不是为了抬杠，只是忍不住想看这个想法还能怎么长。","desc":["你思维跳脱，喜欢从不同角度拆题，尤其享受和别人碰撞观点的过程。","你乐于质疑默认答案，常常能提出让人眼前一亮的新方案。","你追求智力上的新鲜感，对重复和僵化的流程容忍度很低。","你嘴上锋利，但多数时候针对的是想法本身，而不是人。"],"strengths":["点子多，善于跳出框架","辩论与应变能力强","学习新事物快，乐于尝试"],"cautions":["对新计划热情高，跟进落实却容易怠惰","言辞直接，可能无意中伤到人","难以忍受重复性工作与细节收尾"]},"ESTJ":{"title":"雷厉的调度台","share":10.2,"oneLiner":"把目标拆成清单、把清单变成结果，就是你的工作方式。","desc":["你重视效率与秩序，擅长把目标拆成步骤，再推动每个人按节奏完成。","你说话直接、立场明确，喜欢把责任和标准讲清楚，不喜欢含糊其辞。","你相信规则与经验，因为它们能带来可预期的结果。","在团队里你常自然地接过组织者的位置，让事情真正往前走。"],"strengths":["组织与推进能力强","目标清晰，决断果断","责任感强，说到做到"],"cautions":["容易用高标准要求别人，忽略个体差异","对情绪表达不够敏感，语气可能偏硬","面对全新的非传统做法时会先质疑"]},"ESFJ":{"title":"热场的管家","share":9,"oneLiner":"把每个人的杯子都续满，你才觉得自己真正到场。","desc":["你关注人与人之间的联结，擅长照顾场面里的每个人，让大家都感到被接纳。","你重视传统、责任和人情往来，愿意为关系付出具体的时间和行动。","你做事讲求稳妥和体面，也很在意别人对你的评价。","被认可和被需要时你格外有能量，被冷落时则会明显失落。"],"strengths":["亲和力强，擅长经营关系","细心周到，能把活动安排得妥帖","行动力强，愿意为集体承担责任"],"cautions":["太在意他人评价，容易委屈自己","面对批评时容易防御或情绪化","对新鲜、非主流的观点接受较慢"]},"ENFJ":{"title":"提灯的领路人","share":2.4,"oneLiner":"总能看见别人最好的样子，并愿意陪着对方走到那里。","desc":["你天生关注他人的成长，善于看见潜力，也愿意主动站出来带路。","你表达有感染力，能把一群人的热情聚拢到同一个目标上。","你在意关系的和谐，也愿意为了群体承担更多责任。","你对外很热忱，但内心也会因为过度承担而需要被理解和照顾。"],"strengths":["鼓舞人心，能凝聚团队","沟通表达出色，善于协调关系","有责任感，愿意为他人成长投入"],"cautions":["过度关注他人需求，容易忽略自己","对他人的情绪负责过头，容易心累","面对冲突时可能压抑真实不满"]},"ENTJ":{"title":"定盘的舵手","share":1.6,"oneLiner":"看清方向、定下盘子，然后带着所有人到达那里。","desc":["你目标感极强，习惯把复杂局面收拢成清晰的目标和路线图。","你乐于承担责任，也愿意在关键时刻拍板，把局面推向前进。","你重视效率与结果，对拖延和含糊的容忍度很低。","你享受挑战和竞争，把它们当成打磨自己和团队的机会。"],"strengths":["决策果断，大局观强","行动力与组织力兼具","在压力下能稳住方向、带动团队"],"cautions":["步子太快，可能忽略身边人的节奏与感受","对低效和犹豫容易显得严厉","不习惯示弱，压力常独自扛着"]}};
+window.RARITY_TIERS = [{"label":"Extremely Rare","range":"\u003c1%","min":0,"max":1},{"label":"Rare & Uncommon","range":"1–2%","min":1,"max":2},{"label":"1 in 1,000","range":"2–3%","min":2,"max":3},{"label":"1 in 100","range":"3–5%","min":3,"max":5},{"label":"Standard & Typical","range":"5–7%","min":5,"max":7},{"label":"Fairly Common","range":"7–9%","min":7,"max":9},{"label":"Ubiquitous","range":"9–12%","min":9,"max":12},{"label":"Very Common","range":">12%","min":12,"max":null}];
+window.MBTI_BANK_STATS = {"scenes":{"social":{"count":28,"dims":{"EI":7,"SN":7,"TF":7,"JP":7},"reverse":13},"work":{"count":28,"dims":{"EI":7,"SN":7,"TF":7,"JP":7},"reverse":11},"home":{"count":28,"dims":{"EI":7,"SN":7,"TF":7,"JP":7},"reverse":12},"alone":{"count":28,"dims":{"EI":7,"SN":7,"TF":7,"JP":7},"reverse":13}},"dims":{"EI":28,"SN":28,"TF":28,"JP":28},"reverse":49,"total":112,"deepTotal":48,"reversePct":43.8};
+</script>
+<script>
+/* MBTI 风格四场景人格测试 · 单文件应用逻辑（内联数据 BANK / TYPES / RARITY_TIERS 由构建注入） */
+(function () {
+  'use strict';
+
+  var BASE = BANK.questions;
+  var DEEP_POOL = BANK.deep;
+  var SCENE_META = BANK.scenes;
+  var BASE_COUNT = BASE.length;
+  var DEEP_COUNT = 10;
+  var AI_TIMEOUT_MS = 8000;
+  var DIM_KEYS = ['EI', 'SN', 'TF', 'JP'];
+  var DIM_ENDS = { EI: ['E', 'I'], SN: ['S', 'N'], TF: ['T', 'F'], JP: ['J', 'P'] };
+  var DIM_LABEL = { EI: '能量方向 E / I', SN: '信息方式 S / N', TF: '决策偏好 T / F', JP: '生活节奏 J / P' };
+  var SCENE_ORDER = ['social', 'work', 'home', 'alone'];
+  var SCENE_DISPLAY = {
+    social: { name: '社交', layer: '前调', note: '朋友与人群' },
+    work: { name: '工作', layer: '中调', note: '任务与协作' },
+    home: { name: '居家', layer: '中调', note: '生活与家人' },
+    alone: { name: '独处', layer: '后调', note: '独处与压力' },
+  };
+  var LIKERT = ['非常不同意', '不同意', '中立', '同意', '非常同意'];
+  var KEY_PROFILES = 'mbti:profiles:v1';
+  var PROGRESS_PREFIX = 'mbti:progress:v1:';
+  var HISTORY_PREFIX = 'mbti:history:v1:';
+  var KEY_ASKED = 'mbti:asked:v1';
+  var DEFAULT_PROFILE_ID = 'p_me';
+  var DEFAULT_PROFILE_NAME = '我';
+  var AI_SYSTEM = '你是 MBTI 风格趣味测试的出题助手。只输出一个 JSON 数组，不要任何解释、标题或 Markdown 代码块。数组元素形如 {"text":"……","dim":"EI","pole":"E","reverse":false}：dim 只能是 EI、SN、TF、JP；pole 必须是该维度的一端字母（EI→E/I，SN→S/N，TF→T/F，JP→J/P）；reverse 为布尔值，false 表示同意该陈述支持 pole，true 表示同意实际支持 pole 的另一端；text 为 15–40 字的中文第一人称场景化陈述，具体、有画面感、轻松有趣，不使用 emoji，不出现“MBTI”或任何类型代码，不得重复已给题目。';
+  var EMOJI_RE = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{2B00}-\u{2BFF}]/u;
+  var CLOSE_THRESHOLD = 5;
+  var AMBIGUOUS_THRESHOLD = 10;
+
+  var SCENE_QS = {};
+  SCENE_ORDER.forEach(function (k) { SCENE_QS[k] = BASE.filter(function (q) { return q.scene === k; }); });
+  var BANK_TEXTS = {};
+  BASE.forEach(function (q) { BANK_TEXTS[normalizeText(q.text)] = true; });
+  DIM_KEYS.forEach(function (d) { (DEEP_POOL[d] || []).forEach(function (q) { BANK_TEXTS[normalizeText(q.text)] = true; }); });
+
+  /* ---------- 题库自检（console） ---------- */
+  (function () {
+    var dims = { EI: 0, SN: 0, TF: 0, JP: 0 };
+    var scenes = {};
+    var rev = 0;
+    BASE.forEach(function (q) {
+      dims[q.dim] += 1;
+      scenes[q.scene] = (scenes[q.scene] || 0) + 1;
+      if (q.reverse) rev += 1;
+    });
+    var deepCount = 0;
+    DIM_KEYS.forEach(function (d) { deepCount += (DEEP_POOL[d] || []).length; });
+    console.info(
+      '[mbti] question count = ' + BASE_COUNT +
+      '; dim distribution EI=' + dims.EI + ' SN=' + dims.SN + ' TF=' + dims.TF + ' JP=' + dims.JP +
+      '; scene distribution social=' + scenes.social + ' work=' + scenes.work + ' home=' + scenes.home + ' alone=' + scenes.alone +
+      '; reverse=' + rev + ' (' + (Math.round((rev / BASE_COUNT) * 1000) / 10) + '%)' +
+      '; deep pool = ' + deepCount
+    );
+  })();
+
+  /* ---------- 状态 ---------- */
+  var state = {
+    phase: 'loading',
+    profiles: [],
+    activeId: '',
+    progress: null,
+    history: [],
+    askedAll: {},
+    asked: { ids: [], texts: [] },
+    metas: {},
+    result: null,
+    storage: { mode: 'memory', notice: true },
+    prepToken: 0,
+    prepDims: [],
+    renameId: null,
+    confirmDeleteId: null,
+    copyFallback: null,
+    copyStatus: '',
+    lastFocusKey: '',
+    lastPhase: '',
+    addSeq: 0,
+    touched: false,
+  };
+
+  function clone(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function normalizeText(s) {
+    return String(s == null ? '' : s).replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+  }
+  function utf8Len(s) {
+    try { return new TextEncoder().encode(String(s)).length; } catch (e) { return unescape(encodeURIComponent(String(s))).length; }
+  }
+  function isIntWithin(v, lo, hi) {
+    return typeof v === 'number' && isFinite(v) && Math.floor(v) === v && v >= lo && v <= hi;
+  }
+
+  /* ---------- 图标（内联 SVG，无 emoji） ---------- */
+  var ICONS = {
+    logo: '<svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17M3.5 12h17"/><circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/></svg>',
+    back: '<svg class="ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>',
+    plus: '<svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+    pencil: '<svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20z"/><path d="M13.5 7.5l3 3"/></svg>',
+    trash: '<svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l.8 12.5h9.4L17.5 7"/><path d="M10 11v6M14 11v6"/></svg>',
+    copy: '<svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.4"/><path d="M15.5 8.5V6.4A2.4 2.4 0 0 0 13.1 4H6.4A2.4 2.4 0 0 0 4 6.4v6.7a2.4 2.4 0 0 0 2.4 2.4h2.1"/></svg>',
+    refresh: '<svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4.5V9h-4.5"/></svg>',
+    spark: '<svg class="ico" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4L12 3z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/></svg>',
+    info: '<svg class="ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="7.6" r=".9" fill="currentColor" stroke="none"/></svg>',
+  };
+
+  function icon(name) { return ICONS[name] || ''; }
+
+  /* ---------- 存储层（FDE2E_HOST.storage → 内存回退） ---------- */
+  var store = { useHost: false, host: null, mem: {} };
+
+  function detectHostStorage() {
+    try {
+      var h = window.FDE2E_HOST;
+      var s = h && h.storage;
+      if (s && typeof s.get === 'function' && typeof s.set === 'function' && typeof s.delete === 'function' && typeof s.keys === 'function') return s;
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+  function initStore() {
+    var s = detectHostStorage();
+    if (s) {
+      store.host = s; store.useHost = true; store.mem = {};
+      state.storage = { mode: 'host', notice: false };
+    } else {
+      store.host = null; store.useHost = false;
+      state.storage = { mode: 'memory', notice: true };
+    }
+  }
+  function fallbackToMemory() {
+    store.useHost = false; store.host = null;
+    state.storage = { mode: 'memory', notice: true };
+  }
+  async function sGet(key) {
+    if (store.useHost) {
+      try {
+        var v = await store.host.get(key);
+        return v === undefined ? null : clone(v);
+      } catch (e) { fallbackToMemory(); }
+    }
+    return Object.prototype.hasOwnProperty.call(store.mem, key) ? clone(store.mem[key]) : null;
+  }
+  async function sSet(key, val) {
+    var copy = clone(val);
+    if (store.useHost) {
+      try { await store.host.set(key, copy); return true; } catch (e) { fallbackToMemory(); }
+    }
+    store.mem[key] = copy;
+    return true;
+  }
+  async function sDel(key) {
+    if (store.useHost) {
+      try { await store.host.delete(key); } catch (e) { fallbackToMemory(); }
+    }
+    delete store.mem[key];
+  }
+
+  var writeChain = Promise.resolve();
+  var askedChain = Promise.resolve();
+  function persistProgress() {
+    if (!state.progress) return Promise.resolve();
+    var snap = clone(state.progress);
+    var key = PROGRESS_PREFIX + snap.profileId;
+    writeChain = writeChain.then(function () { return sSet(key, snap); }, function () { return sSet(key, snap); });
+    return writeChain;
+  }
+  function persistDeleteProgress(profileId) {
+    writeChain = writeChain.then(function () { return sDel(PROGRESS_PREFIX + profileId); }, function () { return sDel(PROGRESS_PREFIX + profileId); });
+    return writeChain;
+  }
+  function persistAsked() {
+    var snap = clone(state.askedAll);
+    askedChain = askedChain.then(function () { return sSet(KEY_ASKED, snap); }, function () { return sSet(KEY_ASKED, snap); });
+    return askedChain;
+  }
+  function persistProfiles() {
+    return sSet(KEY_PROFILES, { version: 1, activeId: state.activeId, profiles: state.profiles });
+  }
+
+  /* ---------- 档案 ---------- */
+  function activeProfile() {
+    for (var i = 0; i < state.profiles.length; i += 1) {
+      if (state.profiles[i].id === state.activeId) return state.profiles[i];
+    }
+    return state.profiles[0] || null;
+  }
+  function activeProfileId() { return state.activeId; }
+  function validProfile(p) {
+    return !!p && typeof p === 'object' && typeof p.id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(p.id) &&
+      typeof p.name === 'string' && p.name.trim().length > 0 && p.name.trim().length <= 20;
+  }
+  async function loadProfiles() {
+    var raw = await sGet(KEY_PROFILES);
+    var profiles = [];
+    var activeId = '';
+    var changed = false;
+    if (raw && typeof raw === 'object' && raw.version === 1 && Array.isArray(raw.profiles)) {
+      var seenIds = {};
+      for (var i = 0; i < raw.profiles.length && profiles.length < 24; i += 1) {
+        var p = raw.profiles[i];
+        if (!validProfile(p) || seenIds[p.id]) { changed = true; continue; }
+        seenIds[p.id] = true;
+        profiles.push({ id: p.id, name: p.name.trim().slice(0, 20), createdAt: typeof p.createdAt === 'number' && isFinite(p.createdAt) ? p.createdAt : Date.now() });
+      }
+      if (typeof raw.activeId === 'string' && profiles.some(function (p) { return p.id === raw.activeId; })) {
+        activeId = raw.activeId;
+      } else if (profiles.length) { activeId = profiles[0].id; changed = true; }
+      if (profiles.length !== raw.profiles.length || raw.profiles.some(function (p, i) {
+        return !validProfile(p) || (profiles[i] && (p.name !== profiles[i].name || p.id !== profiles[i].id));
+      })) changed = true;
+    } else if (raw !== null) {
+      changed = true;
+    }
+    if (!profiles.length) {
+      profiles = [{ id: DEFAULT_PROFILE_ID, name: DEFAULT_PROFILE_NAME, createdAt: Date.now() }];
+      activeId = DEFAULT_PROFILE_ID;
+      changed = true;
+    }
+    state.profiles = profiles;
+    state.activeId = activeId;
+    if (changed) await persistProfiles();
+  }
+  function normalizeAskedFor(id) {
+    var entry = state.askedAll[id];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) entry = { ids: [], texts: [] };
+    var ids = Array.isArray(entry.ids) ? entry.ids.filter(function (x) { return typeof x === 'string'; }).slice(-400) : [];
+    var texts = Array.isArray(entry.texts) ? entry.texts.filter(function (x) { return typeof x === 'string'; }).slice(-40) : [];
+    state.askedAll[id] = { ids: ids, texts: texts };
+    state.asked = state.askedAll[id];
+  }
+  function sanitizeProgress(raw, pid) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    if (raw.version !== 1) return null;
+    if (raw.profileId !== pid) return null;
+    if (!isIntWithin(raw.index, 0, 10000)) return null;
+    if (!raw.answers || typeof raw.answers !== 'object' || Array.isArray(raw.answers)) return null;
+    var deep = [];
+    if (raw.deep !== undefined) {
+      if (!Array.isArray(raw.deep)) return null;
+      for (var i = 0; i < raw.deep.length; i += 1) {
+        var q = raw.deep[i];
+        if (!q || typeof q !== 'object') return null;
+        if (typeof q.id !== 'string' || !q.id) return null;
+        if (typeof q.text !== 'string' || !q.text) return null;
+        var ends = DIM_ENDS[q.dim];
+        if (!ends || ends.indexOf(q.pole) < 0) return null;
+        if (typeof q.reverse !== 'boolean') return null;
+        deep.push({
+          id: q.id, text: q.text, dim: q.dim, pole: q.pole, reverse: q.reverse,
+          scene: 'deep', source: (q.source === 'ai' ? 'ai' : 'local-deep'),
+        });
+      }
+      if (deep.length > 12) return null;
+    }
+    var baseById = {};
+    BASE.forEach(function (q) { baseById[q.id] = q; });
+    var deepById = {};
+    deep.forEach(function (q) { deepById[q.id] = q; });
+    var answers = {};
+    var keys = 0;
+    for (var k in raw.answers) {
+      if (!Object.prototype.hasOwnProperty.call(raw.answers, k)) continue;
+      keys += 1;
+      var v = raw.answers[k];
+      if (!isIntWithin(v, 1, 5)) return null;
+      if (baseById[k] || deepById[k]) answers[k] = v;
+    }
+    var total = BASE_COUNT + deep.length;
+    if (raw.index > total) return null;
+    var status = raw.deepStatus;
+    if (['idle', 'pending', 'done', 'skipped'].indexOf(status) < 0) status = deep.length ? 'done' : 'idle';
+    if (raw.index >= BASE_COUNT && deep.length === 0 && status === 'idle') return null;
+    var deepDims = Array.isArray(raw.deepDims) ? raw.deepDims.filter(function (d) { return DIM_KEYS.indexOf(d) >= 0; }) : [];
+    return {
+      version: 1,
+      profileId: pid,
+      index: raw.index,
+      answers: answers,
+      deep: deep,
+      deepStatus: status,
+      deepSource: typeof raw.deepSource === 'string' ? raw.deepSource : '',
+      deepDims: deepDims,
+      startedAt: typeof raw.startedAt === 'number' ? raw.startedAt : Date.now(),
+      updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now(),
+    };
+  }
+  function validHistoryEntry(h) {
+    return !!h && typeof h === 'object' && typeof h.type === 'string' && /^[EI][SN][TF][JP]$/.test(h.type) &&
+      h.dims && typeof h.dims === 'object' && h.scenes && h.layers && h.rarity && h.scarcity;
+  }
+  async function loadProfileState() {
+    var pid = state.activeId;
+    var rawP = await sGet(PROGRESS_PREFIX + pid);
+    var prog = sanitizeProgress(rawP, pid);
+    if (rawP !== null && !prog) await sDel(PROGRESS_PREFIX + pid);
+    // 已完成但残留的进度（index 到末尾）→ 清理，不自动结算，避免异常数据造成困惑
+    if (prog && prog.index >= BASE_COUNT + prog.deep.length) {
+      if (prog.deep.length === 0 && prog.index >= BASE_COUNT && prog.deepStatus !== 'skipped') {
+        // 基础题已答完但还没生成深挖：保留给续答/准备逻辑处理
+      } else {
+        await sDel(PROGRESS_PREFIX + pid);
+        prog = null;
+      }
+    }
+    state.progress = prog;
+    var rawH = await sGet(HISTORY_PREFIX + pid);
+    state.history = Array.isArray(rawH) ? rawH.filter(validHistoryEntry).slice(0, 8) : [];
+    var rawA = await sGet(KEY_ASKED);
+    state.askedAll = rawA && typeof rawA === 'object' && !Array.isArray(rawA) ? rawA : {};
+    normalizeAskedFor(pid);
+  }
+  async function refreshMetas() {
+    var metas = {};
+    for (var i = 0; i < state.profiles.length; i += 1) {
+      var p = state.profiles[i];
+      if (p.id === state.activeId) continue;
+      var rawP = await sGet(PROGRESS_PREFIX + p.id);
+      var prog = sanitizeProgress(rawP, p.id);
+      var rawH = await sGet(HISTORY_PREFIX + p.id);
+      var hist = Array.isArray(rawH) ? rawH.filter(validHistoryEntry) : [];
+      metas[p.id] = {
+        inProgress: !!prog && (prog.index > 0 || Object.keys(prog.answers).length > 0),
+        historyCount: hist.length,
+      };
+    }
+    state.metas = metas;
+  }
+
+  /* ---------- 计分 ---------- */
+  function computeDims(questions, answers) {
+    var sums = { EI: [0, 0], SN: [0, 0], TF: [0, 0], JP: [0, 0] };
+    for (var i = 0; i < questions.length; i += 1) {
+      var q = questions[i];
+      var v = answers[q.id];
+      if (v === undefined || v === null) continue;
+      var ends = DIM_ENDS[q.dim];
+      // 折算：先把 v 折到「pole 端」的 1..5 → f = reverse ? 6-v : v；再映射到 0..4 的两端分：
+      // pole 端 = f-1，另一端 = 5-f（两端和恒为 4）。v=5 → 4/0（100%/0%），v=3 → 2/2（50%/50%）。
+      var f = q.reverse ? 6 - v : v;
+      var poleScore = f - 1;
+      var otherScore = 5 - f;
+      var idx = q.pole === ends[0] ? 0 : 1;
+      sums[q.dim][idx] += poleScore;
+      sums[q.dim][1 - idx] += otherScore;
+    }
+    var dims = {};
+    for (var k = 0; k < DIM_KEYS.length; k += 1) {
+      var d = DIM_KEYS[k];
+      var e = DIM_ENDS[d];
+      var sa = sums[d][0];
+      var sb = sums[d][1];
+      var tot = sa + sb;
+      var ap = tot > 0 ? Math.round((100 * sa) / tot) : 50;
+      var bp = 100 - ap;
+      var letter = ap >= bp ? e[0] : e[1];
+      var diff = Math.abs(ap - bp);
+      dims[d] = { left: e[0], leftPct: ap, right: e[1], rightPct: bp, letter: letter, diff: diff, close: diff <= CLOSE_THRESHOLD };
+    }
+    return dims;
+  }
+  function typeOf(dims) { return dims.EI.letter + dims.SN.letter + dims.TF.letter + dims.JP.letter; }
+  function letterInfo(d) {
+    var letter = d.letter;
+    return { letter: letter, pct: letter === d.left ? d.leftPct : d.rightPct };
+  }
+  function tierIndexForShare(share) {
+    for (var i = 0; i < RARITY_TIERS.length; i += 1) {
+      var t = RARITY_TIERS[i];
+      if (share < t.min) continue;
+      if (i === RARITY_TIERS.length - 1) return i;
+      if (share < t.max) return i;
+    }
+    return RARITY_TIERS.length - 1;
+  }
+  var SHARE_SCORE = [[0, 100], [1, 85], [2, 75], [3, 65], [5, 55], [7, 45], [9, 35], [12, 25], [16, 15], [20, 5]];
+  function scoreFromShare(share) {
+    if (!(share > 0)) return 100;
+    if (share >= 20) return 5;
+    for (var i = 0; i < SHARE_SCORE.length - 1; i += 1) {
+      var a = SHARE_SCORE[i];
+      var b = SHARE_SCORE[i + 1];
+      if (share >= a[0] && share <= b[0]) {
+        var t = (share - a[0]) / (b[0] - a[0]);
+        return Math.round(a[1] + t * (b[1] - a[1]));
+      }
+    }
+    return 5;
+  }
+  function scoreTier(score) {
+    if (score >= 86) return 'Extremely Rare';
+    if (score >= 76) return 'Rare & Uncommon';
+    if (score >= 66) return '1 in 1,000';
+    if (score >= 56) return '1 in 100';
+    if (score >= 46) return 'Standard & Typical';
+    if (score >= 36) return 'Fairly Common';
+    if (score >= 26) return 'Ubiquitous';
+    return 'Very Common';
+  }
+  function typeInfo(type) {
+    return TYPES[type] || TYPES.ENFP;
+  }
+  function rarityOfType(type) {
+    var info = typeInfo(type);
+    var idx = tierIndexForShare(info.share);
+    return {
+      tierIndex: idx,
+      label: RARITY_TIERS[idx].label,
+      range: RARITY_TIERS[idx].range,
+      share: info.share,
+      score: scoreFromShare(info.share),
+    };
+  }
+
+  /* ---------- 结果构建 ---------- */
+  function computeSwitches(scenes) {
+    var out = [];
+    DIM_KEYS.forEach(function (dim) {
+      var rows = SCENE_ORDER.map(function (k) {
+        var info = letterInfo(scenes[k].dims[dim]);
+        return { scene: k, name: scenes[k].name, letter: info.letter, pct: info.pct };
+      });
+      var seenLetters = {};
+      rows.forEach(function (r) { seenLetters[r.letter] = true; });
+      if (Object.keys(seenLetters).length > 1) {
+        var hi = rows[0];
+        rows.forEach(function (r) { if (r.pct > hi.pct) hi = r; });
+        var lo = null;
+        rows.forEach(function (r) { if (r.letter !== hi.letter && (!lo || r.pct > lo.pct)) lo = r; });
+        var text = '同一维在「' + hi.name + '」更偏 ' + hi.letter + '（' + hi.pct + '%）' + (lo ? '，在「' + lo.name + '」更偏 ' + lo.letter + '（' + lo.pct + '%）' : '') + '：你会按场合切换这一维的表现，因此标记为「切换型」。';
+        out.push({
+          dim: dim,
+          kind: 'switch',
+          detail: rows.map(function (r) { return r.name + ' ' + r.letter + ' ' + r.pct + '%'; }).join(' · '),
+          text: text,
+          scenes: rows,
+        });
+      }
+    });
+    return out;
+  }
+  function buildSceneSummary(scenes, switches) {
+    if (switches.length) {
+      return '四个场景之间出现了 ' + switches.length + ' 项「切换型」维度（' + switches.map(function (s) { return s.dim; }).join('、') + '）：同一维度在不同场景指向不同的一端，说明你会随场合调整自己的表现方式。';
+    }
+    var best = null;
+    DIM_KEYS.forEach(function (dim) {
+      var left = scenes[SCENE_ORDER[0]].dims[dim].left;
+      var vals = SCENE_ORDER.map(function (k) {
+        var d = scenes[k].dims[dim];
+        return d.left === left ? d.leftPct : d.rightPct;
+      });
+      var max = Math.max.apply(null, vals);
+      var min = Math.min.apply(null, vals);
+      var range = max - min;
+      if (!best || range > best.range) {
+        best = {
+          dim: dim,
+          range: range,
+          leftLetter: left,
+          hi: scenes[SCENE_ORDER[vals.indexOf(max)]].name,
+          lo: scenes[SCENE_ORDER[vals.indexOf(min)]].name,
+          hiPct: max,
+          loPct: min,
+        };
+      }
+    });
+    return '四个场景的四维方向一致，没有出现「切换型」；差异最大的是 ' + best.dim + '（' + best.leftLetter + ' 端占比：' + best.hi + ' ' + best.hiPct + '% vs ' + best.lo + ' ' + best.loPct + '%），整体仍然稳定。';
+  }
+  function buildExplanation(fusionType, layers, switches, dims) {
+    var out = [];
+    var layerDefs = [['top', layers.top, '前调'], ['mid', layers.mid, '中调'], ['base', layers.base, '后调']];
+    var fusionInfo = '融合人格 ' + fusionType + '「' + typeInfo(fusionType).title + '」';
+    var diffs = [];
+    layerDefs.forEach(function (item) {
+      var L = item[1];
+      var dl = DIM_KEYS.filter(function (d) { return L.dims[d].letter !== dims[d].letter; });
+      if (dl.length) {
+        diffs.push({
+          key: item[0],
+          label: item[2],
+          type: L.type,
+          title: L.title,
+          dims: dl.map(function (d) {
+            var info = letterInfo(L.dims[d]);
+            return { dim: d, letter: info.letter, pct: info.pct };
+          }),
+        });
+      }
+    });
+    if (!diffs.length) {
+      out.push('三个分层人格（前调 ' + layers.top.type + '、中调 ' + layers.mid.type + '、后调 ' + layers.base.type + '）与' + fusionInfo + '一致：无论社交、工作居家还是独处，你的四维偏好都保持稳定。');
+    } else {
+      out.push('把三个分层人格放在一起看：前调 ' + layers.top.type + '、中调 ' + layers.mid.type + '、后调 ' + layers.base.type + '，' + fusionInfo + '是各场景作答汇总后的折中结果。');
+      diffs.forEach(function (df) {
+        out.push(df.label + '更偏 ' + df.type + '「' + df.title + '」：与融合人格相比，在 ' + df.dims.map(function (x) { return x.dim + '（' + x.letter + ' ' + x.pct + '%）'; }).join('、') + ' 上发生了变化——对应场景把你的整体倾向往另一侧拉了一些。');
+      });
+    }
+    if (switches.length) {
+      switches.forEach(function (sw) {
+        out.push('场景切换（' + sw.dim + '）：' + sw.detail + '。同一维度在不同场景里换了方向，因此标注「切换型」；这通常说明你会根据场合调整策略，而不是自相矛盾。');
+      });
+    } else {
+      out.push('四个场景之间没有出现维度方向翻转：你在哪里都更像同一个自己。');
+    }
+    return out;
+  }
+  function buildResult(p, source) {
+    var answers = p.answers || {};
+    var deep = p.deep || [];
+    var all = BASE.concat(deep);
+    var fusionDims = computeDims(all, answers);
+    var fusionType = typeOf(fusionDims);
+    var info = typeInfo(fusionType);
+    var scenes = {};
+    SCENE_ORDER.forEach(function (key) {
+      var sd = computeDims(SCENE_QS[key], answers);
+      var st = typeOf(sd);
+      var rar = rarityOfType(st);
+      scenes[key] = {
+        key: key,
+        name: SCENE_DISPLAY[key].name,
+        layer: SCENE_DISPLAY[key].layer,
+        note: SCENE_DISPLAY[key].note,
+        type: st,
+        title: typeInfo(st).title,
+        dims: sd,
+        share: rar.share,
+        rarityLabel: rar.label,
+        score: rar.score,
+      };
+    });
+    function makeLayer(key, label, name, desc, dims) {
+      var type = typeOf(dims);
+      var rar = rarityOfType(type);
+      return {
+        key: key, label: label, name: name, desc: desc,
+        type: type, title: typeInfo(type).title, dims: dims,
+        share: rar.share, rarityLabel: rar.label, score: rar.score,
+      };
+    }
+    var midDims = computeDims(SCENE_QS.work.concat(SCENE_QS.home), answers);
+    var layers = {
+      top: makeLayer('top', '前调', '社交表层', '初识、人群与第一印象', scenes.social.dims),
+      mid: makeLayer('mid', '中调', '关系与工作', '协作、家庭与日常相处', midDims),
+      base: makeLayer('base', '后调', '独处与压力内核', '一个人的恢复方式与底层反应', scenes.alone.dims),
+    };
+    var switches = computeSwitches(scenes);
+    var rarity = rarityOfType(fusionType);
+    var overallScore = rarity.score;
+    var rawScore = 0.4 * overallScore + 0.2 * (layers.top.score + layers.mid.score + layers.base.score) + Math.min(9, 3 * switches.length);
+    var scarcityScore = Math.max(5, Math.min(98, Math.round(rawScore)));
+    var scarcity = {
+      score: scarcityScore,
+      tier: scoreTier(scarcityScore),
+      note: '由融合类型（40%）与前 / 中 / 后调（各 20%）的稀有度折算分，加场景切换加成（每项 +3，最高 +9）合成。',
+    };
+    var deepSource = source || (deep.length ? (p.deepSource || 'local') : 'none');
+    var deepDimsUsed = deep.length ? (p.deepDims && p.deepDims.length ? p.deepDims.slice() : []) : [];
+    var result = {
+      version: 1,
+      at: Date.now(),
+      profileId: p.profileId,
+      profileName: (activeProfile() || {}).name || '',
+      type: fusionType,
+      title: info.title,
+      oneLiner: info.oneLiner,
+      description: info.desc.slice(),
+      strengths: info.strengths.slice(),
+      cautions: info.cautions.slice(),
+      dims: fusionDims,
+      closeDims: DIM_KEYS.filter(function (d) { return fusionDims[d].close; }),
+      rarity: { tierIndex: rarity.tierIndex, label: rarity.label, range: rarity.range, share: rarity.share, score: rarity.score },
+      scarcity: scarcity,
+      scenes: scenes,
+      layers: layers,
+      switches: switches,
+      sceneSummary: buildSceneSummary(scenes, switches),
+      explanation: buildExplanation(fusionType, layers, switches, fusionDims),
+      deep: { count: deep.length, source: deepSource, ambiguousDims: deepDimsUsed },
+      deepItems: deep.map(function (q) {
+        return { id: q.id, text: q.text, dim: q.dim, pole: q.pole, reverse: q.reverse, source: q.source || 'local-deep' };
+      }),
+    };
+    return result;
+  }
+
+  /* ---------- 题目/流程辅助 ---------- */
+  function activeQuestions() {
+    var p = state.progress;
+    var deep = p && p.deep && p.deep.length ? p.deep : [];
+    return deep.length ? BASE.concat(deep) : BASE;
+  }
+  function currentQuestion() {
+    if (!state.progress) return null;
+    var qs = activeQuestions();
+    return qs[state.progress.index] || null;
+  }
+  function answeredCountIn(list, answers) {
+    var n = 0;
+    for (var i = 0; i < list.length; i += 1) if (answers[list[i].id] !== undefined) n += 1;
+    return n;
+  }
+  function pooledDims(answers, deep) {
+    return computeDims(BASE.concat(deep || []), answers || {});
+  }
+  function ambiguousDimsFrom(answers, deep) {
+    var dims = pooledDims(answers, deep);
+    return DIM_KEYS.filter(function (d) { return dims[d].diff <= AMBIGUOUS_THRESHOLD; });
+  }
+  function resumableProgress(p) {
+    if (!p) return false;
+    return p.index > 0 || Object.keys(p.answers).length > 0;
+  }
+  function resumeLabelFor(p) {
+    var deepLen = p.deep ? p.deep.length : 0;
+    var total = BASE_COUNT + deepLen;
+    if (p.index >= BASE_COUNT && deepLen === 0) return null;
+    var n = Math.min(p.index + 1, total);
+    return { n: n, total: total };
+  }
+  function touchAsked(q) {
+    var changed = false;
+    var asked = state.asked;
+    if (!asked || !Array.isArray(asked.ids)) asked = state.asked = { ids: [], texts: [] };
+    if (asked.ids.indexOf(q.id) < 0) {
+      asked.ids.push(q.id);
+      if (asked.ids.length > 400) asked.ids = asked.ids.slice(-400);
+      changed = true;
+    }
+    if (q.scene === 'deep') {
+      var t = normalizeText(q.text);
+      if (asked.texts.indexOf(t) < 0) {
+        asked.texts.push(t);
+        if (asked.texts.length > 40) asked.texts = asked.texts.slice(-40);
+        changed = true;
+      }
+    }
+    state.askedAll[state.activeId] = asked;
+    return changed;
+  }
+
+  /* ---------- 深挖：分配 / 本地回退 / AI 出题 ---------- */
+  function allocateDims(dims, total) {
+    var n = dims.length || 1;
+    var base = Math.floor(total / n);
+    var rem = total - base * n;
+    return dims.map(function (d, i) { return { dim: d, count: base + (i < rem ? 1 : 0) }; });
+  }
+  function interleaveQueues(queues, dimOrder, maxTotal) {
+    var out = [];
+    var maxQ = 0;
+    dimOrder.forEach(function (d) { if (queues[d] && queues[d].length > maxQ) maxQ = queues[d].length; });
+    for (var r = 0; r < maxQ && out.length < maxTotal; r += 1) {
+      for (var i = 0; i < dimOrder.length && out.length < maxTotal; i += 1) {
+        var q = queues[dimOrder[i]] && queues[dimOrder[i]][r];
+        if (q) out.push(q);
+      }
+    }
+    return out;
+  }
+  function localDeepEntries(dim, count, usedTexts) {
+    var pool = DEEP_POOL[dim] || [];
+    var out = [];
+    var localUsed = {};
+    for (var i = 0; i < pool.length && out.length < count; i += 1) {
+      var q = pool[i];
+      var t = normalizeText(q.text);
+      if (usedTexts[t] || localUsed[t]) continue;
+      localUsed[t] = true;
+      out.push({ id: q.id, text: q.text, dim: q.dim, pole: q.pole, reverse: q.reverse, scene: 'deep', source: 'local-deep' });
+    }
+    for (var j = 0; j < pool.length && out.length < count; j += 1) {
+      var p2 = pool[j];
+      var t2 = normalizeText(p2.text);
+      if (localUsed[t2]) continue;
+      localUsed[t2] = true;
+      out.push({ id: p2.id, text: p2.text, dim: p2.dim, pole: p2.pole, reverse: p2.reverse, scene: 'deep', source: 'local-deep' });
+    }
+    return out;
+  }
+  function buildLocalDeep(alloc) {
+    var used = {};
+    (state.asked.texts || []).forEach(function (t) { used[normalizeText(t)] = true; });
+    var queues = {};
+    alloc.forEach(function (a) { queues[a.dim] = localDeepEntries(a.dim, a.count, used); });
+    return interleaveQueues(queues, alloc.map(function (a) { return a.dim; }), DEEP_COUNT);
+  }
+  function nextAiId() {
+    state.addSeq += 1;
+    return 'ai-' + Date.now().toString(36) + '-' + state.addSeq;
+  }
+  function mergeAiDeep(valid, alloc) {
+    var byDim = { EI: [], SN: [], TF: [], JP: [] };
+    var aiCount = 0;
+    valid.slice(0, DEEP_COUNT).forEach(function (it) {
+      byDim[it.dim].push({ id: nextAiId(), text: it.text, dim: it.dim, pole: it.pole, reverse: it.reverse, scene: 'deep', source: 'ai' });
+      aiCount += 1;
+    });
+    var usedTexts = {};
+    valid.forEach(function (it) { usedTexts[normalizeText(it.text)] = true; });
+    (state.asked.texts || []).forEach(function (t) { usedTexts[normalizeText(t)] = true; });
+    BASE.forEach(function (q) { usedTexts[normalizeText(q.text)] = true; });
+    var allocMap = {};
+    alloc.forEach(function (a) { allocMap[a.dim] = a.count; });
+    var budget = Math.max(0, DEEP_COUNT - valid.length);
+    var queues = {};
+    DIM_KEYS.forEach(function (d) {
+      var queue = byDim[d].slice();
+      var target = allocMap[d] || 0;
+      var need = Math.max(0, Math.min(target - byDim[d].length, budget));
+      if (need > 0) {
+        var pads = localDeepEntries(d, need, usedTexts);
+        pads.forEach(function (q) { usedTexts[normalizeText(q.text)] = true; queue.push(q); });
+        budget -= pads.length;
+      }
+      queues[d] = queue;
+    });
+    var items = interleaveQueues(queues, DIM_KEYS, DEEP_COUNT);
+    return { items: items, aiCount: aiCount };
+  }
+  function parseAiQuestions(rawText, dims) {
+    if (typeof rawText !== 'string') return [];
+    var s = rawText.replace(/^\s*```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '').trim();
+    var a = s.indexOf('[');
+    var b = s.lastIndexOf(']');
+    if (a < 0 || b <= a) return [];
+    var arr;
+    try { arr = JSON.parse(s.slice(a, b + 1)); } catch (e) { return []; }
+    if (!Array.isArray(arr)) return [];
+    var allowed = {};
+    dims.forEach(function (d) { allowed[d] = true; });
+    var seen = {};
+    for (var k in BANK_TEXTS) if (Object.prototype.hasOwnProperty.call(BANK_TEXTS, k)) seen[k] = true;
+    (state.asked.texts || []).forEach(function (t) { seen[normalizeText(t)] = true; });
+    var out = [];
+    for (var i = 0; i < arr.length && out.length < DEEP_COUNT; i += 1) {
+      var it = arr[i];
+      if (!it || typeof it !== 'object' || Array.isArray(it)) continue;
+      if (typeof it.text !== 'string' || typeof it.dim !== 'string' || typeof it.pole !== 'string' || typeof it.reverse !== 'boolean') continue;
+      var t = normalizeText(it.text);
+      if (t.length < 10 || t.length > 48) continue;
+      if (/MBTI|16personalities/i.test(t)) continue;
+      if (EMOJI_RE.test(t)) continue;
+      if (!allowed[it.dim]) continue;
+      var ends = DIM_ENDS[it.dim];
+      if (!ends || ends.indexOf(it.pole) < 0) continue;
+      if (seen[t]) continue;
+      seen[t] = true;
+      out.push({ text: t, dim: it.dim, pole: it.pole, reverse: it.reverse });
+    }
+    return out;
+  }
+  function buildAiPrompt(alloc) {
+    var dimsNow = pooledDims(state.progress ? state.progress.answers : {}, []);
+    var allocText = alloc.map(function (a) { return a.dim + ' 出 ' + a.count + ' 题'; }).join('；');
+    var dimsText = alloc.map(function (a) {
+      var d = dimsNow[a.dim];
+      return a.dim + ' 当前 ' + d.left + ' ' + d.leftPct + '% / ' + d.right + ' ' + d.rightPct + '%（' + (d.close ? '接近中位' : '偏差 ' + d.diff + ' 个百分点') + '）';
+    }).join('；');
+    var head = '请再出 ' + DEEP_COUNT + ' 道 MBTI 风格深挖题，只输出一个 JSON 数组（共 ' + DEEP_COUNT + ' 项），每项形如 {"text":"……","dim":"EI","pole":"E","reverse":false}。\n' +
+      '维度分配：' + allocText + '。\n' +
+      '当前倾向：' + dimsText + '。\n' +
+      '要求：text 为 15–40 字中文第一人称场景化陈述，具体、有趣、有画面感，不用 emoji，不出现 MBTI 或类型代码，不与下列任何题目重复。\n' +
+      'pole 填该维一端字母（EI→E或I，SN→S或N，TF→T或F，JP→J或P）；reverse 为布尔值，false 表示同意该陈述支持 pole，true 表示同意实际支持另一端；作答按 pole 与 reverse 折算计分。\n';
+    var baseBlock = '题库已有题目（不要重复）：\n' + BASE.map(function (q) { return q.text; }).join(' ');
+    var prefix = '此前深挖题（不要重复）：\n';
+    var limit = 15600;
+    var fixedBytes = utf8Len(head) + utf8Len(baseBlock);
+    var askedTexts = (state.asked.texts || []).slice().reverse();
+    var picked = [];
+    for (var i = 0; i < askedTexts.length; i += 1) {
+      var t = askedTexts[i];
+      var next = picked.concat([t]);
+      var block = prefix + next.slice().reverse().join('\n');
+      if (fixedBytes + utf8Len(block) + 1 > limit) break;
+      picked = next;
+    }
+    var prompt = head + baseBlock;
+    if (picked.length) prompt += '\n' + prefix + picked.slice().reverse().join('\n');
+    return prompt;
+  }
+  function raceTimeout(promise, ms) {
+    return new Promise(function (resolve) {
+      var done = false;
+      var timer = setTimeout(function () {
+        if (done) return;
+        done = true;
+        resolve({ timeout: true });
+      }, ms);
+      Promise.resolve(promise).then(function (v) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve({ value: v });
+      }, function (e) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve({ error: e || true });
+      });
+    });
+  }
+  async function generateDeep(dims, token) {
+    var alloc = allocateDims(dims, DEEP_COUNT);
+    var localFallback = function () { return { items: buildLocalDeep(alloc), source: 'local' }; };
+    var callFn = null;
+    try {
+      var h = window.FDE2E_HOST;
+      if (h && typeof h.call === 'function') callFn = function (payload) { return h.call('chat', payload); };
+    } catch (e) { callFn = null; }
+    if (!callFn) return localFallback();
+    var prompt;
+    try { prompt = buildAiPrompt(alloc); } catch (e) { return localFallback(); }
+    var callPromise;
+    try { callPromise = Promise.resolve(callFn({ prompt: prompt, system: AI_SYSTEM, maxTokens: 900 })); } catch (e) { return localFallback(); }
+    var raced = await raceTimeout(callPromise, AI_TIMEOUT_MS);
+    if (token !== state.prepToken) return null;
+    var text = '';
+    if (raced && !raced.timeout && !raced.error) {
+      if (typeof raced.value === 'string') text = raced.value;
+      else if (raced.value && typeof raced.value.text === 'string') text = raced.value.text;
+    }
+    var valid = parseAiQuestions(text, dims);
+    console.info('[mbti] AI deep-dive: ' + (raced.timeout ? 'timeout' : (raced.error ? 'error' : 'response')) + '; valid=' + valid.length + '/' + DEEP_COUNT);
+    if (valid.length >= 5) {
+      var merged = mergeAiDeep(valid, alloc);
+      return { items: merged.items, source: merged.aiCount >= 5 ? 'ai' : 'local' };
+    }
+    return localFallback();
+  }
+
+  function launchDeepPrep(dims) {
+    var token = ++state.prepToken;
+    var pid = state.activeId;
+    state.prepDims = dims.slice();
+    (async function () {
+      var outcome = null;
+      try { outcome = await generateDeep(dims, token); } catch (e) { outcome = null; }
+      if (token !== state.prepToken) return;
+      if (state.activeId !== pid || !state.progress || state.phase !== 'preparing') return;
+      var items = outcome && outcome.items && outcome.items.length ? outcome.items : buildLocalDeep(allocateDims(dims, DEEP_COUNT));
+      var source = outcome && outcome.source === 'ai' ? 'ai' : 'local';
+      state.progress.deep = items;
+      state.progress.deepStatus = 'done';
+      state.progress.deepSource = source;
+      state.progress.deepDims = dims.slice();
+      state.progress.index = BASE_COUNT;
+      state.progress.updatedAt = Date.now();
+      items.forEach(function (q) { touchAsked(q); });
+      state.phase = 'test';
+      state.lastFocusKey = '';
+      await Promise.all([persistProgress(), persistAsked()]);
+      if (token !== state.prepToken) return;
+      render();
+      announce();
+    })().catch(function () {
+      if (token !== state.prepToken) return;
+      if (state.activeId !== pid || !state.progress || state.phase !== 'preparing') return;
+      var items = buildLocalDeep(allocateDims(dims, DEEP_COUNT));
+      state.progress.deep = items;
+      state.progress.deepStatus = 'done';
+      state.progress.deepSource = 'local';
+      state.progress.deepDims = dims.slice();
+      state.progress.index = BASE_COUNT;
+      state.progress.updatedAt = Date.now();
+      items.forEach(function (q) { touchAsked(q); });
+      state.phase = 'test';
+      state.lastFocusKey = '';
+      persistProgress().then(function () { if (token === state.prepToken) render(); });
+    });
+  }
+
+  /* ---------- 流程动作 ---------- */
+  async function finishTest(source) {
+    var p = state.progress;
+    if (!p) return;
+    state.prepToken += 1;
+    var result = buildResult(p, source);
+    state.result = result;
+    state.history = [clone(result)].concat(state.history).slice(0, 8);
+    await sSet(HISTORY_PREFIX + state.activeId, state.history);
+    await persistDeleteProgress(state.activeId);
+    state.progress = null;
+    state.prepDims = [];
+    state.copyFallback = null;
+    state.copyStatus = '';
+    state.lastFocusKey = '';
+    state.phase = 'result';
+    render();
+    announce();
+  }
+  async function skipDeep() {
+    if (state.phase !== 'preparing' || !state.progress) return;
+    state.prepToken += 1;
+    state.progress.deep = [];
+    state.progress.deepStatus = 'skipped';
+    state.progress.deepSource = 'skipped';
+    await finishTest('skipped');
+  }
+  async function afterAdvance() {
+    var p = state.progress;
+    if (!p) return;
+    var qs = activeQuestions();
+    if (p.index >= qs.length) {
+      if (p.deep.length === 0) {
+        var amb = ambiguousDimsFrom(p.answers, []);
+        if (amb.length > 0) {
+          p.deepStatus = 'pending';
+          p.deepDims = amb.slice();
+          p.updatedAt = Date.now();
+          await persistProgress();
+          state.phase = 'preparing';
+          state.lastFocusKey = '';
+          state.prepDims = amb.slice();
+          render();
+          launchDeepPrep(amb);
+          return;
+        }
+        await finishTest('none');
+        return;
+      }
+      await finishTest(p.deepSource === 'ai' ? 'ai' : 'local');
+      return;
+    }
+    p.updatedAt = Date.now();
+    await persistProgress();
+    state.phase = 'test';
+    render();
+  }
+  async function applyAnswer(args) {
+    args = args || {};
+    if (state.phase !== 'test' || !state.progress) return { ok: false, error: 'NOT_IN_TEST', state: apiState() };
+    var index = Number(args.index);
+    if (!isIntWithin(index, 0, 10000) || index !== state.progress.index) {
+      return { ok: false, error: 'INDEX_MISMATCH', expectedIndex: state.progress.index, state: apiState() };
+    }
+    var value = Number(args.value);
+    if (!isIntWithin(value, 1, 5)) return { ok: false, error: 'INVALID_VALUE', state: apiState() };
+    var qs = activeQuestions();
+    var q = qs[index];
+    if (!q) return { ok: false, error: 'NO_QUESTION', state: apiState() };
+    state.progress.answers[q.id] = value;
+    state.progress.index = index + 1;
+    state.progress.updatedAt = Date.now();
+    var changed = touchAsked(q);
+    if (changed) await persistAsked();
+    await afterAdvance();
+    return { ok: true, action: 'answer', index: index, value: value, state: apiState() };
+  }
+  async function startTest(opts) {
+    state.touched = true;
+    opts = opts || {};
+    var pid = opts.profileId || opts.id;
+    if (pid) {
+      var r = await switchProfile(pid, true);
+      if (r && r.ok === false) return r;
+    }
+    if (state.profiles.length === 0) await loadProfiles();
+    var fresh = opts.fresh !== false;
+    if (!fresh && state.progress) {
+      var res = await continueTest();
+      if (res) return res;
+    }
+    state.prepToken += 1;
+    var prog = {
+      version: 1,
+      profileId: state.activeId,
+      index: 0,
+      answers: {},
+      deep: [],
+      deepStatus: 'idle',
+      deepSource: '',
+      deepDims: [],
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    state.progress = prog;
+    state.result = null;
+    state.renameId = null;
+    state.confirmDeleteId = null;
+    state.copyFallback = null;
+    state.copyStatus = '';
+    state.lastFocusKey = '';
+    state.lastPhase = state.phase;
+    state.phase = 'test';
+    await persistProgress();
+    render();
+    announce();
+    return { ok: true, action: 'start_test', state: apiState() };
+  }
+  async function continueTest() {
+    var p = state.progress;
+    if (!p) return { ok: false, error: 'NO_PROGRESS', state: apiState() };
+    var deepLen = p.deep ? p.deep.length : 0;
+    if (p.index >= BASE_COUNT && deepLen === 0) {
+      var amb = p.deepDims && p.deepDims.length ? p.deepDims.slice() : ambiguousDimsFrom(p.answers, []);
+      if (p.deepStatus === 'pending' && amb.length) {
+        state.prepDims = amb.slice();
+        state.phase = 'preparing';
+        state.lastFocusKey = '';
+        render();
+        launchDeepPrep(amb);
+        announce();
+        return { ok: true, action: 'continue', state: apiState() };
+      }
+      if (p.deepStatus === 'skipped') {
+        await finishTest('skipped');
+        return { ok: true, action: 'continue', state: apiState() };
+      }
+    }
+    if (p.index >= activeQuestions().length) {
+      await finishTest(deepLen ? (p.deepSource === 'ai' ? 'ai' : 'local') : 'none');
+      return { ok: true, action: 'continue', state: apiState() };
+    }
+    state.phase = 'test';
+    state.lastFocusKey = '';
+    render();
+    announce();
+    return { ok: true, action: 'continue', state: apiState() };
+  }
+  async function exitToCover() {
+    if (state.phase === 'test' || state.phase === 'preparing') {
+      if (state.progress) await persistProgress();
+      state.prepToken += 1;
+    }
+    if (state.phase === 'result') state.result = null;
+    state.phase = 'cover';
+    state.renameId = null;
+    state.confirmDeleteId = null;
+    state.copyFallback = null;
+    state.copyStatus = '';
+    state.lastFocusKey = '';
+    render();
+  }
+  async function restartActive() {
+    state.touched = true;
+    state.prepToken += 1;
+    if (state.activeId) await persistDeleteProgress(state.activeId);
+    state.progress = null;
+    state.result = null;
+    state.prepDims = [];
+    state.renameId = null;
+    state.confirmDeleteId = null;
+    state.copyFallback = null;
+    state.copyStatus = '';
+    state.lastFocusKey = '';
+    state.phase = 'cover';
+    render();
+    announce();
+    return { ok: true, action: 'restart', state: apiState() };
+  }
+  async function switchProfile(id, silent) {
+    state.touched = true;
+    id = String(id == null ? '' : id);
+    if (!state.profiles.some(function (p) { return p.id === id; })) return { ok: false, error: 'PROFILE_NOT_FOUND' };
+    if (id !== state.activeId) {
+      state.prepToken += 1;
+      state.activeId = id;
+      await persistProfiles();
+      await loadProfileState();
+      await refreshMetas();
+      state.result = null;
+      state.prepDims = [];
+    }
+    if (!silent) {
+      state.phase = 'cover';
+      state.renameId = null;
+      state.confirmDeleteId = null;
+      state.copyFallback = null;
+      state.copyStatus = '';
+      state.lastFocusKey = '';
+      render();
+      announce();
+    }
+    return { ok: true, action: 'select_profile', state: apiState() };
+  }
+  async function createProfile(rawName) {
+    state.touched = true;
+    var name = String(rawName == null ? '' : rawName).replace(/\s+/g, ' ').trim().slice(0, 16);
+    if (!name) return { ok: false, error: 'EMPTY_NAME' };
+    if (state.profiles.some(function (p) { return p.name === name; })) return { ok: false, error: 'DUPLICATE_NAME' };
+    if (state.profiles.length >= 24) return { ok: false, error: 'TOO_MANY_PROFILES' };
+    var id = 'p_' + Date.now().toString(36) + Math.floor(Math.random() * 46656).toString(36);
+    state.prepToken += 1;
+    state.profiles.push({ id: id, name: name, createdAt: Date.now() });
+    state.activeId = id;
+    await persistProfiles();
+    await loadProfileState();
+    await refreshMetas();
+    state.result = null;
+    state.renameId = null;
+    state.confirmDeleteId = null;
+    state.copyFallback = null;
+    state.copyStatus = '';
+    state.lastFocusKey = '';
+    state.phase = 'cover';
+    render();
+    announce();
+    return { ok: true, action: 'create_profile', profileId: id, state: apiState() };
+  }
+  async function renameProfile(id, rawName) {
+    state.touched = true;
+    id = String(id == null ? '' : id);
+    var p = null;
+    for (var i = 0; i < state.profiles.length; i += 1) if (state.profiles[i].id === id) p = state.profiles[i];
+    if (!p) return { ok: false, error: 'PROFILE_NOT_FOUND' };
+    var name = String(rawName == null ? '' : rawName).replace(/\s+/g, ' ').trim().slice(0, 16);
+    if (!name) return { ok: false, error: 'EMPTY_NAME' };
+    if (state.profiles.some(function (x) { return x.id !== id && x.name === name; })) return { ok: false, error: 'DUPLICATE_NAME' };
+    p.name = name;
+    await persistProfiles();
+    state.renameId = null;
+    render();
+    announce();
+    return { ok: true, action: 'rename_profile', state: apiState() };
+  }
+  async function deleteProfile(id) {
+    state.touched = true;
+    id = String(id == null ? '' : id);
+    if (state.profiles.length <= 1) return { ok: false, error: 'LAST_PROFILE' };
+    var idx = -1;
+    for (var i = 0; i < state.profiles.length; i += 1) if (state.profiles[i].id === id) idx = i;
+    if (idx < 0) return { ok: false, error: 'PROFILE_NOT_FOUND' };
+    var wasActive = state.activeId === id;
+    state.prepToken += 1;
+    state.profiles.splice(idx, 1);
+    if (wasActive) state.activeId = state.profiles[Math.max(0, idx - 1)].id;
+    await sDel(PROGRESS_PREFIX + id);
+    await sDel(HISTORY_PREFIX + id);
+    if (state.askedAll && Object.prototype.hasOwnProperty.call(state.askedAll, id)) delete state.askedAll[id];
+    await sSet(KEY_ASKED, state.askedAll);
+    await persistProfiles();
+    if (wasActive) {
+      await loadProfileState();
+      await refreshMetas();
+      state.result = null;
+      state.phase = 'cover';
+    }
+    state.renameId = null;
+    state.confirmDeleteId = null;
+    state.copyFallback = null;
+    state.copyStatus = '';
+    state.lastFocusKey = '';
+    render();
+    announce();
+    return { ok: true, action: 'delete_profile', state: apiState() };
+  }
+
+  /* ---------- 选择 / 前进 / 后退 ---------- */
+  async function selectOption(value) {
+    state.touched = true;
+    if (state.phase !== 'test' || !state.progress) return;
+    var q = currentQuestion();
+    if (!q) return;
+    var v = Number(value);
+    if (!isIntWithin(v, 1, 5)) return;
+    state.progress.answers[q.id] = v;
+    state.progress.updatedAt = Date.now();
+    var changed = touchAsked(q);
+    syncQuestionDom();
+    await persistProgress();
+    if (changed) await persistAsked();
+    announce();
+  }
+  async function advanceFromUI() {
+    state.touched = true;
+    if (state.phase !== 'test' || !state.progress) return;
+    var q = currentQuestion();
+    if (!q) return;
+    if (state.progress.answers[q.id] === undefined) return;
+    state.progress.index += 1;
+    state.progress.updatedAt = Date.now();
+    await afterAdvance();
+  }
+  async function goPrev() {
+    state.touched = true;
+    if (state.phase !== 'test' || !state.progress) return;
+    if (state.progress.index <= 0) return;
+    state.progress.index -= 1;
+    state.progress.updatedAt = Date.now();
+    await persistProgress();
+    state.lastFocusKey = '';
+    render();
+    announce();
+  }
+  function nextLabel() {
+    var qs = activeQuestions();
+    var total = qs.length;
+    var idx = state.progress ? state.progress.index : 0;
+    if (idx === total - 1 && total === BASE_COUNT) {
+      return ambiguousDimsFrom(state.progress.answers, []).length ? '进入深挖' : '查看结果';
+    }
+    if (idx === total - 1) return '查看结果';
+    return '下一题';
+  }
+  function syncQuestionDom() {
+    if (state.phase !== 'test' || !state.progress) return;
+    var q = currentQuestion();
+    if (!q) return;
+    var selected = state.progress.answers[q.id];
+    var opts = document.querySelectorAll('.opt[data-action="option"]');
+    for (var i = 0; i < opts.length; i += 1) {
+      var v = Number(opts[i].getAttribute('data-value'));
+      var on = selected === v;
+      opts[i].classList.toggle('is-selected', on);
+      opts[i].setAttribute('aria-checked', on ? 'true' : 'false');
+    }
+    var next = document.querySelector('[data-testid="mbti-next"]');
+    if (next) {
+      next.disabled = selected === undefined;
+      next.textContent = nextLabel();
+    }
+  }
+  function announce() {
+    try { if (typeof window.fde2eAnnounceSemantic === 'function') window.fde2eAnnounceSemantic(); } catch (e) { /* ignore */ }
+  }
+
+  /* ---------- 复制 ---------- */
+  function buildCopyText(r) {
+    var lines = [];
+    lines.push('MBTI 风格四场景人格测试 · 结果');
+    lines.push('融合人格：' + r.type + '「' + r.title + '」 — ' + r.oneLiner);
+    lines.push('四维倾向：' + DIM_KEYS.map(function (d) {
+      var x = r.dims[d];
+      return x.left + ' ' + x.leftPct + '% / ' + x.right + ' ' + x.rightPct + '%';
+    }).join(' · '));
+    lines.push('分层人格：前调 ' + r.layers.top.type + '「' + r.layers.top.title + '」 · 中调 ' + r.layers.mid.type + '「' + r.layers.mid.title + '」 · 后调 ' + r.layers.base.type + '「' + r.layers.base.title + '」');
+    lines.push('场景类型：社交 ' + r.scenes.social.type + ' · 工作 ' + r.scenes.work.type + ' · 居家 ' + r.scenes.home.type + ' · 独处 ' + r.scenes.alone.type);
+    lines.push('稀有度：' + r.rarity.label + '（预估 ' + r.rarity.share + '%，占比为娱乐性估算） · 稀缺度综合分 ' + r.scarcity.score + '/100（' + r.scarcity.tier + '）');
+    lines.push('（非官方 MBTI 风格测试，不构成心理诊断，仅供娱乐）');
+    return lines.join('\n');
+  }
+  async function doCopy() {
+    var r = state.result;
+    if (!r) return;
+    var text = buildCopyText(r);
+    var ok = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch (e) { ok = false; }
+    if (ok) {
+      state.copyFallback = null;
+      state.copyStatus = '已复制到剪贴板';
+      render();
+    } else {
+      state.copyFallback = text;
+      state.copyStatus = '浏览器不允许写入剪贴板，已展开文本供手动复制';
+      render();
+      var ta = document.querySelector('[data-testid="mbti-copy-fallback"]');
+      if (ta) { try { ta.focus({ preventScroll: true }); ta.select(); } catch (e) { /* ignore */ } }
+    }
+  }
+
+  /* ---------- 渲染：封面 ---------- */
+  function storageNoticeHTML() {
+    if (!state.storage.notice) return '';
+    return '<div class="notice" role="status" data-testid="mbti-storage-notice">' + icon('info') + ' 当前环境不支持持久化：档案、进度与历史结果仅保存在本次会话中，刷新后会丢失。</div>';
+  }
+  function profileMetaText(p) {
+    if (p.id === state.activeId) {
+      if (state.progress && resumableProgress(state.progress)) {
+        var lbl = resumeLabelFor(state.progress);
+        if (lbl) return '进行中 · 第 ' + lbl.n + ' 题';
+        return '进行中';
+      }
+      if (state.history.length) return '已测 ' + state.history.length + ' 次';
+      return '未开始';
+    }
+    var m = state.metas[p.id];
+    if (m && m.inProgress) return '进行中';
+    if (m && m.historyCount) return '已测 ' + m.historyCount + ' 次';
+    return '未开始';
+  }
+  function profileRowHTML(p) {
+    var active = p.id === state.activeId;
+    var name = esc(p.name);
+    var delBtn = '';
+    if (state.profiles.length > 1) {
+      if (state.confirmDeleteId === p.id) {
+        delBtn = '<button type="button" class="btn btn-ghost btn-sm" data-action="profile-delete-cancel" data-testid="mbti-profile-delete-cancel">取消</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm danger" data-action="profile-delete-confirm" data-id="' + esc(p.id) + '" data-testid="mbti-profile-delete-confirm">确认删除</button>';
+      } else {
+        delBtn = '<button type="button" class="icon-btn danger" data-action="profile-delete" data-id="' + esc(p.id) + '" data-testid="mbti-profile-delete" aria-label="删除档案 ' + name + '" title="删除">' + icon('trash') + '</button>';
+      }
+    }
+    if (state.renameId === p.id) {
+      return '<div class="profile-row' + (active ? ' is-active' : '') + '" role="listitem" data-testid="mbti-profile-row" data-profile-id="' + esc(p.id) + '">' +
+        '<form class="inline-form" data-form="rename" data-id="' + esc(p.id) + '">' +
+        '<input type="text" name="profileName" maxlength="16" value="' + name + '" data-testid="mbti-profile-rename-input" aria-label="档案新名称" autocomplete="off" />' +
+        '<button type="submit" class="btn btn-primary btn-sm" data-testid="mbti-profile-rename-save">保存</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="profile-rename-cancel" data-testid="mbti-profile-rename-cancel">取消</button>' +
+        '</form></div>';
+    }
+    return '<div class="profile-row' + (active ? ' is-active' : '') + '" role="listitem" data-testid="mbti-profile-row" data-profile-id="' + esc(p.id) + '">' +
+      '<button type="button" class="profile-chip" data-action="profile-select" data-id="' + esc(p.id) + '" data-testid="mbti-profile" aria-pressed="' + (active ? 'true' : 'false') + '">' +
+      '<span class="profile-name">' + name + '</span>' +
+      '<span class="profile-meta">' + esc(profileMetaText(p)) + '</span>' +
+      '</button>' +
+      '<div class="profile-actions">' +
+      '<button type="button" class="icon-btn" data-action="profile-rename-open" data-id="' + esc(p.id) + '" data-testid="mbti-profile-rename" aria-label="重命名档案 ' + name + '" title="重命名">' + icon('pencil') + '</button>' +
+      delBtn +
+      '</div></div>';
+  }
+  function renderCover() {
+    var p = activeProfile();
+    var resumable = state.progress && resumableProgress(state.progress);
+    var lbl = resumable ? resumeLabelFor(state.progress) : null;
+    var answered = resumable ? answeredCountIn(activeQuestions(), state.progress.answers) : 0;
+    var resumeBlock = '';
+    if (resumable) {
+      var continueText = lbl ? ('继续上次（第 ' + lbl.n + ' 题）') : '继续上次';
+      var hintText = lbl
+        ? ('继续上次（第 ' + lbl.n + ' 题）· 已答 ' + answered + '/' + lbl.total + ' 题')
+        : ('继续上次：深挖题准备阶段 · 已答 ' + answered + '/' + BASE_COUNT + ' 题');
+      resumeBlock = '<div class="resume" data-testid="mbti-resume">' +
+        '<p class="resume-hint" data-testid="mbti-resume-hint">' + esc(hintText) + '</p>' +
+        '<button type="button" class="btn btn-primary btn-block btn-lg" data-action="continue" data-testid="mbti-continue">' + esc(continueText) + '</button>' +
+        '</div>';
+    }
+    var lastResult = state.history.length ? state.history[0] : null;
+    var profileError = '';
+    var rows = state.profiles.map(profileRowHTML).join('');
+    return '<div class="stage"><div class="card cover">' +
+      '<div class="brand"><span class="brand-mark">' + icon('logo') + '</span><span>FDE2E 小程序 · 人格探索</span></div>' +
+      '<h1 class="title">四场景 · 人格香水</h1>' +
+      '<p class="lead">像香水有前调、中调、后调：同一份性格，在社交场、工作与关系里、独处压力下，可能呈现不同的侧面。用四个场景的原创题目，画出你的融合人格与三层人格画像。</p>' +
+      '<p class="meta">共 ' + BASE_COUNT + ' 题（四场景各 ' + SCENE_QS.social.length + ' 题）· 预计 30–40 分钟（112+10）· 可随时退出并自动保存</p>' +
+      '<ul class="facts">' +
+      '<li><span class="dot"></span><span>若四维方向不够清晰，最多追加 ' + DEEP_COUNT + ' 道深挖题（AI 临场出题，失败或超时自动回退本地题库）。</span></li>' +
+      '<li><span class="dot"></span><span>结果包含：融合人格 + 前调 / 中调 / 后调三层人格 + 四场景差异 + 稀有度与稀缺度。</span></li>' +
+      '<li><span class="dot"></span><span>每个档案独立保存进度、历史结果与已问题目；换人测试只需新建档案。</span></li>' +
+      '</ul>' +
+      storageNoticeHTML() +
+      '<section class="profiles" aria-labelledby="profiles-h">' +
+      '<div class="sec-head"><h2 id="profiles-h">测试档案</h2><p class="sec-hint">默认档案「我」；给家里小朋友或家人新建档案，进度与结果互不影响。</p></div>' +
+      '<div class="profile-list" data-testid="mbti-profile-list" role="list">' + rows + '</div>' +
+      '<form class="inline-form" data-form="add" data-testid="mbti-profile-add-form">' +
+      '<input type="text" name="profileName" maxlength="16" placeholder="新档案名（如：妈妈、小宝）" data-testid="mbti-profile-input" aria-label="新档案名" autocomplete="off" />' +
+      '<button type="submit" class="btn btn-soft btn-sm" data-testid="mbti-profile-add">' + icon('plus') + '新建</button>' +
+      '</form>' +
+      '<div class="form-error" data-testid="mbti-profile-error" role="alert" hidden></div>' +
+      (lastResult ? '<p class="history-line" data-testid="mbti-last-result">最近一次（' + esc(p.name) + '）：' + esc(lastResult.type) + '「' + esc(lastResult.title) + '」</p>' : '') +
+      '</section>' +
+      resumeBlock +
+      '<div class="cta">' +
+      '<button type="button" class="btn ' + (resumable ? 'btn-ghost' : 'btn-primary') + ' btn-block btn-lg" data-action="start" data-testid="mbti-start">' + (resumable ? '重新开始测试' : '开始测试') + '</button>' +
+      '<p class="cta-hint">' + (resumable ? '重新开始会清空当前档案的进行中进度，历史结果保留。' : '按当前档案开始作答；每题选择后按下一题，键盘 1–5 也可选择。') + '</p>' +
+      '</div>' +
+      '<div class="disclaimer">本测试为非官方 MBTI 风格趣味测试，不构成心理诊断、医疗或专业建议，仅供娱乐；题目、称号与文案均为原创，「MBTI」仅作风格说明，与 Myers-Briggs 相关机构及 16Personalities 无关联。</div>' +
+      '<p class="foot">无外链 · 离线可运行 · 数据只保存在本机</p>' +
+      '</div></div>';
+  }
+
+  /* ---------- 渲染：题目 ---------- */
+  function sceneChipFor(q) {
+    if (!q) return '题目';
+    if (q.scene === 'deep') return '深挖题 · 追加';
+    var d = SCENE_DISPLAY[q.scene] || { name: '题目', layer: '' };
+    return d.name + ' · ' + d.layer;
+  }
+  function renderQuestion() {
+    var qs = activeQuestions();
+    var idx = state.progress.index;
+    var q = qs[idx];
+    if (!q) return renderCover();
+    var total = qs.length;
+    var n = idx + 1;
+    var pct = Math.round((n / total) * 100);
+    var selected = state.progress.answers[q.id];
+    var isDeep = q.scene === 'deep';
+    var chip = sceneChipFor(q);
+    var deepNote = '';
+    if (isDeep) deepNote = '<span class="chip-note">' + (q.source === 'ai' ? 'AI 临场出题 · 已校验' : '本地深挖题库') + '</span>';
+    var profileName = (activeProfile() || {}).name || '';
+    var optsHtml = '';
+    for (var v = 1; v <= 5; v += 1) {
+      var on = selected === v;
+      optsHtml += '<button type="button" class="opt' + (on ? ' is-selected' : '') + '" role="radio" aria-checked="' + (on ? 'true' : 'false') + '" data-action="option" data-value="' + v + '" data-testid="mbti-option-' + v + '">' +
+        '<span class="opt-key">' + v + '</span><span class="opt-label">' + LIKERT[v - 1] + '</span></button>';
+    }
+    return '<div class="stage"><div class="card quiz">' +
+      '<div class="topbar">' +
+      '<button type="button" class="icon-btn" data-action="exit" data-testid="mbti-exit" aria-label="退出并保存进度" title="退出并保存">' + icon('back') + '<span>退出</span></button>' +
+      '<span class="topbar-title">四场景 · 人格香水</span>' +
+      '<span class="topbar-profile">' + esc(profileName) + '</span>' +
+      '</div>' +
+      '<div class="progress">' +
+      '<div class="progress-head"><span class="progress-label" data-testid="mbti-progress-label">第 ' + n + '/' + total + '</span><span class="progress-sub">' + pct + '%</span></div>' +
+      '<div class="progress-track" role="progressbar" data-testid="mbti-progress" aria-valuemin="1" aria-valuemax="' + total + '" aria-valuenow="' + n + '" aria-valuetext="第 ' + n + ' 题，共 ' + total + ' 题"><div class="progress-fill" style="width:' + pct + '%"></div></div>' +
+      '</div>' +
+      '<div class="chip-row"><span class="chip chip-accent" data-testid="mbti-scene-chip">' + esc(chip) + '</span>' + deepNote + '</div>' +
+      '<h2 class="stem" id="mbti-stem" tabindex="-1" data-testid="mbti-question">' + esc(q.text) + '</h2>' +
+      '<div class="options" role="radiogroup" aria-labelledby="mbti-stem" data-testid="mbti-options">' + optsHtml + '</div>' +
+      '<p class="keyhint">键盘：1–5 选择 · Enter 下一题 · ← 上一题</p>' +
+      '<div class="nav">' +
+      '<button type="button" class="btn btn-ghost" data-action="prev" data-testid="mbti-prev"' + (idx === 0 ? ' disabled' : '') + '>上一题</button>' +
+      '<button type="button" class="btn btn-primary" data-action="next" data-testid="mbti-next"' + (selected === undefined ? ' disabled' : '') + '>' + esc(nextLabel()) + '</button>' +
+      '</div>' +
+      '</div></div>';
+  }
+  function renderPreparing() {
+    var dimsText = (state.prepDims && state.prepDims.length ? state.prepDims : ['EI']).join('、');
+    var pending = state.progress && state.progress.deepStatus === 'pending';
+    return '<div class="stage"><div class="card prep" data-testid="mbti-preparing">' +
+      '<div class="prep-mark">' + icon('spark') + '</div>' +
+      '<h2>正在准备深挖题</h2>' +
+      '<p>基础 ' + BASE_COUNT + ' 题已完成。你的部分维度还比较接近中位（' + esc(dimsText) + '），我们会再追加 ' + DEEP_COUNT + ' 道场景化深挖题来确认方向。</p>' +
+      (pending ? '' : '<p>如果你刚刚刷新过页面，深挖题会重新准备一次。</p>') +
+      '<p class="prep-status" role="status" aria-live="polite" data-testid="mbti-prep-status">AI 正在根据你的作答临场出题…</p>' +
+      '<div class="prep-bar" aria-hidden="true"><div class="prep-bar-fill"></div></div>' +
+      '<button type="button" class="btn btn-ghost btn-block" data-action="skip-deep" data-testid="mbti-skip-deep">不等了，直接用基础题看结果</button>' +
+      '<p class="fine">最多等待 8 秒；AI 不可用或输出未通过格式校验时，会自动切换到本地深挖题库，不影响继续作答。</p>' +
+      '</div></div>';
+  }
+
+  /* ---------- 渲染：结果 ---------- */
+  function deepInfoText(r) {
+    var d = r.deep || {};
+    if (d.source === 'ai' && d.count > 0) return '本题已完成 ' + BASE_COUNT + ' 道基础题 + ' + d.count + ' 道深挖题：维度接近中位时由 AI 临场出题（已通过格式校验）补充判断。';
+    if (d.source === 'local' && d.count > 0) return '本题已完成 ' + BASE_COUNT + ' 道基础题 + ' + d.count + ' 道深挖题：维度接近中位时触发深挖，AI 暂不可用或输出未通过校验，已回退到本地深挖题库。';
+    if (d.source === 'skipped') return '本题完成 ' + BASE_COUNT + ' 道基础题；深挖题已跳过。';
+    return '本题完成 ' + BASE_COUNT + ' 道基础题；四维方向清晰，未触发深挖加题。';
+  }
+  function dimRowHTML(dim, d) {
+    var strong = d.letter;
+    var close = d.close ? '<div class="dim-close"><span class="badge-close">接近中位</span></div>' : '';
+    return '<div class="dim-row" data-testid="mbti-dim-' + dim + '">' +
+      '<div class="dim-head">' +
+      '<span class="dim-side left' + (strong === d.left ? ' is-strong' : '') + '"><b>' + d.left + '</b><span>' + d.leftPct + '%</span></span>' +
+      '<span class="dim-name">' + DIM_LABEL[dim] + '</span>' +
+      '<span class="dim-side right' + (strong === d.right ? ' is-strong' : '') + '"><span>' + d.rightPct + '%</span><b>' + d.right + '</b></span>' +
+      '</div>' +
+      '<div class="dim-bar" role="img" aria-label="' + dim + '：' + d.left + ' ' + d.leftPct + '%，' + d.right + ' ' + d.rightPct + '%"><div class="dim-fill" style="width:' + d.leftPct + '%"></div></div>' +
+      close +
+      '</div>';
+  }
+  function sceneCardHTML(s) {
+    var dimsHtml = DIM_KEYS.map(function (dim) {
+      var d = s.dims[dim];
+      var lOn = d.letter === d.left ? ' on-left' : '';
+      var rOn = d.letter === d.right ? ' on-right' : '';
+      return '<div class="sd"><span class="' + lOn.trim() + '">' + d.left + ' ' + d.leftPct + '%</span><span class="sd-sep">·</span><span class="' + rOn.trim() + '">' + d.right + ' ' + d.rightPct + '%</span></div>';
+    }).join('');
+    return '<div class="scene-card" data-testid="mbti-scene-' + s.key + '">' +
+      '<div class="scene-head"><span class="scene-name">' + esc(s.name) + '</span><span class="scene-tag">' + esc(s.layer) + ' · ' + esc(s.note) + '</span></div>' +
+      '<div class="scene-type">' + s.type + '</div>' +
+      '<div class="scene-dims">' + dimsHtml + '</div>' +
+      '</div>';
+  }
+  function layerCardHTML(L) {
+    var dimsHtml = DIM_KEYS.map(function (dim) {
+      var d = L.dims[dim];
+      return '<div class="mdim">' +
+        '<span class="mdim-label' + (d.letter === d.left ? ' is-on' : '') + '"><b>' + d.left + '</b> ' + d.leftPct + '%</span>' +
+        '<span class="mdim-track"><span class="mdim-fill" style="width:' + d.leftPct + '%"></span></span>' +
+        '<span class="mdim-label right' + (d.letter === d.right ? ' is-on' : '') + '"><b>' + d.right + '</b> ' + d.rightPct + '%</span>' +
+        '</div>';
+    }).join('');
+    return '<div class="layer-card" data-testid="mbti-layer-' + L.key + '">' +
+      '<div class="layer-head"><span class="layer-label">' + esc(L.label) + ' · ' + esc(L.name) + '</span><span class="layer-rarity">' + esc(L.rarityLabel) + ' · 约 ' + L.share + '%</span></div>' +
+      '<div class="layer-type-row"><span class="layer-type" data-testid="mbti-layer-type-' + L.key + '">' + L.type + '</span><span class="layer-title">' + esc(L.title) + '</span></div>' +
+      '<p class="layer-hint">' + esc(L.desc) + '</p>' +
+      '<div class="mdims">' + dimsHtml + '</div>' +
+      '</div>';
+  }
+  function switchesHTML(switches) {
+    if (!switches.length) return '';
+    return '<div class="switches" data-testid="mbti-switches">' + switches.map(function (sw) {
+      return '<div class="switch-item" data-testid="mbti-switch-' + sw.dim + '">' +
+        '<div><span class="badge-switch">切换型</span><span class="switch-dim">' + sw.dim + '</span><span class="switch-letters">' + esc(sw.detail) + '</span></div>' +
+        '<p class="switch-text">' + esc(sw.text) + '</p></div>';
+    }).join('') + '</div>';
+  }
+  function renderResult() {
+    var r = state.result;
+    if (!r) return renderCover();
+    var dims = r.dims;
+    var rarity = r.rarity;
+    var profileName = (activeProfile() || {}).name || r.profileName || '';
+    var closeNote = r.closeDims.length
+      ? '<p class="close-note" data-testid="mbti-close-note">四维中有 ' + r.closeDims.length + ' 项接近中位（' + r.closeDims.map(function (d) { return d; }).join('、') + '，差值 ≤ ' + CLOSE_THRESHOLD + '%），类型字母仅供参考。</p>'
+      : '';
+    var tierItems = RARITY_TIERS.map(function (t, i) {
+      var active = i === rarity.tierIndex;
+      return '<li class="tier' + (active ? ' is-active' : '') + '"' + (active ? ' aria-current="true" data-active="true"' : '') + '>' +
+        '<span class="tier-name">' + esc(t.label) + '</span><span class="tier-range">' + esc(t.range) + '</span></li>';
+    }).join('');
+    var dimsHtml = DIM_KEYS.map(function (dim) { return dimRowHTML(dim, dims[dim]); }).join('');
+    var descHtml = r.description.map(function (p) { return '<p>' + esc(p) + '</p>'; }).join('');
+    var strengthsHtml = r.strengths.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('');
+    var cautionsHtml = r.cautions.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('');
+    var sceneHtml = SCENE_ORDER.map(function (k) { return sceneCardHTML(r.scenes[k]); }).join('');
+    var layersHtml = ['top', 'mid', 'base'].map(function (k) { return layerCardHTML(r.layers[k]); }).join('');
+    var explainHtml = r.explanation.map(function (p) { return '<p>' + esc(p) + '</p>'; }).join('');
+    var copyFallback = state.copyFallback
+      ? '<div class="copy-fallback-wrap"><textarea class="copy-fallback" data-testid="mbti-copy-fallback" readonly aria-label="可复制的测试结果文本">' + esc(state.copyFallback) + '</textarea><p class="fine">浏览器不允许直接写入剪贴板：请长按或全选（Ctrl / Command + A）上述文本手动复制。</p></div>'
+      : '';
+    return '<div class="stage"><div class="card result">' +
+      '<div class="topbar">' +
+      '<button type="button" class="icon-btn" data-action="go-cover" data-testid="mbti-result-cover" aria-label="返回封面" title="返回封面">' + icon('back') + '<span>封面</span></button>' +
+      '<span class="topbar-title">测试结果</span>' +
+      '<span class="topbar-profile">' + esc(profileName) + '</span>' +
+      '</div>' +
+      '<div class="result-body" tabindex="-1" data-testid="mbti-result" aria-live="polite">' +
+      '<div class="hero">' +
+      '<div class="eyebrow">融合人格 · 测试完成</div>' +
+      '<div class="type-line"><span class="type-code" data-testid="mbti-type">' + r.type + '</span></div>' +
+      '<div class="type-title" data-testid="mbti-type-title">' + esc(r.title) + '</div>' +
+      '<p class="type-line1">' + esc(r.oneLiner) + '</p>' +
+      closeNote +
+      '</div>' +
+      '<section class="sec" data-testid="mbti-rarity">' +
+      '<h2 class="sec-title">稀有度 <span class="sec-sub">类型 ' + r.type + ' 的娱乐性占比估算</span></h2>' +
+      '<div class="rarity">' +
+      '<div class="rarity-head"><span class="rarity-kicker">RARITY</span><span class="rarity-tier" data-testid="mbti-rarity-label">' + esc(rarity.label) + ' <em>' + esc(rarity.range) + '</em></span><span class="rarity-share">约 ' + rarity.share + '% 的人</span></div>' +
+      '<ol class="tier-scale" aria-label="八档稀有度（当前档高亮）">' + tierItems + '</ol>' +
+      '<p class="fine">占比为娱乐性估算：按该类型在量表人群中的常见程度折算（16 型合计约 99%，四舍五入），非官方统计、非临床数据。</p>' +
+      '</div>' +
+      '</section>' +
+      '<section class="sec" data-testid="mbti-dims">' +
+      '<h2 class="sec-title">四维倾向 <span class="sec-sub">融合人格 ' + r.type + '</span></h2>' +
+      '<div class="dims">' + dimsHtml + '</div>' +
+      '</section>' +
+      '<section class="sec" data-testid="mbti-desc">' +
+      '<h2 class="sec-title">关于 ' + r.type + '「' + esc(r.title) + '」</h2>' +
+      '<div class="desc">' + descHtml + '</div>' +
+      '<div class="two-col">' +
+      '<div class="list-card"><h3>优势</h3><ul>' + strengthsHtml + '</ul></div>' +
+      '<div class="list-card"><h3>注意点</h3><ul>' + cautionsHtml + '</ul></div>' +
+      '</div>' +
+      '</section>' +
+      '<section class="sec" data-testid="mbti-scenes">' +
+      '<h2 class="sec-title">场景差异 <span class="sec-sub">同一份性格在四个场景里的样子</span></h2>' +
+      '<div class="scene-grid">' + sceneHtml + '</div>' +
+      switchesHTML(r.switches) +
+      '<p class="scene-none" data-testid="mbti-scene-summary">' + esc(r.sceneSummary) + '</p>' +
+      '</section>' +
+      '<section class="sec" data-testid="mbti-layers">' +
+      '<h2 class="sec-title">三层人格 <span class="sec-sub">像香水的前调 · 中调 · 后调</span></h2>' +
+      '<div class="layer-list">' + layersHtml + '</div>' +
+      '</section>' +
+      '<section class="sec" data-testid="mbti-explain">' +
+      '<h2 class="sec-title">差异解释 <span class="sec-sub">融合人格是怎么来的</span></h2>' +
+      '<div class="desc" data-testid="mbti-diff-explain">' + explainHtml + '</div>' +
+      '</section>' +
+      '<section class="sec" data-testid="mbti-scarcity">' +
+      '<h2 class="sec-title">稀缺度综合分 <span class="sec-sub">融合类型 + 三层人格 + 场景切换</span></h2>' +
+      '<div class="scarcity-box">' +
+      '<div class="scarcity-score"><span class="score-num" data-testid="mbti-scarcity-score">' + r.scarcity.score + '</span><span class="score-max">/ 100</span></div>' +
+      '<div class="scarcity-info"><div class="scarcity-tier" data-testid="mbti-scarcity-tier">' + esc(r.scarcity.tier) + '</div><p class="fine">' + esc(r.scarcity.note) + '分数越高代表组合越少见；占比与分数均为娱乐性估算。</p></div>' +
+      '</div>' +
+      '</section>' +
+      '<p class="deep-info" data-testid="mbti-deep-info">' + esc(deepInfoText(r)) + '</p>' +
+      '<div class="disclaimer" data-testid="mbti-disclaimer">本测试为非官方 MBTI 风格趣味测试，不构成任何心理诊断、医疗或专业建议，仅供娱乐与自我探索。题目、称号与结果文案均为原创；「MBTI」仅作风格说明，与 Myers-Briggs 相关机构及 16Personalities 无任何关联。占比、稀有度与稀缺度均为娱乐性估算。</div>' +
+      '<div class="result-actions">' +
+      '<button type="button" class="btn btn-primary btn-block btn-lg" data-action="copy" data-testid="mbti-copy">' + icon('copy') + '复制结果</button>' +
+      '<div class="copy-status" role="status" aria-live="polite" data-testid="mbti-copy-status">' + esc(state.copyStatus) + '</div>' +
+      copyFallback +
+      '<button type="button" class="btn btn-ghost btn-block" data-action="restart" data-testid="mbti-restart">' + icon('refresh') + '重新测试</button>' +
+      '</div>' +
+      '</div>' +
+      '</div></div>';
+  }
+
+  /* ---------- 渲染入口 ---------- */
+  function render() {
+    var root = document.getElementById('root');
+    if (!root) return;
+    var html = '';
+    if (state.phase === 'loading') html = '<div class="stage"><div class="card"><p class="lead">正在载入…</p></div></div>';
+    else if (state.phase === 'cover') html = renderCover();
+    else if (state.phase === 'test') html = renderQuestion();
+    else if (state.phase === 'preparing') html = renderPreparing();
+    else if (state.phase === 'result') html = renderResult();
+    else html = renderCover();
+    root.innerHTML = html;
+    afterRender();
+  }
+  function afterRender() {
+    var root = document.getElementById('root');
+    if (!root) return;
+    if (state.lastPhase !== state.phase) {
+      state.lastPhase = state.phase;
+      try { window.scrollTo(0, 0); } catch (e) { /* ignore */ }
+    }
+    if (state.phase === 'test' && state.progress) {
+      var key = state.activeId + ':' + state.progress.index;
+      if (state.lastFocusKey !== key) {
+        state.lastFocusKey = key;
+        var stem = root.querySelector('[data-testid="mbti-question"]');
+        if (stem) {
+          try { stem.focus({ preventScroll: true }); } catch (e) { stem.focus(); }
+        }
+        try { window.scrollTo(0, 0); } catch (e2) { /* ignore */ }
+      }
+    } else if (state.phase === 'result') {
+      var rkey = 'result:' + (state.result ? state.result.at : 0);
+      if (state.lastFocusKey !== rkey) {
+        state.lastFocusKey = rkey;
+        var body = root.querySelector('[data-testid="mbti-result"]');
+        if (body) {
+          try { body.focus({ preventScroll: true }); } catch (e3) { body.focus(); }
+        }
+        try { window.scrollTo(0, 0); } catch (e4) { /* ignore */ }
+      }
+    }
+  }
+
+  /* ---------- 事件 ---------- */
+  async function handleClick(action, el) {
+    if (action === 'option') {
+      await selectOption(Number(el.getAttribute('data-value')));
+      return;
+    }
+    if (action === 'start') { await startTest({ fresh: true }); return; }
+    if (action === 'continue') { await continueTest(); return; }
+    if (action === 'prev') { await goPrev(); return; }
+    if (action === 'next') { await advanceFromUI(); return; }
+    if (action === 'exit' || action === 'go-cover') { await exitToCover(); return; }
+    if (action === 'view-last') {
+      if (state.history.length) {
+        state.result = clone(state.history[0]);
+        state.phase = 'result';
+        state.copyFallback = null;
+        state.copyStatus = '';
+        state.lastFocusKey = '';
+        render();
+        announce();
+      }
+      return;
+    }
+    if (action === 'restart') { await restartActive(); return; }
+    if (action === 'copy') { await doCopy(); return; }
+    if (action === 'skip-deep') { await skipDeep(); return; }
+    if (action === 'profile-select') { await switchProfile(el.getAttribute('data-id')); return; }
+    if (action === 'profile-rename-open') {
+      state.renameId = el.getAttribute('data-id');
+      state.confirmDeleteId = null;
+      render();
+      var inp = document.querySelector('[data-testid="mbti-profile-rename-input"]');
+      if (inp) { try { inp.focus(); inp.select(); } catch (e) { /* ignore */ } }
+      return;
+    }
+    if (action === 'profile-rename-cancel') { state.renameId = null; render(); return; }
+    if (action === 'profile-delete') {
+      state.confirmDeleteId = el.getAttribute('data-id');
+      state.renameId = null;
+      render();
+      return;
+    }
+    if (action === 'profile-delete-cancel') { state.confirmDeleteId = null; render(); return; }
+    if (action === 'profile-delete-confirm') { await deleteProfile(el.getAttribute('data-id')); return; }
+  }
+  function showInlineError(msg) {
+    var err = document.querySelector('[data-testid="mbti-profile-error"]');
+    if (err) {
+      err.textContent = msg;
+      err.hidden = false;
+    }
+  }
+  async function handleFormSubmit(form) {
+    var kind = form.getAttribute('data-form');
+    var input = form.querySelector('input');
+    var raw = input ? input.value : '';
+    if (kind === 'add') {
+      var name = String(raw).replace(/\s+/g, ' ').trim().slice(0, 16);
+      if (!name) { showInlineError('请先输入新档案名'); if (input) input.focus(); return; }
+      if (state.profiles.some(function (p) { return p.name === name; })) { showInlineError('已有同名档案，换一个名字吧'); if (input) input.focus(); return; }
+      var r = await createProfile(name);
+      if (r && r.ok === false) showInlineError(r.error === 'TOO_MANY_PROFILES' ? '档案数量已达上限' : '新建档案失败，请重试');
+      return;
+    }
+    if (kind === 'rename') {
+      var id = form.getAttribute('data-id');
+      var newName = String(raw).replace(/\s+/g, ' ').trim().slice(0, 16);
+      if (!newName) { showInlineError('档案名不能为空'); return; }
+      if (state.profiles.some(function (p) { return p.id !== id && p.name === newName; })) { showInlineError('已有同名档案，换一个名字吧'); return; }
+      var rr = await renameProfile(id, newName);
+      if (rr && rr.ok === false) showInlineError('重命名失败，请重试');
+      return;
+    }
+  }
+  function isEditableTarget(t) {
+    if (!t) return false;
+    var tag = (t.tagName || '').toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'select' || t.isContentEditable === true;
+  }
+  var KEY_HANDLE_GUARD = false;
+  function handleKeydown(e) {
+    if (e.defaultPrevented) return;
+    if (isEditableTarget(e.target)) return;
+    if (state.phase !== 'test' || !state.progress) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key >= '1' && e.key <= '5') {
+      e.preventDefault();
+      var val = Number(e.key);
+      selectOption(val).then(function () {
+        if (state.phase !== 'test') return;
+        var el = document.querySelector('[data-testid="mbti-option-' + val + '"]');
+        if (el) { try { el.focus({ preventScroll: true }); } catch (err) { /* ignore */ } }
+      });
+      return;
+    }
+    var q = currentQuestion();
+    var answered = !!(q && state.progress && state.progress.answers[q.id] !== undefined);
+    if (e.key === 'Enter') {
+      var optBtn = e.target && e.target.closest ? e.target.closest('.opt[data-action="option"]') : null;
+      if (optBtn) {
+        e.preventDefault();
+        var v = Number(optBtn.getAttribute('data-value'));
+        if (answered && state.progress.answers[q.id] === v) advanceFromUI();
+        else selectOption(v);
+        return;
+      }
+      if (e.target && e.target.closest && e.target.closest('button, a, summary')) return;
+      e.preventDefault();
+      if (answered) advanceFromUI();
+      return;
+    }
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      goPrev();
+      return;
+    }
+  }
+
+  function bindEvents() {
+    document.addEventListener('click', function (e) {
+      var el = e.target && e.target.closest ? e.target.closest('[data-action]') : null;
+      if (!el) return;
+      var action = el.getAttribute('data-action');
+      if (!action) return;
+      Promise.resolve(handleClick(action, el)).catch(function () { /* ignore */ });
+    });
+    document.addEventListener('submit', function (e) {
+      var form = e.target;
+      if (!form || !form.getAttribute || !form.getAttribute('data-form')) return;
+      e.preventDefault();
+      Promise.resolve(handleFormSubmit(form)).catch(function () { /* ignore */ });
+    });
+    document.addEventListener('keydown', function (e) {
+      if (KEY_HANDLE_GUARD) return;
+      handleKeydown(e);
+    });
+  }
+
+  /* ---------- API ---------- */
+  function apiState() {
+    var p = state.progress;
+    var qs = activeQuestions();
+    var total;
+    var idx;
+    var answered;
+    if (state.phase === 'result' && state.result) {
+      total = BASE_COUNT + (state.result.deep ? state.result.deep.count : 0);
+      idx = total;
+      answered = total;
+    } else if (state.phase === 'preparing' && p) {
+      total = BASE_COUNT;
+      idx = BASE_COUNT;
+      answered = BASE_COUNT;
+    } else if (p) {
+      total = qs.length;
+      idx = p.index;
+      answered = answeredCountIn(qs, p.answers);
+    } else {
+      total = BASE_COUNT;
+      idx = 0;
+      answered = 0;
+    }
+    var profile = activeProfile();
+    return {
+      index: idx,
+      total: total,
+      answered: answered,
+      type: currentType(),
+      finished: state.phase === 'result',
+      phase: state.phase,
+      profileId: state.activeId,
+      profileName: profile ? profile.name : '',
+      storage: state.storage.mode,
+      persistent: state.storage.mode === 'host' && !state.storage.notice,
+      deep: p ? { status: p.deepStatus || 'idle', count: p.deep ? p.deep.length : 0, source: p.deepSource || '' } : null,
+    };
+  }
+  function currentType() {
+    if (state.phase === 'result' && state.result) return state.result.type;
+    var p = state.progress;
+    if (p && Object.keys(p.answers).length) {
+      var dims = pooledDims(p.answers, p.deep);
+      return typeOf(dims);
+    }
+    return '';
+  }
+  function progressInfo() {
+    var p = state.progress;
+    var qs = activeQuestions();
+    var q = currentQuestion();
+    var out = {
+      ok: true,
+      phase: state.phase,
+      profileId: state.activeId,
+      profileName: (activeProfile() || {}).name || '',
+      index: p ? p.index : 0,
+      total: qs.length,
+      answered: p ? answeredCountIn(qs, p.answers) : 0,
+      answers: p ? clone(p.answers) : {},
+      deep: p ? {
+        status: p.deepStatus || 'idle',
+        count: p.deep ? p.deep.length : 0,
+        source: p.deepSource || '',
+        dims: p.deepDims ? p.deepDims.slice() : [],
+        items: (p.deep || []).map(function (x) { return { id: x.id, text: x.text, dim: x.dim, pole: x.pole, reverse: x.reverse, source: x.source || 'local-deep' }; }),
+      } : null,
+      startedAt: p ? p.startedAt : null,
+      resumable: resumableProgress(p),
+      storage: state.storage.mode,
+      persistent: state.storage.mode === 'host' && !state.storage.notice,
+    };
+    if (q) {
+      out.current = {
+        index: p.index,
+        id: q.id,
+        text: q.text,
+        dim: q.dim,
+        pole: q.pole,
+        reverse: q.reverse,
+        scene: q.scene,
+        source: q.source || '',
+        selected: p.answers[q.id] === undefined ? null : p.answers[q.id],
+      };
+    } else {
+      out.current = null;
+    }
+    return out;
+  }
+  function resultInfo() {
+    if (state.phase === 'result' && state.result) return { ok: true, result: clone(state.result), state: apiState() };
+    if (state.phase !== 'test' && state.phase !== 'preparing' && state.history.length && !state.progress) {
+      return { ok: true, result: clone(state.history[0]), fromHistory: true, state: apiState() };
+    }
+    return { ok: false, error: 'NOT_FINISHED', state: apiState() };
+  }
+  function getBankInfo(includeQuestions) {
+    var counts = { EI: 0, SN: 0, TF: 0, JP: 0 };
+    var sceneCounts = {};
+    var reverse = 0;
+    BASE.forEach(function (q) {
+      counts[q.dim] += 1;
+      sceneCounts[q.scene] = (sceneCounts[q.scene] || 0) + 1;
+      if (q.reverse) reverse += 1;
+    });
+    var deepPool = [];
+    DIM_KEYS.forEach(function (d) {
+      (DEEP_POOL[d] || []).forEach(function (q) { deepPool.push({ id: q.id, text: q.text, dim: q.dim, pole: q.pole, reverse: q.reverse }); });
+    });
+    var info = {
+      ok: true,
+      baseCount: BASE_COUNT,
+      dimCounts: counts,
+      sceneCounts: sceneCounts,
+      reverseCount: reverse,
+      deepPoolCount: deepPool.length,
+      types: Object.keys(TYPES),
+      rarityTiers: RARITY_TIERS.map(function (t) { return { label: t.label, range: t.range }; }),
+    };
+    if (includeQuestions) {
+      info.base = BASE.map(function (q) { return { id: q.id, text: q.text, dim: q.dim, pole: q.pole, reverse: q.reverse, scene: q.scene }; });
+      info.deepPool = deepPool;
+    }
+    return info;
+  }
+  async function applyAction(name, args) {
+    var action = name && typeof name === 'object' ? name.action : name;
+    var params = name && typeof name === 'object' ? (name.args || {}) : (args || {});
+    if (!params || typeof params !== 'object') params = {};
+    try {
+      if (action === 'start_test') return await startTest({ profileId: params.profileId || params.id, fresh: params.fresh });
+      if (action === 'answer') return await applyAnswer(params);
+      if (action === 'get_progress') return progressInfo();
+      if (action === 'get_result') return resultInfo();
+      if (action === 'restart') return await restartActive();
+      if (action === 'list_profiles') return { ok: true, profiles: clone(state.profiles), activeId: state.activeId, state: apiState() };
+      if (action === 'select_profile') return await switchProfile(params.profileId || params.id);
+      if (action === 'create_profile') return await createProfile(params.name);
+      if (action === 'rename_profile') return await renameProfile(params.profileId || params.id, params.name);
+      if (action === 'delete_profile') return await deleteProfile(params.profileId || params.id);
+      if (action === 'get_bank') return getBankInfo(params.questions === true || params.full === true);
+      if (action === 'continue_test') return await continueTest();
+      if (action === 'skip_deep') { await skipDeep(); return { ok: true, action: 'skip_deep', state: apiState() }; }
+      return { ok: false, error: 'UNKNOWN_ACTION' };
+    } catch (err) {
+      return { ok: false, error: 'INTERNAL_ERROR', message: String((err && err.message) || err).slice(0, 160) };
+    }
+  }
+  var ACTIONS = [
+    { name: 'start_test', description: '开始/重开当前档案的测试；可选参数 profileId 先切换档案，fresh=false 则续答。' },
+    { name: 'answer', description: '回答当前题并自动前进：{index: 当前题号（0 基）, value: 1..5}。index 与当前题号不一致会报 INDEX_MISMATCH。' },
+    { name: 'get_progress', description: '读取当前档案的测试进度、答案与当前题目（含题干/维度/选项）。' },
+    { name: 'get_result', description: '读取当前档案的测试结果（融合人格、四维、场景、三层人格、稀有度、稀缺度）；未完成返回 NOT_FINISHED。' },
+    { name: 'restart', description: '清空当前档案的进行中进度并回到封面（历史结果保留）。' },
+    { name: 'list_profiles', description: '列出本地档案与当前选中档案。' },
+    { name: 'select_profile', description: '切换档案：{profileId}，回到该档案的封面（含续答入口）。' },
+    { name: 'create_profile', description: '新建档案：{name}，创建后自动选中。' },
+    { name: 'rename_profile', description: '重命名档案：{profileId, name}。' },
+    { name: 'delete_profile', description: '删除档案：{profileId}；最后一个档案不可删除。' },
+    { name: 'get_bank', description: '只读：返回题库元数据（112 道基础题 + 48 道本地深挖池 + 维度/场景分布）；参数 {full:true} 附带全部题目。' },
+    { name: 'continue_test', description: '继续当前档案上次的作答（等同封面「继续上次」）。' },
+    { name: 'skip_deep', description: '在深挖题准备阶段跳过追加题，直接用基础题看结果。' },
+  ];
+
+  /* ---------- 启动 ---------- */
+  async function boot() {
+    initStore();
+    try {
+      await loadProfiles();
+      await loadProfileState();
+      await refreshMetas();
+    } catch (e) {
+      // 存储读取异常：安全回退到默认档案 / 封面，不白屏
+      fallbackToMemory();
+      if (!state.profiles.length) {
+        state.profiles = [{ id: DEFAULT_PROFILE_ID, name: DEFAULT_PROFILE_NAME, createdAt: Date.now() }];
+        state.activeId = DEFAULT_PROFILE_ID;
+      }
+      state.progress = null;
+      state.history = [];
+      state.askedAll = {};
+      normalizeAskedFor(state.activeId);
+    }
+    // 恢复：基础题已答完且深挖待生成 → 重新进入准备
+    var p = state.progress;
+    if (p && p.index >= BASE_COUNT && (!p.deep || !p.deep.length) && p.deepStatus === 'pending') {
+      var amb = p.deepDims && p.deepDims.length ? p.deepDims.slice() : ambiguousDimsFrom(p.answers, []);
+      if (amb.length) {
+        state.phase = 'preparing';
+        state.prepDims = amb.slice();
+        render();
+        launchDeepPrep(amb);
+      } else {
+        // 已经不需要深挖：直接结算
+        state.phase = 'test';
+        state.progress.index = BASE_COUNT;
+        await finishTest('none');
+      }
+    } else {
+      state.phase = 'cover';
+      render();
+    }
+    // 若页面在等待 FDE2E_HOST 注入前就完成启动，稍后再探测一次存储模式（最多几次）
+    if (state.storage.notice && !detectHostStorage()) {
+      var tries = 0;
+      var timer = setInterval(function () {
+        tries += 1;
+        var s = detectHostStorage();
+        if (s) {
+          clearInterval(timer);
+          store.host = s;
+          store.useHost = true;
+          state.storage = { mode: 'host', notice: false };
+          if (state.phase === 'cover' && !state.touched) {
+            // 启动时宿主存储尚未就绪：此时用户还没操作，重新从宿主读取档案/进度，避免误用内存空档案
+            loadProfiles().then(loadProfileState).then(refreshMetas).then(function () {
+              if (state.phase === 'cover' && !state.touched) render();
+            }).catch(function () { /* 读取失败：保留已渲染的封面 */ });
+          } else if (state.phase === 'cover') {
+            render();
+          }
+        } else if (tries >= 6) {
+          clearInterval(timer);
+        }
+      }, 250);
+    }
+  }
+  function exposeApi() {
+    var api = {
+      listActions: function () { return ACTIONS.map(function (a) { return { name: a.name, description: a.description }; }); },
+      getState: function () { return apiState(); },
+      apply: function (action, args) { return applyAction(action, args); },
+    };
+    try {
+      Object.defineProperty(window, 'FDE2E_APP', { value: api, configurable: true, writable: true });
+    } catch (e) {
+      window.FDE2E_APP = api;
+    }
+  }
+  exposeApi();
+  bindEvents();
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', function () { boot(); });
+  } else {
+    boot();
+  }
+})();
+
+</script>
+</body>
+</html>
