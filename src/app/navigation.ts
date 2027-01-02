@@ -9,6 +9,7 @@ import { installRouteListener, navigate, parseRoute, buildRoute, type Route, typ
 import { withViewTransition } from './viewTransition.js'
 import { newChat, selectSession, useChatStore } from '../services/chat/store.js'
 import { closeTradePanel, openTradePanel, useTradeUiState } from '../components/trade/tradeUiState.js'
+import { recallPendingListing, rememberPendingListing } from '../components/trade/listingHandoff.js'
 import { showToast } from '../components/base/toastState.js'
 
 const currentTradeQuery = (): TradeRouteQuery | null => {
@@ -96,6 +97,14 @@ const tradeOpenOptions = (trade: TradeRouteQuery) => ({
   ...(trade.listing !== undefined ? { listingRaw: trade.listing } : {}),
 })
 
+/** 带 listing 的深链先落盘 pending（跨 OIDC/刷新），再由 openTradePanel 解码消费。 */
+const openListingHandoff = (trade: TradeRouteQuery): void => {
+  if (trade.listing !== undefined) {
+    rememberPendingListing(trade.listing)
+  }
+  openTradePanel(tradeOpenOptions(trade))
+}
+
 const findSession = (id: string): boolean =>
   useChatStore.getState().sessions.some((session) => session.id === id)
 
@@ -122,7 +131,7 @@ const applyRouteState = (route: Route): void => {
       selectSession(route.sessionId)
     }
     if (route.trade) {
-      openTradePanel(tradeOpenOptions(route.trade))
+      openListingHandoff(route.trade)
     } else if (trade.panelOpen) {
       closeTradePanel()
     }
@@ -133,7 +142,7 @@ const applyRouteState = (route: Route): void => {
     newChat()
   }
   if (route.trade) {
-    openTradePanel(tradeOpenOptions(route.trade))
+    openListingHandoff(route.trade)
   } else if (trade.panelOpen) {
     closeTradePanel()
   }
@@ -181,7 +190,9 @@ export const initializeRoute = (): void => {
         selectSession(route.sessionId)
       }
       if (route.trade) {
-        openTradePanel(tradeOpenOptions(route.trade))
+        openListingHandoff(route.trade)
+      } else if (recallPendingListing() !== null) {
+        openTradePanel({ role: 'seller', tab: 'products', listingRaw: recallPendingListing() ?? undefined })
       } else if (useTradeUiState.getState().panelOpen) {
         closeTradePanel()
       }
@@ -201,7 +212,13 @@ export const initializeRoute = (): void => {
   // home / 未知 hash：保留 kernel 已恢复的 activeId，应用交易参数后归一 hash
   // （归一同时移除 `listing` 参数：刷新不再二次弹、预填后不重复预填）
   if (route.trade) {
-    openTradePanel(tradeOpenOptions(route.trade))
+    openListingHandoff(route.trade)
+  } else {
+    // OIDC 跳转/刷新会丢 hash：未消费的上架交接包从 sessionStorage 恢复
+    const pending = recallPendingListing()
+    if (pending !== null) {
+      openTradePanel({ role: 'seller', tab: 'products', listingRaw: pending })
+    }
   }
   flushRouteSync({ replace: true, force: true })
 }

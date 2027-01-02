@@ -78,11 +78,12 @@ const parseTradeQuery = (query: string): TradeRouteQuery | null => {
     : isTradeRole(roleParam)
       ? roleParam
       : 'buyer'
-  const tab = params.get('tab') ?? ''
+  // 上架交接必须落到卖家「商品管理」页：忽略请求里的 tab（否则 orders 页不挂载预填表单）
+  const tab = hasListing ? 'products' : (params.get('tab') ?? '')
   return {
     role,
     tab,
-    hasTab: params.has('tab'),
+    hasTab: hasListing ? true : params.has('tab'),
     ...(hasListing ? { listing: listingRaw } : {}),
   }
 }

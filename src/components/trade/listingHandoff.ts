@@ -20,7 +20,7 @@ export type ListingHandoff = {
   v: 1
   productName: string
   description?: string
-  seller?: string
+  seller: string
   /** 最终生效价格（priceCents 优先，其次 tiers[0].priceCents） */
   priceCents: number
   tiers?: ListingTier[]
@@ -100,18 +100,15 @@ const decodeListingObject = (parsed: unknown): ListingDecodeResult => {
       description = trimmed
     }
   }
-  let seller: string | undefined
-  if (parsed.seller !== undefined) {
-    if (typeof parsed.seller !== 'string') {
-      return { ok: false, error: '上架包卖家（seller）不是字符串' }
-    }
-    const trimmed = parsed.seller.trim().replace(/^@/, '')
-    if (trimmed.length > LISTING_SELLER_MAX_LENGTH) {
-      return { ok: false, error: `卖家用户名过长（最多 ${LISTING_SELLER_MAX_LENGTH} 字）` }
-    }
-    if (trimmed) {
-      seller = trimmed
-    }
+  if (typeof parsed.seller !== 'string') {
+    return { ok: false, error: '上架包缺少卖家（seller）' }
+  }
+  const seller = parsed.seller.trim().replace(/^@/, '')
+  if (!seller) {
+    return { ok: false, error: '上架包卖家（seller）为空' }
+  }
+  if (seller.length > LISTING_SELLER_MAX_LENGTH) {
+    return { ok: false, error: `卖家用户名过长（最多 ${LISTING_SELLER_MAX_LENGTH} 字）` }
   }
   let tiers: ListingTier[] | undefined
   if (parsed.tiers !== undefined) {
@@ -147,7 +144,7 @@ const decodeListingObject = (parsed: unknown): ListingDecodeResult => {
       v: 1,
       productName,
       ...(description !== undefined ? { description } : {}),
-      ...(seller !== undefined ? { seller } : {}),
+      seller,
       priceCents,
       ...(tiers !== undefined ? { tiers } : {}),
     },
@@ -193,4 +190,41 @@ export const listingSellerMismatch = (
     return null
   }
   return `该上架包属于 @${listing.seller}，你当前是 @${currentUsername}`
+}
+
+
+const PENDING_KEY = 'trade:listing:pending:v1'
+
+/** 记住尚未消费的上架交接包（sessionStorage，跨 OIDC 跳转/刷新保留；成功后清除）。 */
+export const rememberPendingListing = (raw: string): void => {
+  try {
+    sessionStorage.setItem(PENDING_KEY, JSON.stringify({ raw, at: Date.now() }))
+  } catch {
+    // 隐私模式/存储被禁：不影响当前页面内的预填
+  }
+}
+
+export const recallPendingListing = (): string | null => {
+  try {
+    const text = sessionStorage.getItem(PENDING_KEY)
+    if (!text) {
+      return null
+    }
+    const parsed: unknown = JSON.parse(text)
+    if (!parsed || typeof parsed !== 'object') {
+      return null
+    }
+    const raw = (parsed as { raw?: unknown }).raw
+    return typeof raw === 'string' && raw !== '' ? raw : null
+  } catch {
+    return null
+  }
+}
+
+export const forgetPendingListing = (): void => {
+  try {
+    sessionStorage.removeItem(PENDING_KEY)
+  } catch {
+    // ignore
+  }
 }

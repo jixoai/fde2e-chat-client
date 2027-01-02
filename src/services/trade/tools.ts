@@ -267,11 +267,12 @@ export const createTradeTools = (): TradeMcpTool[] => {
       name: 'trade_initiate_payment',
       source: 'trade',
       description:
-        '针对商品发起购买：用商品 kemPub 加密买家输入 → POST 卖家子域 /goods/{id}/orders → 发起 points payment 意图并打开全局确认图层（不直接完成支付；用户输入交易密码确认后订单变 paid 并发 order.paid relay）。参数 productId（来自 trade_list_products 或 trade_browse_products）、buyerInput（任意 JSON 对象，会加密给卖家）、可选 idempotencyKey。返回 {needsConfirmation:true,intentId,orderId,summary}。',
+        '针对商品发起购买：用商品 kemPub 加密买家输入 → POST 卖家子域 /goods/{id}/orders → 发起 points payment 意图并打开全局确认图层（不直接完成支付；用户输入交易密码确认后订单变 paid 并发 order.paid relay）。参数 productId（来自 trade_list_products 或 trade_browse_products）、buyerInput（任意 JSON 对象，会加密给卖家）、可选 sellerUsername（冷启动时本地无该商品则先拉取该卖家目录再重试）、可选 idempotencyKey。返回 {needsConfirmation:true,intentId,orderId,summary}。',
       inputSchema: {
         type: 'object',
         properties: {
           productId: { type: 'string', minLength: 1, maxLength: 128 },
+          sellerUsername: { type: 'string', minLength: 1, maxLength: 64 },
           buyerInput: {},
           buyerInputCipher: { type: 'object' },
           idempotencyKey: { type: 'string', maxLength: 128 },
@@ -282,7 +283,17 @@ export const createTradeTools = (): TradeMcpTool[] => {
       annotations: { readOnlyHint: false, destructiveHint: true },
       execute: async (args, ctx: ToolExecContext) => {
         const productId = requireArgs(args, 'productId', 'string') as string
-        const product = await getProduct(productId)
+        let product = await getProduct(productId)
+        if (!product) {
+          // 冷启动：商品在本机目录/内存里还没有。带上 sellerUsername 时先拉一次卖家目录再重试。
+          const sellerUsername = optionalString(args, 'sellerUsername')?.trim()
+          if (sellerUsername) {
+            const browsed = await browseSellerProducts(sellerUsername)
+            if (browsed.ok) {
+              product = await getProduct(productId)
+            }
+          }
+        }
         if (!product) {
           return { error: 'E_NOT_FOUND', message: '商品不存在' }
         }

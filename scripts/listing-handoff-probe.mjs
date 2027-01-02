@@ -115,17 +115,19 @@ const pass = (name) => {
 }
 
 {
-  // 合法：无 tiers、无 description、无 seller；emoji UTF-8
+  // 合法：无 tiers、无 description（seller 必填）；emoji UTF-8
   const listing = expectOk(
-    encodeListing({ v: 1, productName: '占卜🔮服务', priceCents: 1 }),
+    encodeListing({ v: 1, productName: '占卜🔮服务', seller: 'alice', priceCents: 1 }),
     '无 tiers 最少字段'
   )
   assert.equal(listing.productName, '占卜🔮服务')
   assert.equal(listing.description, undefined)
-  assert.equal(listing.seller, undefined)
+  assert.equal(listing.seller, 'alice')
   assert.equal(listing.tiers, undefined)
   assert.equal(listing.priceCents, 1)
-  pass('无 tiers/description/seller + emoji UTF-8 + price 下限')
+  const missingSeller = decodeListing(encodeListing({ v: 1, productName: '占卜🔮服务', priceCents: 1 }))
+  assert.equal(missingSeller.ok, false, '缺 seller 必须判非法（与 CONTRACTS §8 / Go 端一致）')
+  pass('无 tiers/description + seller 必填 + emoji UTF-8 + price 下限')
 }
 
 {
@@ -134,6 +136,7 @@ const pass = (name) => {
     encodeListing({
       v: 1,
       productName: '优先直价',
+      seller: 'alice',
       priceCents: 250,
       tiers: [{ label: '档位', priceCents: 999 }],
     }),
@@ -150,6 +153,7 @@ const pass = (name) => {
       encodeListing({
         v: 1,
         productName: '回退价格',
+        seller: 'alice',
         ...(bad !== undefined ? { priceCents: bad } : {}),
         tiers: [{ label: '第一档', priceCents: 321 }],
       }),
@@ -164,11 +168,10 @@ const pass = (name) => {
   // seller 校验提示
   assert.equal(listingSellerMismatch({ seller: 'alice' }, 'alice'), null)
   assert.equal(listingSellerMismatch({ seller: '@Alice' }, 'alice'), null)
-  assert.equal(listingSellerMismatch({ seller: undefined }, 'bob'), null)
   assert.equal(listingSellerMismatch({ seller: 'alice' }, null), null)
   const msg = listingSellerMismatch({ seller: 'alice' }, 'bob')
   assert.equal(msg, '该上架包属于 @alice，你当前是 @bob')
-  pass('seller 校验：一致/@前缀大小写/缺失/未登录不提示，不一致给可读提示')
+  pass('seller 校验：一致/@前缀大小写/未登录不提示，不一致给可读提示')
 }
 
 {
@@ -186,22 +189,24 @@ const pass = (name) => {
     ['JSON 非对象（字符串）', encodeListing('hello')],
     ['v 缺失', encodeListing({ productName: 'x', priceCents: 1 })],
     ['v≠1', encodeListing({ v: 2, productName: 'x', priceCents: 1 })],
-    ['名称缺失', encodeListing({ v: 1, priceCents: 1 })],
-    ['名称为空', encodeListing({ v: 1, productName: '   ', priceCents: 1 })],
-    ['名称非字符串', encodeListing({ v: 1, productName: 123, priceCents: 1 })],
-    ['名称过长', encodeListing({ v: 1, productName: 'a'.repeat(81), priceCents: 1 })],
-    ['描述非字符串', encodeListing({ v: 1, productName: 'x', priceCents: 1, description: 1 })],
-    ['描述过长', encodeListing({ v: 1, productName: 'x', priceCents: 1, description: 'd'.repeat(501) })],
+    ['名称缺失', encodeListing({ v: 1, seller: 'alice', priceCents: 1 })],
+    ['名称为空', encodeListing({ v: 1, seller: 'alice', productName: '   ', priceCents: 1 })],
+    ['名称非字符串', encodeListing({ v: 1, seller: 'alice', productName: 123, priceCents: 1 })],
+    ['名称过长', encodeListing({ v: 1, seller: 'alice', productName: 'a'.repeat(81), priceCents: 1 })],
+    ['描述非字符串', encodeListing({ v: 1, seller: 'alice', productName: 'x', priceCents: 1, description: 1 })],
+    ['描述过长', encodeListing({ v: 1, seller: 'alice', productName: 'x', priceCents: 1, description: 'd'.repeat(501) })],
+    ['卖家缺失', encodeListing({ v: 1, productName: 'x', priceCents: 1 })],
+    ['卖家为空', encodeListing({ v: 1, productName: 'x', priceCents: 1, seller: '   ' })],
     ['卖家非字符串', encodeListing({ v: 1, productName: 'x', priceCents: 1, seller: 1 })],
     ['卖家过长', encodeListing({ v: 1, productName: 'x', priceCents: 1, seller: 's'.repeat(65) })],
-    ['tiers 非数组', encodeListing({ v: 1, productName: 'x', priceCents: 1, tiers: '[]' })],
-    ['tiers 过多', encodeListing({ v: 1, productName: 'x', priceCents: 1, tiers: Array.from({ length: 21 }, (_, i) => ({ label: `t${i}`, priceCents: 1 })) })],
-    ['tiers 缺 label', encodeListing({ v: 1, productName: 'x', priceCents: 1, tiers: [{ priceCents: 1 }] })],
-    ['tiers label 为空', encodeListing({ v: 1, productName: 'x', priceCents: 1, tiers: [{ label: ' ', priceCents: 1 }] })],
-    ['tiers 价格非法', encodeListing({ v: 1, productName: 'x', priceCents: 1, tiers: [{ label: 't', priceCents: 0 }] })],
-    ['价格全部缺失', encodeListing({ v: 1, productName: 'x' })],
-    ['价格全部非法（price+tiers）', encodeListing({ v: 1, productName: 'x', priceCents: -1, tiers: [{ label: 't', priceCents: 0 }] })],
-    ['价格超上限', encodeListing({ v: 1, productName: 'x', priceCents: 100000001 })],
+    ['tiers 非数组', encodeListing({ v: 1, seller: 'alice', productName: 'x', priceCents: 1, tiers: '[]' })],
+    ['tiers 过多', encodeListing({ v: 1, seller: 'alice', productName: 'x', priceCents: 1, tiers: Array.from({ length: 21 }, (_, i) => ({ label: `t${i}`, priceCents: 1 })) })],
+    ['tiers 缺 label', encodeListing({ v: 1, seller: 'alice', productName: 'x', priceCents: 1, tiers: [{ priceCents: 1 }] })],
+    ['tiers label 为空', encodeListing({ v: 1, seller: 'alice', productName: 'x', priceCents: 1, tiers: [{ label: ' ', priceCents: 1 }] })],
+    ['tiers 价格非法', encodeListing({ v: 1, seller: 'alice', productName: 'x', priceCents: 1, tiers: [{ label: 't', priceCents: 0 }] })],
+    ['价格全部缺失', encodeListing({ v: 1, seller: 'alice', productName: 'x' })],
+    ['价格全部非法（price+tiers）', encodeListing({ v: 1, seller: 'alice', productName: 'x', priceCents: -1, tiers: [{ label: 't', priceCents: 0 }] })],
+    ['价格超上限', encodeListing({ v: 1, seller: 'alice', productName: 'x', priceCents: 100000001 })],
     ['原始串超长', 'A'.repeat(8193)],
   ]
   for (const [label, raw] of cases) {

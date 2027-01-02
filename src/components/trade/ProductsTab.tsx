@@ -19,7 +19,7 @@ import {
 import { Button } from '../base/Button.js'
 import { describeInputSchema, formatPoints, parseInputSchema } from './tradeFormat.js'
 import { clearListingHandoff, setConfirmError, useTradeUiState } from './tradeUiState.js'
-import { listingSellerMismatch } from './listingHandoff.js'
+import { forgetPendingListing, listingSellerMismatch } from './listingHandoff.js'
 import { SchemaEditor } from './SchemaEditor.js'
 import {
   createSchemaEditorState,
@@ -466,6 +466,7 @@ const CreateProductForm = () => {
       setHandoffNotice({ kind: 'error', text: `上架交接链接无效：${listingHandoff.error}` })
     }
     clearListingHandoff()
+    forgetPendingListing()
   }, [listingHandoff, accountUsername])
 
   const unlocked = useTradeStore((state) => state.unlocked)
