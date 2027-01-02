@@ -246,8 +246,10 @@ try {
       const corner2 = ctx.getImageData(1020, 1020, 1, 1).data
       const center = ctx.getImageData(512, 512, 1, 1).data
       const midEdge = ctx.getImageData(512, 20, 1, 1).data
-      // 连续圆角（Apple/Icon Composer 0.26×size）对角线首不透明像素 = 78px（实测与参考一致；圆弧 0.26 半径≈89、
-      // 旧超椭圆 n=5 只有≈36——太方）；再用边界行跨度核验连续曲率轮廓（与 Liquid Composer traceSquircle 同值）。
+      // 连续圆角（Apple/Icon Composer 0.26×size）对角线首不透明像素 = 78px。
+      // 行跨度基准取自 Liquid Composer 自身渲染的 public/icon-1024.png 逐像素实测：
+      //   diag=78, y0=[320,703], y10=[197,826], y40=[126,897], y200=[10,1013]
+      // （y=0 只有半像素覆盖，故容差略宽；y≥10 收紧到 ±8px）。旧自研蒙版在 y0 会外扩到 306，属假基准。
       let diagFirst = 0
       for (let t = 0; t < 512; t += 1) {
         const px = ctx.getImageData(t, t, 1, 1).data
@@ -306,10 +308,11 @@ try {
     assert.ok(item.centerAlpha > 200, `${item.id} 中心不透明（alpha=${item.centerAlpha}）`)
     assert.ok(item.edgeAlpha > 100, `${item.id} 顶边内缩处不透明（alpha=${item.edgeAlpha}）`)
     assert.ok(item.diagFirst >= 72 && item.diagFirst <= 84, `${item.id} 连续圆角对角线首不透明像素≈78px（实测 ${item.diagFirst}px；超椭圆 n=5 仅≈36 → 被拒）`)
-    assert.ok(item.spans.y0[0] >= 300 && item.spans.y0[0] <= 312, `${item.id} 顶行左缘≈306（连续圆角，实测 ${item.spans.y0[0]}）`)
-    assert.ok(item.spans.y40[0] >= 118 && item.spans.y40[0] <= 132, `${item.id} y=40 左缘≈125（实测 ${item.spans.y40[0]}）`)
-    assert.ok(item.spans.y200[0] >= 6 && item.spans.y200[0] <= 14, `${item.id} y=200 左缘≈9（实测 ${item.spans.y200[0]}）`)
-    assert.ok(item.spans.y10[0] >= 188 && item.spans.y10[0] <= 204, `${item.id} y=10 左缘≈196（实测 ${item.spans.y10[0]}）`)
+    assert.ok(item.spans.y0[0] >= 310 && item.spans.y0[0] <= 330, `${item.id} 顶行左缘≈318（LC 参考 320；连续圆角，实测 ${item.spans.y0[0]}）`)
+    assert.ok(item.spans.y0[1] >= 694 && item.spans.y0[1] <= 714, `${item.id} 顶行右缘≈704（LC 参考 703，实测 ${item.spans.y0[1]}）`)
+    assert.ok(item.spans.y40[0] >= 118 && item.spans.y40[0] <= 134, `${item.id} y=40 左缘≈126（LC 参考 126，实测 ${item.spans.y40[0]}）`)
+    assert.ok(item.spans.y200[0] >= 6 && item.spans.y200[0] <= 16, `${item.id} y=200 左缘≈10（LC 参考 10，实测 ${item.spans.y200[0]}）`)
+    assert.ok(item.spans.y10[0] >= 190 && item.spans.y10[0] <= 206, `${item.id} y=10 左缘≈198（LC 参考 197，实测 ${item.spans.y10[0]}）`)
     assert.equal(item.arcProbeAlpha, 0, `${item.id} (60,60) 在连续圆角外（alpha=${item.arcProbeAlpha}；旧超椭圆 n=5 此处在内）`)
     assert.ok(item.bgSpread > 60, `${item.id} Paper mesh 背景色场有真实空间变化（背景采样 RGB 极差=${item.bgSpread}；单色/错位色场会被拒）`)
     const base64 = item.png.slice('data:image/png;base64,'.length)

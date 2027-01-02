@@ -60,6 +60,7 @@ import {
 } from './iconGen/validate.js'
 import { loadKubaiLayers, loadKubaiPath } from './iconGen/kubai.js'
 import { iconSpecHash, ICON_CACHE_PNG_SIZE, ICON_THUMB_SIZE, renderIconToPng } from './iconGen/glrender.js'
+import { GLASS_BACK, GLASS_FRONT, GLASS_SINGLE } from './iconGen/glassPresets.js'
 import type { IconGlass, IconLayer, MiniAppIcon } from './iconGen/types.js'
 import { utf8ByteLength } from './utf8.js'
 
@@ -1384,14 +1385,7 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
       const from = palette[0] ?? '#6366F1'
       const to = palette[1] ?? palette[2] ?? '#A855F7'
       const glyphColor = palette[2] ?? '#FFFFFF'
-      const glass: IconGlass = {
-        specular: 1,
-        shadow: 0.34,
-        translucency: 0.55,
-        blur: 0.3,
-        refraction: 0.38,
-        ...(glassResult.value ?? {}),
-      }
+      const glass: IconGlass = { ...GLASS_SINGLE, ...(glassResult.value ?? {}) }
       // 背景用 @paper-design/shaders 的 mesh 渐变（5 色流动色场，确定性静态帧）；from/to 为降级兜底
       const mixHex = (a: string, b: string, t: number): string => {
         const p = /^#([0-9a-f]{6})$/i.exec(a.trim())
@@ -1434,10 +1428,8 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
             ...(stroke
               ? { stroke: glyphColor, strokeWidth: layer.strokeWidth ?? 1.25 }
               : { fill: glyphColor }),
-            opacity: back ? 0.42 : 0.97,
-            glass: back
-              ? { specular: 1, shadow: 0.46, translucency: 0.72, blur: 0.42, refraction: 0.55, ...glassOverride }
-              : { specular: 1, shadow: 0.28, translucency: 0.12, blur: 0.1, refraction: 0.22, ...glassOverride },
+            opacity: back ? 0.62 : 0.97,
+            glass: back ? { ...GLASS_BACK, ...glassOverride } : { ...GLASS_FRONT, ...glassOverride },
           })
         }
       } else {
