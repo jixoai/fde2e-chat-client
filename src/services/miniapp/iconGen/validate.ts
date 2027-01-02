@@ -43,7 +43,7 @@ const rejectUnknownKeys = (
 
 const ICON_KEYS = ['generator', 'version', 'appearance', 'layers', 'png', 'thumb'] as const
 const LAYER_KEYS = ['id', 'kind', 'd', 'viewBox', 'fill', 'stroke', 'strokeWidth', 'opacity', 'glass'] as const
-const GLASS_KEYS = ['specular', 'shadow', 'translucency', 'blur', 'refraction', 'tint'] as const
+const GLASS_KEYS = ['specular', 'shadow', 'translucency', 'blur', 'refraction', 'density', 'tint'] as const
 const GRADIENT_KEYS = ['from', 'to', 'angle', 'mesh', 'meshDistortion', 'meshSwirl', 'meshGrainMixer', 'meshGrainOverlay', 'meshFrame'] as const
 
 const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i
@@ -96,7 +96,7 @@ export const validateGlass = (input: unknown, path = 'glass'): ValidationResult<
     return unknownGlass
   }
   const out: IconGlass = {}
-  for (const key of ['specular', 'shadow', 'translucency', 'blur', 'refraction'] as const) {
+  for (const key of ['specular', 'shadow', 'translucency', 'blur', 'refraction', 'density'] as const) {
     const value = raw[key]
     if (value === undefined) {
       continue

@@ -260,15 +260,20 @@ const mod2 = mod
     for (const layer of pathLayers) {
       assert.ok(layer.d && layer.glass, `${preset.id}/${layer.id} path + glass`)
       assert.ok(layer.glass.specular >= 0.9, `${preset.id}/${layer.id} glass.specular 拉满（${layer.glass.specular}）`)
-      assert.ok(layer.opacity !== undefined && layer.opacity <= 0.98, `${preset.id}/${layer.id} opacity 参与半透明（${layer.opacity}）`)
+      // 透明必须由 glass.density 承担：压 layer.opacity 会把边缘高光/投影一起压暗（白涂层观感）
+      assert.ok(
+        (layer.glass.density ?? 1) <= 0.55,
+        `${preset.id}/${layer.id} glass.density 让本体透光（${layer.glass.density}）`
+      )
+      assert.ok((layer.opacity ?? 1) >= 0.95, `${preset.id}/${layer.id} layer.opacity 保持 1（${layer.opacity}）`)
     }
-    // 底层（back，底板层）必须高半透明/高折射/高模糊（透出 mesh 背景），前景层 crisp。
-    // 识别按玻璃参数（translucency≥0.4），不再依赖 opacity 阈值（配方调整会让阈值判据失效）。
-    const backLayer = pathLayers.find((layer) => (layer.glass.translucency ?? 0) >= 0.4)
-    assert.ok(backLayer, `${preset.id} 存在高透底板层（translucency ≥ 0.4）`)
-    assert.ok((backLayer.glass.translucency ?? 0) >= 0.45, `${preset.id} 底板层 glass.translucency 生效（${backLayer.glass.translucency}）`)
-    assert.ok((backLayer.glass.refraction ?? 0) >= 0.3, `${preset.id} 底板层 glass.refraction 生效（${backLayer.glass.refraction}）`)
-    assert.ok((backLayer.glass.blur ?? 0) >= 0.25, `${preset.id} 底板层 glass.blur 生效（${backLayer.glass.blur}）`)
+    // 底层（back，磨砂底板）必须低密度 + 高折射 + 磨砂（透出 mesh 背景），前景层 crisp。
+    // 识别按 blur（磨砂底板 ≥0.25，前景 crisp ≤0.2）：density 两档太接近，不能当判据。
+    const backLayer = pathLayers.find((layer) => (layer.glass.blur ?? 0) >= 0.25)
+    assert.ok(backLayer, `${preset.id} 存在磨砂底板层（blur ≥ 0.25）`)
+    assert.ok((backLayer.glass.translucency ?? 0) >= 0.3, `${preset.id} 底板层 glass.translucency 生效（${backLayer.glass.translucency}）`)
+    assert.ok((backLayer.glass.refraction ?? 0) >= 0.5, `${preset.id} 底板层 glass.refraction 强折射（${backLayer.glass.refraction}）`)
+    assert.ok((backLayer.glass.blur ?? 0) >= 0.25, `${preset.id} 底板层 glass.blur 磨砂（${backLayer.glass.blur}）`)
     // mesh 背景（Paper Shaders）必须存在（多色色场）
     const bgFill = preset.icon.layers[0]?.fill
     assert.ok(bgFill && typeof bgFill === 'object' && Array.isArray(bgFill.mesh) && bgFill.mesh.length >= 3, `${preset.id} Paper mesh 背景 ≥3 色`)
@@ -648,8 +653,11 @@ const mod2 = mod
   assert.ok(genLayersJson.icon.layers.length >= 3, `kubai-layers 写入 ≥3 层（${genLayersJson.icon.layers.length}）`)
   const afterLayers = await storage.getMiniApp(appId)
   assert.ok(afterLayers.icon.layers.length >= 3, 'duotone 分层入库')
-  const backL = afterLayers.icon.layers.find((l) => l.glass && (l.glass.translucency ?? 0) >= 0.4)
-  assert.ok(backL && (backL.opacity ?? 1) < 0.75, '底层为高半透明玻璃板（translucency ≥ 0.4 且 opacity < 0.75）')
+  const backL = afterLayers.icon.layers.find((l) => l.glass && (l.glass.blur ?? 0) >= 0.25)
+  assert.ok(
+    backL && (backL.glass.density ?? 1) <= 0.5 && (backL.opacity ?? 1) >= 0.95,
+    '底层为磨砂玻璃板（blur ≥ 0.25、density ≤ 0.5、opacity 保持 1）'
+  )
   assert.equal(genLayersJson.icon.layers.length, afterLayers.icon.layers.length, '摘要层数一致')
 
   // generate_icon：合法 path + palette 成功

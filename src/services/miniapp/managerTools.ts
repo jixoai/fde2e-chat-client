@@ -1428,7 +1428,7 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
             ...(stroke
               ? { stroke: glyphColor, strokeWidth: layer.strokeWidth ?? 1.25 }
               : { fill: glyphColor }),
-            opacity: back ? 0.62 : 0.97,
+            opacity: 1,
             glass: back ? { ...GLASS_BACK, ...glassOverride } : { ...GLASS_FRONT, ...glassOverride },
           })
         }

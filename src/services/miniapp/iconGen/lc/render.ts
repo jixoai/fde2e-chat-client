@@ -109,6 +109,8 @@ type ResolvedGlass = {
   translucency: number
   shadow: number
   blur: number
+  /** 本体密度（内容 alpha）：1 = 不透明；<1 让背景折射透出（轮廓蒙版不受影响） */
+  density: number
   blurEnabled: boolean
   refractionEnabled: boolean
   aberration: number
@@ -122,6 +124,7 @@ export const resolveGlass = (glass: IconGlass | undefined): ResolvedGlass => {
   const blur = Math.max(0, Math.min(1, glass?.blur ?? 0))
   const translucency = Math.max(0, Math.min(1, glass?.translucency ?? 0))
   const shadow = Math.max(0, Math.min(1, glass?.shadow ?? 0))
+  const density = Math.max(0, Math.min(1, glass?.density ?? 1))
   return {
     enabled: Boolean(glass),
     // 参考实现里 `true` = 自动：亮背景（luma ≥ 0.99）用 inside，其余用 outside
@@ -130,6 +133,7 @@ export const resolveGlass = (glass: IconGlass | undefined): ResolvedGlass => {
     translucency,
     shadow,
     blur,
+    density,
     blurEnabled: blur > 0.01,
     refractionEnabled: refraction > 0.01,
     aberration: Math.min(1, refraction),
@@ -169,6 +173,27 @@ function getScratchCanvas(key: string, width: number, height = width, willReadFr
   ctx.clearRect(0, 0, width, height)
   return entry
 }
+
+// ─── 渲染可观测性（探针/排障：区分 WebGL 管线与降级路径） ───────────────────
+export type LiquidRenderStats = {
+  webglAvailable: boolean
+  hdrTargets: boolean
+  /** 成功经 LiquidGlassRenderer.render 的层数 */
+  glassRenders: number
+  /** render() 抛错后降级到 2D 的次数 */
+  glassFallbacks: number
+  lastError: string
+}
+
+const renderStats: LiquidRenderStats = {
+  webglAvailable: false,
+  hdrTargets: false,
+  glassRenders: 0,
+  glassFallbacks: 0,
+  lastError: '',
+}
+
+export const __getLiquidRenderStats = (): LiquidRenderStats => ({ ...renderStats })
 
 // ─── WebGL 渲染器单例（参考实现 getWebGLRenderer） ──────────────────────────
 let glCanvas: HTMLCanvasElement | null = null
@@ -211,8 +236,11 @@ function getWebGLRenderer(size: number): LiquidGlassRenderer | null {
         throw error
       }
     }
+    renderStats.webglAvailable = true
+    renderStats.hdrTargets = glRenderer.hasHdrTargets
     return glRenderer
   } catch {
+    renderStats.webglAvailable = false
     return null
   }
 }
@@ -656,8 +684,18 @@ const fillToCanvasStyle = (
   return gradient
 }
 
-function rasterizeGlyph(layer: IconLayer, size: number): { canvas: HTMLCanvasElement; frame: Frame } {
-  const { canvas, ctx } = getScratchCanvas('layer-content', size)
+/**
+ * 一层内容栅格化。返回两张同尺寸画布：
+ * - `mask`：轮廓蒙版，alpha=1（SDF 播种、倒角、投影都用它，保证边缘结构与密度无关）；
+ * - `body`：玻璃本体，alpha = `glass.density`（1 = 不透明，低值让背景折射透出）。
+ * density ≥ 0.999 时两者共用同一张画布（零拷贝，等价 Liquid Composer 原行为）。
+ */
+function rasterizeGlyph(
+  layer: IconLayer,
+  size: number,
+  density: number
+): { mask: HTMLCanvasElement; body: HTMLCanvasElement; frame: Frame } {
+  const { canvas: mask, ctx } = getScratchCanvas('layer-mask', size)
   const [vx, vy, vw, vh] = parseViewBox(layer.viewBox)
   const target = size * GLYPH_TARGET_RATIO
   const scale = Math.min(target / vw, target / vh)
@@ -665,33 +703,39 @@ function rasterizeGlyph(layer: IconLayer, size: number): { canvas: HTMLCanvasEle
   const y = (size - vh * scale) / 2
   const frame: Frame = { x, y, w: vw * scale, h: vh * scale }
   const d = layer.d ?? ''
-  if (!d) {
-    return { canvas, frame }
+  if (d) {
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.scale(scale, scale)
+    ctx.translate(-vx, -vy)
+    ctx.lineJoin = 'round'
+    ctx.lineCap = 'round'
+    const path = new Path2D(d)
+    const hasFill = layer.fill !== undefined
+    const hasStroke = layer.stroke !== undefined || (layer.kind === 'path' && layer.fill === undefined)
+    if (hasFill) {
+      ctx.fillStyle = fillToCanvasStyle(ctx, layer.fill as NonNullable<IconLayer['fill']>, vw, vh, vx, vy)
+      ctx.fill(path)
+    }
+    if (hasStroke) {
+      ctx.strokeStyle = layer.stroke ?? (typeof layer.fill === 'string' ? layer.fill : '#FFFFFF')
+      ctx.lineWidth = layer.strokeWidth ?? 2
+      ctx.stroke(path)
+    }
+    if (!hasFill && !hasStroke) {
+      ctx.fillStyle = '#FFFFFF'
+      ctx.fill(path)
+    }
+    ctx.restore()
   }
-  ctx.save()
-  ctx.translate(x, y)
-  ctx.scale(scale, scale)
-  ctx.translate(-vx, -vy)
-  ctx.lineJoin = 'round'
-  ctx.lineCap = 'round'
-  const path = new Path2D(d)
-  const hasFill = layer.fill !== undefined
-  const hasStroke = layer.stroke !== undefined || (layer.kind === 'path' && layer.fill === undefined)
-  if (hasFill) {
-    ctx.fillStyle = fillToCanvasStyle(ctx, layer.fill as NonNullable<IconLayer['fill']>, vw, vh, vx, vy)
-    ctx.fill(path)
+  if (density >= 0.999) {
+    return { mask, body: mask, frame }
   }
-  if (hasStroke) {
-    ctx.strokeStyle = layer.stroke ?? (typeof layer.fill === 'string' ? layer.fill : '#FFFFFF')
-    ctx.lineWidth = layer.strokeWidth ?? 2
-    ctx.stroke(path)
-  }
-  if (!hasFill && !hasStroke) {
-    ctx.fillStyle = '#FFFFFF'
-    ctx.fill(path)
-  }
-  ctx.restore()
-  return { canvas, frame }
+  const { canvas: body, ctx: bc } = getScratchCanvas('layer-content', size)
+  bc.globalAlpha = Math.max(0, Math.min(1, density))
+  bc.drawImage(mask, 0, 0)
+  bc.globalAlpha = 1
+  return { mask, body, frame }
 }
 
 function drawContentTranslucent(outCtx: CanvasRenderingContext2D, contentCanvas: HTMLCanvasElement, frame: Frame, translucency: number): void {
@@ -731,8 +775,8 @@ function renderLayer(
   shadowOpacity: number,
   bgKey: string
 ): RenderedLayer {
-  const { canvas: contentCanvas, frame } = rasterizeGlyph(layer, size)
   const glass = resolveGlass(layer.glass)
+  const { mask: contentCanvas, body: bodyCanvas, frame } = rasterizeGlyph(layer, size, glass.density)
   const { canvas: out, ctx: outCtx } = getScratchCanvas('layer-out', size)
 
   if (!glass.enabled) {
@@ -740,7 +784,7 @@ function renderLayer(
     return { canvas: out, over: null, shadow: null }
   }
 
-  // 平滑光照掩码：与锐利内容/轮廓分离（SDF 兜底与边缘法线用）
+  // 平滑光照掩码：与锐利内容/轮廓分离（SDF 兜底与边缘法线用）；用轮廓蒙版，与本体密度无关
   const lightingBlurPx = Math.max(1, size * 0.0013)
   const { canvas: lightingMask, ctx: mc } = getScratchCanvas('layer-lighting-mask', size)
   mc.filter = `blur(${lightingBlurPx}px)`
@@ -765,7 +809,7 @@ function renderLayer(
       ctx.globalCompositeOperation = 'source-over'
       over = { canvas, alpha: overdrawAlpha }
     }
-    drawContentTranslucent(outCtx, contentCanvas, frame, translucency)
+    drawContentTranslucent(outCtx, bodyCanvas, frame, translucency)
     drawLayerBevel(outCtx, lightingMask, size, LIGHT_ANGLE, contentAvg, averageColor(lightingMask, bgCanvas), placement, glass, layerScratch, rect)
     return { canvas: out, over, shadow }
   }
@@ -811,8 +855,11 @@ function renderLayer(
   }
 
   try {
-    renderer.render(contentCanvas, lightingMask, bgCanvas, params, bgKey, shadowTex)
-  } catch {
+    renderer.render(bodyCanvas, lightingMask, bgCanvas, params, bgKey, shadowTex, contentCanvas)
+    renderStats.glassRenders += 1
+  } catch (error) {
+    renderStats.glassFallbacks += 1
+    renderStats.lastError = error instanceof Error ? error.message.split('\n')[0] ?? '' : String(error)
     return drawWithoutRefraction()
   }
 

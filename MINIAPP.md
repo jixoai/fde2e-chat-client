@@ -56,6 +56,20 @@ application backend.
   `fill.mesh` 1–10 colors + meshDistortion/meshSwirl/meshGrainMixer/meshGrainOverlay/meshFrame,
   from/to gradient fallback); content layers are Path2D rasters placed in the 74% glyph safe area;
   `glassPresets.ts` holds the three shared recipes (back slab / crisp front / single glyph).
+  Glass transparency is carried by `glass.density` (body content alpha, 1 = opaque = Liquid Composer
+  behaviour): the silhouette mask stays alpha=1 so the SDF, bevel rim, and drop shadow keep full
+  strength while the body lets the refracted background through — fading `layer.opacity` instead
+  dims the highlights too, which reads as a translucent white coating instead of glass.
+  `scripts/icongen-glass-verify.mjs` is the quantitative gate: a fully transparent body over a
+  concentric-ring source must compress ring spacing (20px → ~10px, ±6% when refraction is off) and
+  a mid-gray body must show an edge highlight band (+25 levels) that disappears with specular=0;
+  it also asserts WebGL2 + HDR float targets and zero silent fallbacks.
+  One deliberate deviation from the vendored engine: the blur targets (`texA`/`texR`) use
+  `LINEAR_MIPMAP_LINEAR`, and the reference only calls `generateMipmap` when `ceil(radius·3) > 24`;
+  with a small blur radius the mip chain is incomplete and sampling returns `(0,0,0,1)`, so the
+  glass background turned black/gray at 64–256px (and on drivers that enforce completeness). We now
+  always generate the mip chain for the background upload and both blur targets, which makes the
+  body colour identical at 64/128/256/512/1024 (verified by a density×size sweep).
   Without WebGL2 the same pipeline runs its reference no-refraction branch (shadows/bevel/chiclet/
   squircle kept). `squircle.ts` is the Apple continuous corner (0.26×size, straight edge → cubic
   ease-in → arc → cubic ease-out, same construction as Liquid Composer `traceSquircle`) on a 1024

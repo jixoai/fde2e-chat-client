@@ -15,6 +15,12 @@ export type IconGlass = {
   blur?: number
   /** 0..1 折射 UV 偏移强度 */
   refraction?: number
+  /**
+   * 0..1 玻璃本体密度（内容 alpha）：1 = 不透明（Liquid Composer 原行为），
+   * 0.2 ≈ 本体只留 20% 白、其余透出被折射的背景。轮廓蒙版始终按 alpha=1 建 SDF/倒角/投影，
+   * 所以密度只影响本体透光，不影响边缘高光与投影强度。
+   */
+  density?: number
   /** 可选着色颜色 */
   tint?: string
 }

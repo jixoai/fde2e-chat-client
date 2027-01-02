@@ -28,10 +28,10 @@ const makeGlassLayer = (name: string, layer: KubaiLayer): IconLayer => {
   if (stroke) {
     base.stroke = '#FFFFFF'
     base.strokeWidth = layer.strokeWidth ?? 1.25
-    base.opacity = back ? 0.7 : 0.96
+    base.opacity = 1
   } else {
     base.fill = '#FFFFFF'
-    base.opacity = back ? 0.62 : 0.97
+    base.opacity = 1
   }
   base.glass = back ? GLASS_BACK : GLASS_FRONT
   return base
