@@ -415,6 +415,27 @@
   }
 }
 
+.successIdRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.successIdLabel {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.successIdValue {
+  font-family: var(--ds-font-family-code);
+  font-size: 12px;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
 .list {
   display: flex;
   flex-direction: column;

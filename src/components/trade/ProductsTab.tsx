@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useChatStore } from '../../services/chat/store.js'
+import { useHiveSession } from '../../services/hive.js'
+import { copyText } from '../../utils/clipboard.js'
 import {
   browseSellerProducts,
   createOrder,
@@ -16,7 +18,8 @@ import {
 } from '../../services/trade/store.js'
 import { Button } from '../base/Button.js'
 import { describeInputSchema, formatPoints, parseInputSchema } from './tradeFormat.js'
-import { setConfirmError } from './tradeUiState.js'
+import { clearListingHandoff, setConfirmError, useTradeUiState } from './tradeUiState.js'
+import { listingSellerMismatch } from './listingHandoff.js'
 import { SchemaEditor } from './SchemaEditor.js'
 import {
   createSchemaEditorState,
@@ -420,6 +423,10 @@ const ProductCard = ({ product, meId }: { product: TradeProductDTO; meId: string
 /** 卖家上架表单（结构化字段编辑器；高级 JSON 可选，默认不出现裸 JSON） */
 const CreateProductForm = () => {
   const trade = useTradeStore((state) => state.trade)
+  const listingHandoff = useTradeUiState((state) => state.listingHandoff)
+  const tradeAccount = useTradeStore((state) => state.account)
+  const hiveAccount = useHiveSession((state) => state.account)
+  const accountUsername = tradeAccount?.username ?? hiveAccount?.username ?? null
   const [name, setName] = useState('加法器')
   const [description, setDescription] = useState('输入两个数字，返回它们的和。')
   const [price, setPrice] = useState('500')
@@ -431,6 +438,35 @@ const CreateProductForm = () => {
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
+  const [createdProductId, setCreatedProductId] = useState<string | null>(null)
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  /** 上架交接提示：非法 listing 错误 / 卖家不一致提示（一次性消费后保留到用户操作） */
+  const [handoffNotice, setHandoffNotice] = useState<{ kind: 'error' | 'warn'; text: string } | null>(null)
+  const consumedHandoffRef = useRef<unknown>(null)
+
+  // 上架交接深链（listing 参数）：预填表单（名称/描述/价格）或显示可读错误；消费后清空一次性状态
+  useEffect(() => {
+    if (!listingHandoff || consumedHandoffRef.current === listingHandoff) {
+      return
+    }
+    consumedHandoffRef.current = listingHandoff
+    if (listingHandoff.kind === 'ok') {
+      const { listing } = listingHandoff
+      setName(listing.productName)
+      setDescription(listing.description ?? '')
+      setPrice(String(listing.priceCents))
+      setError(null)
+      const mismatch = listingSellerMismatch(listing, accountUsername)
+      setHandoffNotice(mismatch ? { kind: 'warn', text: mismatch } : null)
+    } else {
+      // 非法/损坏 listing：不预填、给出可读错误，表单清空（不保留默认示例值）
+      setName('')
+      setDescription('')
+      setPrice('')
+      setHandoffNotice({ kind: 'error', text: `上架交接链接无效：${listingHandoff.error}` })
+    }
+    clearListingHandoff()
+  }, [listingHandoff, accountUsername])
 
   const unlocked = useTradeStore((state) => state.unlocked)
   const keyRegistered = unlocked && trade?.keyRegistered === true
@@ -463,6 +499,8 @@ const CreateProductForm = () => {
     setSubmitting(true)
     setError(null)
     setSuccess(null)
+    setCreatedProductId(null)
+    setCopyState('idle')
     try {
       const result = await createProduct({
         name: name.trim(),
@@ -482,6 +520,8 @@ const CreateProductForm = () => {
         return
       }
       setSuccess(`已上架商品「${result.product?.name ?? name.trim()}」`)
+      setCreatedProductId(result.product?.id ?? null)
+      setCopyState('idle')
       setName('')
       setDescription('')
       setPrice('500')
@@ -498,6 +538,21 @@ const CreateProductForm = () => {
   return (
     <div className={styles.section} data-testid="trade-product-create">
       <h3 className={styles.sectionTitle}>上架商品</h3>
+      {handoffNotice ? (
+        <div
+          className={handoffNotice.kind === 'error' ? styles.errorBox : styles.notice}
+          role={handoffNotice.kind === 'error' ? 'alert' : 'status'}
+          data-testid={
+            handoffNotice.kind === 'error'
+              ? 'trade-listing-error'
+              : 'trade-listing-seller-mismatch'
+          }
+        >
+          <p className={handoffNotice.kind === 'error' ? styles.error : styles.notice}>
+            {handoffNotice.text}
+          </p>
+        </div>
+      ) : null}
       {!keyRegistered ? (
         <div className={styles.errorBox}>
           <p className={styles.error}>
@@ -564,7 +619,29 @@ const CreateProductForm = () => {
       ) : null}
       {success ? (
         <div className={styles.successBox} role="status" data-testid="trade-product-create-success">
-          {success}
+          <span>{success}</span>
+          {createdProductId ? (
+            <span className={styles.successIdRow} data-testid="trade-product-id">
+              <span className={styles.successIdLabel}>商品 ID：</span>
+              <code className={styles.successIdValue}>{createdProductId}</code>
+              <Button
+                size="s"
+                variant="outlined"
+                data-testid="trade-product-id-copy"
+                onClick={async () => {
+                  const copied = await copyText(createdProductId)
+                  setCopyState(copied ? 'copied' : 'failed')
+                }}
+              >
+                {copyState === 'copied' ? '已复制' : '复制商品 ID'}
+              </Button>
+              {copyState === 'failed' ? (
+                <span className={styles.error} role="alert" data-testid="trade-product-id-copy-error">
+                  复制失败，请长按或选中上方商品 ID 手动复制
+                </span>
+              ) : null}
+            </span>
+          ) : null}
         </div>
       ) : null}
       <div className={styles.buttonRow}>

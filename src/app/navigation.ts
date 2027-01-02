@@ -89,6 +89,13 @@ const scheduleRouteSync = (): void => {
   }, 0)
 }
 
+/** 路由的交易参数 → openTradePanel 选项（含上架交接 listing 原始串） */
+const tradeOpenOptions = (trade: TradeRouteQuery) => ({
+  role: trade.role,
+  tab: trade.hasTab ? trade.tab : undefined,
+  ...(trade.listing !== undefined ? { listingRaw: trade.listing } : {}),
+})
+
 const findSession = (id: string): boolean =>
   useChatStore.getState().sessions.some((session) => session.id === id)
 
@@ -115,7 +122,7 @@ const applyRouteState = (route: Route): void => {
       selectSession(route.sessionId)
     }
     if (route.trade) {
-      openTradePanel({ role: route.trade.role, tab: route.trade.hasTab ? route.trade.tab : undefined })
+      openTradePanel(tradeOpenOptions(route.trade))
     } else if (trade.panelOpen) {
       closeTradePanel()
     }
@@ -126,7 +133,7 @@ const applyRouteState = (route: Route): void => {
     newChat()
   }
   if (route.trade) {
-    openTradePanel({ role: route.trade.role, tab: route.trade.hasTab ? route.trade.tab : undefined })
+    openTradePanel(tradeOpenOptions(route.trade))
   } else if (trade.panelOpen) {
     closeTradePanel()
   }
@@ -174,7 +181,7 @@ export const initializeRoute = (): void => {
         selectSession(route.sessionId)
       }
       if (route.trade) {
-        openTradePanel({ role: route.trade.role, tab: route.trade.hasTab ? route.trade.tab : undefined })
+        openTradePanel(tradeOpenOptions(route.trade))
       } else if (useTradeUiState.getState().panelOpen) {
         closeTradePanel()
       }
@@ -192,8 +199,9 @@ export const initializeRoute = (): void => {
     return
   }
   // home / 未知 hash：保留 kernel 已恢复的 activeId，应用交易参数后归一 hash
+  // （归一同时移除 `listing` 参数：刷新不再二次弹、预填后不重复预填）
   if (route.trade) {
-    openTradePanel({ role: route.trade.role, tab: route.trade.hasTab ? route.trade.tab : undefined })
+    openTradePanel(tradeOpenOptions(route.trade))
   }
   flushRouteSync({ replace: true, force: true })
 }

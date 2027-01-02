@@ -18,6 +18,8 @@ export type TradeRouteQuery = {
   tab: string
   /** 查询里是否带了 tab 参数（用于区分「指定了 tab」与「未指定」） */
   hasTab: boolean
+  /** 上架交接深链的 listing 原始 base64url（仅查询带 listing 参数时出现；不参与 buildRoute） */
+  listing?: string
 }
 
 export type HomeRoute = {
@@ -67,10 +69,22 @@ const parseTradeQuery = (query: string): TradeRouteQuery | null => {
   if (params.get('panel') !== 'trade') {
     return null
   }
+  const hasListing = params.has('listing')
+  const listingRaw = hasListing ? (params.get('listing') ?? '') : undefined
   const roleParam = params.get('role') ?? ''
-  const role: TradeRouteRole = isTradeRole(roleParam) ? roleParam : 'buyer'
+  // 带 listing 的上架交接深链：强制落到卖家角色（「上架商品」表单位于卖家商品页）
+  const role: TradeRouteRole = hasListing
+    ? 'seller'
+    : isTradeRole(roleParam)
+      ? roleParam
+      : 'buyer'
   const tab = params.get('tab') ?? ''
-  return { role, tab, hasTab: params.has('tab') }
+  return {
+    role,
+    tab,
+    hasTab: params.has('tab'),
+    ...(hasListing ? { listing: listingRaw } : {}),
+  }
 }
 
 /** 把交易面板查询参数编码为 `?panel=trade&role=...&tab=...`（无面板返回空串）。 */
@@ -109,9 +123,10 @@ export const parseRoute = (hash: string): Route => {
     return { kind: 'add', username, raw }
   }
 
-  if (pathPart === '/' || pathPart === '') {
+  if (pathPart === '/' || pathPart === '' || pathPart === '/trade' || pathPart === '/trade/') {
     const trade = parseTradeQuery(query)
-    // 无 hash（首次打开）或 '#/'（含可选 panel 查询）都是 home；其余未知查询也仍视作 home
+    // 无 hash（首次打开）、'#/' 与上架交接深链 '#/trade?panel=trade...'（含可选 panel 查询）都是 home；
+    // 其余未知查询也仍视作 home
     return { kind: 'home', trade }
   }
 
