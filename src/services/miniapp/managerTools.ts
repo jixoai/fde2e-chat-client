@@ -1323,7 +1323,7 @@ export const createMiniAppManagerTools = (): WebMcpTool[] => [
       }
       const base = args.base
       if (!base || typeof base !== 'object' || Array.isArray(base)) {
-        return { error: 'E_VALIDATION', message: '需要 base: {kind:"kubai"|"path"|"svg", ...}' }
+        return { error: 'E_VALIDATION', message: '需要 base: {kind:"kubai"|"kubai-layers"|"path"|"svg", ...}' }
       }
       const baseRec = base as Record<string, unknown>
       const kind = baseRec.kind

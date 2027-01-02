@@ -1256,6 +1256,22 @@ try {
     const paletteOnlyHash = await evaluate(`document.querySelector('[data-testid="icon-designer-preview"]').getAttribute('data-preview-hash') || ''`)
     assert.equal(paletteOnlyLayers, openedLayers, `只改配色后层数不变（${openedLayers} → ${paletteOnlyLayers}，主体未丢）`)
     assert.notEqual(paletteOnlyHash, openedHash, '只改配色后预览更新')
+
+    // 改 viewBox 必须生效（等同改主体：按当前 path 重建单 glyph，与 pathD 编辑语义一致）
+    await evaluate(`(() => {
+      const input = document.querySelector('[data-testid="icon-designer-path-viewbox"]');
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+      setter.call(input, '0 0 32 32');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`)
+    await sleep(500)
+    const viewBoxState = await evaluate(`(() => ({
+      hash: document.querySelector('[data-testid="icon-designer-preview"]').getAttribute('data-preview-hash') || '',
+      layers: Number(document.querySelector('[data-testid="icon-designer-preview"]').getAttribute('data-preview-layers') || '0'),
+    }))()`)
+    assert.notEqual(viewBoxState.hash, paletteOnlyHash, '改 viewBox 后预览更新（不能静默忽略）')
+    assert.equal(viewBoxState.layers, 2, `改 viewBox 后按新主体重建（背景 + 单 glyph = 2 层，实测 ${viewBoxState.layers}）`)
+
     // 等待预览渲染完成（data-preview-hash 非空 + canvas 像素非空）
     let previewPixels = null
     for (let i = 0; i < 60; i += 1) {

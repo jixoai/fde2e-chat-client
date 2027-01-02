@@ -1,9 +1,10 @@
 /**
  * 内置 6 个预设小程序的图标（由液态玻璃图标生成器设计）。
  *
- * 主体分层来自 kubai duotone（`kubai-icons@0.38.0` MIT，每图标 2..4 个语义层）：
- * 底层（back）= 半透明玻璃板（高 blur/refraction/translucency，透出 Paper mesh 背景），
- * 前景层 = 玻璃描边/点（crisp specular）；背景 = @paper-design/shaders mesh 渐变（确定性静态帧）。
+ * 主体分层来自 kubai duotone（`kubai-icons@0.38.0` MIT，每图标 2..7 个语义层）：
+ * kubai 的淡色 tone 层（`back:true`，不保证是第 0 层）= 半透明玻璃板
+ * （高 blur/refraction/translucency，透出 Paper mesh 背景），其余层 = 玻璃描边/点（crisp specular）；
+ * 背景 = @paper-design/shaders mesh 渐变（7 色多色相，确定性静态帧）。
  * 注意：kubai 仅是参考素材库；AI 生成图标应优先自己写 SVG path/分层结构。
  * 视觉验证见 `scripts/icongen-preview.mjs`（输出 /private/tmp/icon-gen-preview/）。
  * `png` 由首次渲染（AppIcon / 导入）异步生成并写库缓存。

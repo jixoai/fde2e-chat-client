@@ -198,9 +198,10 @@ const getDuotoneCatalog = (): Promise<CatalogList | null> => {
 }
 
 /**
- * 按需加载 kubai duotone 分层素材（name → 2..7 个语义层，back 为淡色 tone 标记）。这是 AI 的参考素材：
- * 典型 layer0 = 底形（back=true，适合做半透明玻璃板），layer1+ = 前景细节（玻璃描边/点）。
- * 非法名字/未知图标/索引加载失败安全返回 null，不缓存 null（可重试）。
+ * 按需加载 kubai duotone 分层素材（name → 2..7 个语义层，back 为淡色 tone 标记）。
+ * 这是 AI 的参考素材：淡色 tone 层（back=true，不保证是第 0 层）适合做半透明玻璃板，
+ * 其余层是前景细节（玻璃描边/点）。未知图标名会缓存 null（避免反复查目录）；
+ * 索引 chunk 加载失败不缓存，下次调用可重试。
  */
 export const loadKubaiLayers = async (
   name: string
