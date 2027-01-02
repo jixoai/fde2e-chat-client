@@ -8,16 +8,21 @@
  *    - 默认系统提示词为 `该助手为 FDE2E Chat。`（真实 runHostChat 请求体 system 首段），不含 DeepSeek/深度求索；
  *    - i18n zh/en key 同步、DeepSeek 文案清零、DeepSeek 时代死键已删除、新增账号入口 key 存在；
  *    - 源码静态断言：SettingsDialog Hive 模式渲染 AccountEntry 否则 ApiKeyField、移动端 ApiKeyConfirm 仅本地回退、
- *      ensureApiKey Hive 模式 openHiveLogin；backup.ts fde2e_chat_；store.ts 提示词；package.json/README 标题。
+ *      ensureApiKey Hive 模式 openHiveLogin；backup.ts fde2e_chat_；store.ts 提示词；package.json/README 标题；
+ *      `.importProgress` 用 label-secondary（AA）；非 Hive 保留本地 Key 表单。
+ *    - N2 回归（P1-B1）：Hive 构建即使 localStorage 残留 `chat-demo:api-key` 也不进 /v1/models、
+ *      Hive 401 后不回退本地 Key（config.ts HIVE_ENABLED 门），遗留 key 不被隐式删除；
+ *      ensureApiKey Hive→登录弹窗、非 Hive→设置数据管理。
  * 2) Chrome 段（真实构建 + 本地 mock Hive API + CDP）：
  *    - Hive 模式（HIVE_API_ORIGIN=ORIGIN）：设置→数据管理无 password 输入框/无「输入 API Key」文案，
  *      有 settings-account-entry（已登录=显示名+积分/我的账号），点击打开账号弹窗；导出下载文件名 fde2e_chat_*.zip
  *      且字节以 PK 开头并含 manifest.json；以旧名 `deepseek_data-2026-12-31.zip` 经导入确认成功（已导入 1 个对话）；
  *      非 ZIP 导入失败文案不含 DeepSeek；移动端 390×844 截图与视口内断言；
- *    - 未登录 Hive：数据管理入口显示「前往 FDE2E 登录」，点击打开 Hive 登录弹窗；
+ *    - 未登录 Hive（含残留旧本地 Key）：仍走 Hive 登录门，数据管理入口显示「前往 FDE2E 登录」，点击打开 Hive 登录弹窗；
+ *    - 375×667 / 768×1024 / 1440 暗色：设置数据管理可用，`.description` 与 label-secondary 令牌对比度 ≥4.5:1；
  *    - 非 Hive 构建（HIVE_API_ORIGIN=''）：数据管理保留本地 API Key 表单（输入并校验保存成功、localStorage 写入），
- *      无账号入口行；无 Hive 登录门，直接显示输入框。
- * 3) 反向突变自证（默认跑；SETTINGS_ARCH_PROBE_NO_MUTATION=1 跳过）：name / prompt / apikey 三个突变都必须使探针失败。
+ *      无账号入口行；不渲染 Hive 登录门，对话框外聊天输入框可见且可输入。
+ * 3) 反向突变自证（默认跑；SETTINGS_ARCH_PROBE_NO_MUTATION=1 跳过）：name / prompt / apikey / contrast 四个突变都必须使探针失败。
  */
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -57,6 +62,12 @@ const MUTATIONS = {
     file: 'src/services/chat/store.ts',
     from: "export const DEFAULT_SYSTEM_PROMPT = '该助手为 FDE2E Chat。'",
     to: "export const DEFAULT_SYSTEM_PROMPT = '该助手为 DeepSeek，由深度求索公司创造。'",
+  },
+  // P2：导入进度文字回到低对比度 label-tertiary
+  contrast: {
+    file: 'src/components/settings/Settings.module.css',
+    from: '  color: var(--dsw-alias-label-secondary);\n  font-size: 11px;',
+    to: '  color: var(--dsw-alias-label-tertiary);\n  font-size: 11px;',
   },
 }
 if (mutateName) {
@@ -147,6 +158,13 @@ const staticStore = readSrc('src/services/chat/store.ts')
   assert.ok(staticState.includes('if (HIVE_ENABLED) {') && staticState.includes('openHiveLogin()'), 'ensureApiKey Hive 模式打开登录弹窗')
   assert.ok(staticStore.includes("export const DEFAULT_SYSTEM_PROMPT = '该助手为 FDE2E Chat。'"), '默认提示词为 FDE2E Chat')
   assert.ok(!/DeepSeek|深度求索/.test(staticStore), 'store.ts 不含 DeepSeek/深度求索 文案')
+  const staticSettingsCss = readSrc('src/components/settings/Settings.module.css')
+  const importProgressRule = staticSettingsCss.match(/\.importProgress\s*\{[^}]*\}/s)?.[0] ?? ''
+  assert.ok(
+    importProgressRule.includes('var(--dsw-alias-label-secondary)'),
+    '导入进度文字用 label-secondary（AA ≥4.5:1）'
+  )
+  assert.ok(!importProgressRule.includes('label-tertiary'), '导入进度文字不再用 label-tertiary')
   const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
   assert.equal(pkg.name, 'fde2e-chat-client', 'package.json name')
   assert.ok(!/DeepSeek/.test(pkg.description), 'package.json description 不含 DeepSeek')
@@ -843,8 +861,11 @@ try {
   assert.equal(hiveData.hasImportDesc, true, '导入说明为 FDE2E Chat 口径')
   assert.equal(hiveData.hasDeepSeek, false, '数据管理不含 DeepSeek 文案')
   assert.equal(hiveData.dialogInViewport, true, '设置弹窗在视口内')
-  if (!hiveData.lastCellReachable) console.log('DBG scroll', JSON.stringify(hiveData.debugScroll));
-  assert.equal(hiveData.lastCellReachable, true, '设置数据管理最后一项滚到底后在弹窗内可达')
+  assert.equal(
+    hiveData.lastCellReachable,
+    true,
+    `设置数据管理最后一项滚到底后在弹窗内可达（实际 ${JSON.stringify(hiveData.debugScroll)}）`
+  )
   await screenshot('01-hive-data-desktop')
 
   // 点击账号入口 → 设置关闭 + 账号弹窗打开（Alice / 剩余积分）
@@ -963,10 +984,29 @@ try {
       }
       const l1 = lum(fg), l2 = lum(bg);
       const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
-      return { color: cs.color, bg: bg.join(','), ratio: Math.round(ratio * 100) / 100 };
+      // 导入进度文字用 label-secondary（.importProgress），按同一背景实测令牌对比度
+      const token = document.createElement('span');
+      token.style.color = 'var(--dsw-alias-label-secondary)';
+      token.style.position = 'absolute';
+      document.body.appendChild(token);
+      const tokenColor = getComputedStyle(token).color;
+      token.remove();
+      const tl = lum(parse(tokenColor));
+      const tokenRatio = (Math.max(tl, l2) + 0.05) / (Math.min(tl, l2) + 0.05);
+      return {
+        color: cs.color,
+        bg: bg.join(','),
+        ratio: Math.round(ratio * 100) / 100,
+        tokenColor,
+        tokenRatio: Math.round(tokenRatio * 100) / 100,
+      };
     })()`)
     assert.ok(c, `${label}: 应能读取 description 样式`)
     assert.ok(c.ratio >= 4.5, `${label}: 描述文字对比度应 ≥4.5:1（实际 ${c.ratio}，fg=${c.color} bg=${c.bg}）`)
+    assert.ok(
+      c.tokenRatio >= 4.5,
+      `${label}: label-secondary（导入进度文字）对比度应 ≥4.5:1（实际 ${c.tokenRatio}，fg=${c.tokenColor} bg=${c.bg}）`
+    )
   }
   for (const vp of [
     { name: '375x667', width: 375, height: 667, mobile: true, dark: false },
@@ -1056,13 +1096,22 @@ try {
     const dataTab = tabs.find((el) => (el.textContent || '').includes('数据管理'));
     const input = dialog.querySelector('input[type="password"]');
     const text = dialog.textContent || '';
+    // 对话框外的聊天输入框：必须真实可见且未禁用（不是登录门挡住/被禁用的壳）
+    const composer = [...document.querySelectorAll('textarea')]
+      .filter((el) => !dialog.contains(el))
+      .find((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && !el.disabled;
+      });
     return {
       dataSelected: dataTab?.getAttribute('aria-selected') === 'true',
       hasAccountEntry: Boolean(dialog.querySelector('[data-testid="settings-account-entry"]')),
       placeholder: input?.getAttribute('placeholder') || '',
       hasApiKeyStart: text.includes('输入 API Key 开始使用'),
       hasHiveLogin: text.includes('前往 FDE2E') || text.includes('FDE2E 账号'),
-      hasTextarea: Boolean(document.querySelector('textarea')),
+      composerVisible: Boolean(composer),
+      composerPlaceholder: composer?.getAttribute('placeholder') || '',
+      hasLoginGate: document.body.innerText.includes('登录 FDE2E 账号开始对话'),
     };
   })()`)
   assert.equal(nohiveData.dataSelected, true, '非 Hive 无配置自动打开数据管理')
@@ -1070,7 +1119,13 @@ try {
   assert.equal(nohiveData.hasApiKeyStart, true, '非 Hive 显示「输入 API Key 开始使用」')
   assert.equal(nohiveData.placeholder, '请输入 API Key', '非 Hive 显示本地 API Key 输入框')
   assert.equal(nohiveData.hasHiveLogin, false, '非 Hive 不显示 Hive 登录引导')
-  assert.equal(nohiveData.hasTextarea, true, '非 Hive 无登录门：直接显示输入框')
+  assert.equal(nohiveData.hasLoginGate, false, '非 Hive 不渲染 Hive 登录门')
+  assert.equal(nohiveData.composerVisible, true, '非 Hive 对话框外聊天输入框可见且未禁用')
+  assert.equal(
+    nohiveData.composerPlaceholder,
+    '请输入消息',
+    `非 Hive 聊天输入框为真实输入框（placeholder=${JSON.stringify(nohiveData.composerPlaceholder)}）`
+  )
   await screenshot('08-nohive-data')
   // 输入本地 Key 并校验保存（mock /v1/models 200）
   await evaluate(`(() => {
