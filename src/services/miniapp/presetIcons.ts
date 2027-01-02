@@ -10,6 +10,7 @@
  */
 import type { MiniAppIcon, IconLayer } from './iconGen/types.js'
 import { KUBI_PRESET_LAYERS } from './iconGen/kubaiPresetLayers.js'
+import { GLASS_BACK, GLASS_FRONT } from './iconGen/glassPresets.js'
 
 const KUBI_VIEWBOX = '0 0 16 16'
 type KubaiLayer = { id: string; mode: 'fill' | 'stroke'; strokeWidth?: number; back?: boolean; d: string }
@@ -27,14 +28,12 @@ const makeGlassLayer = (name: string, layer: KubaiLayer): IconLayer => {
   if (stroke) {
     base.stroke = '#FFFFFF'
     base.strokeWidth = layer.strokeWidth ?? 1.25
-    base.opacity = back ? 0.55 : 0.96
+    base.opacity = back ? 0.7 : 0.96
   } else {
     base.fill = '#FFFFFF'
-    base.opacity = back ? 0.42 : 0.97
+    base.opacity = back ? 0.62 : 0.97
   }
-  base.glass = back
-    ? { specular: 1, shadow: 0.46, translucency: 0.72, blur: 0.42, refraction: 0.55 }
-    : { specular: 1, shadow: 0.28, translucency: 0.12, blur: 0.1, refraction: 0.22 }
+  base.glass = back ? GLASS_BACK : GLASS_FRONT
   return base
 }
 

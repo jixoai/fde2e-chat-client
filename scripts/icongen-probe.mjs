@@ -262,8 +262,10 @@ const mod2 = mod
       assert.ok(layer.glass.specular >= 0.9, `${preset.id}/${layer.id} glass.specular 拉满（${layer.glass.specular}）`)
       assert.ok(layer.opacity !== undefined && layer.opacity <= 0.98, `${preset.id}/${layer.id} opacity 参与半透明（${layer.opacity}）`)
     }
-    // 底层（back，底板层）必须高半透明/高折射/高模糊（透出 mesh 背景），前景层 crisp
-    const backLayer = pathLayers.find((layer) => (layer.opacity ?? 1) <= 0.6) ?? pathLayers[0]
+    // 底层（back，底板层）必须高半透明/高折射/高模糊（透出 mesh 背景），前景层 crisp。
+    // 识别按玻璃参数（translucency≥0.4），不再依赖 opacity 阈值（配方调整会让阈值判据失效）。
+    const backLayer = pathLayers.find((layer) => (layer.glass.translucency ?? 0) >= 0.4)
+    assert.ok(backLayer, `${preset.id} 存在高透底板层（translucency ≥ 0.4）`)
     assert.ok((backLayer.glass.translucency ?? 0) >= 0.45, `${preset.id} 底板层 glass.translucency 生效（${backLayer.glass.translucency}）`)
     assert.ok((backLayer.glass.refraction ?? 0) >= 0.3, `${preset.id} 底板层 glass.refraction 生效（${backLayer.glass.refraction}）`)
     assert.ok((backLayer.glass.blur ?? 0) >= 0.25, `${preset.id} 底板层 glass.blur 生效（${backLayer.glass.blur}）`)
@@ -646,8 +648,8 @@ const mod2 = mod
   assert.ok(genLayersJson.icon.layers.length >= 3, `kubai-layers 写入 ≥3 层（${genLayersJson.icon.layers.length}）`)
   const afterLayers = await storage.getMiniApp(appId)
   assert.ok(afterLayers.icon.layers.length >= 3, 'duotone 分层入库')
-  const backL = afterLayers.icon.layers.find((l) => l.opacity !== undefined && l.opacity <= 0.6)
-  assert.ok(backL && backL.glass && (backL.glass.translucency ?? 0) >= 0.45, '底层为高半透明玻璃板')
+  const backL = afterLayers.icon.layers.find((l) => l.glass && (l.glass.translucency ?? 0) >= 0.4)
+  assert.ok(backL && (backL.opacity ?? 1) < 0.75, '底层为高半透明玻璃板（translucency ≥ 0.4 且 opacity < 0.75）')
   assert.equal(genLayersJson.icon.layers.length, afterLayers.icon.layers.length, '摘要层数一致')
 
   // generate_icon：合法 path + palette 成功

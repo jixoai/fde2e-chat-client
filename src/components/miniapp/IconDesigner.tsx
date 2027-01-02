@@ -26,7 +26,8 @@ import {
   type KubaiIconMeta,
   type KubaiLayerSpec,
 } from '../../services/miniapp/iconGen/kubai.js'
-import type { IconGlass, IconLayer, MiniAppIcon } from '../../services/miniapp/iconGen/types.js'
+import { GLASS_BACK, GLASS_FRONT, GLASS_SINGLE, type GlassValues } from '../../services/miniapp/iconGen/glassPresets.js'
+import type { IconLayer, MiniAppIcon } from '../../services/miniapp/iconGen/types.js'
 import { updateMiniAppIcon, type MiniAppRecord } from '../../services/miniapp/storage.js'
 import { syncInstanceRecord } from '../../services/miniapp/host.js'
 import styles from './IconDesigner.module.css'
@@ -65,13 +66,7 @@ const BG_PALETTE: [string, string][] = [
 
 const BODY_COLORS = ['#FFFFFF', '#FFF7E6', '#FEF3C7', '#ECFDF5', '#F0F9FF', '#1E293B', '#F472B6', '#FBBF24']
 
-const GLASS_DEFAULTS: Required<Pick<IconGlass, 'specular' | 'shadow' | 'translucency' | 'blur' | 'refraction'>> = {
-  specular: 1,
-  shadow: 0.34,
-  translucency: 0.55,
-  blur: 0.3,
-  refraction: 0.38,
-}
+const GLASS_DEFAULTS: GlassValues = GLASS_SINGLE
 
 const bodyLayerFrom = (base: IconLayer | undefined): IconLayer | undefined => {
   if (base && (base.kind === 'path' || base.kind === 'svg')) {
@@ -251,16 +246,10 @@ export const IconDesigner = ({
           d: layer.d,
           viewBox: kubaiLayers.viewBox,
           ...(stroke ? { stroke: bodyColor, strokeWidth: layer.strokeWidth ?? 1.25 } : { fill: bodyColor }),
-          opacity: back ? 0.42 : 0.97,
+          opacity: back ? 0.62 : 0.97,
           glass: back
-            ? { specular: 1, shadow: 0.46, translucency: 0.72, blur: 0.42, refraction: 0.55 }
-            : {
-                specular: glass.specular,
-                shadow: glass.shadow,
-                translucency: 0.12,
-                blur: 0.1,
-                refraction: 0.22,
-              },
+            ? GLASS_BACK
+            : { ...GLASS_FRONT, specular: glass.specular, shadow: glass.shadow },
         })
       }
     } else if (effectiveBody) {
