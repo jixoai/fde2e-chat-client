@@ -526,6 +526,8 @@ const CreateProductForm = () => {
       }
       setSuccess(`已上架商品「${result.product?.name ?? name.trim()}」`)
       setCreatedProductId(result.product?.id ?? null)
+      // 上架已成功：交接包的预填/来源提示完成使命，避免与成功框并存造成过期提示
+      setHandoffNotice(null)
       setCopyState('idle')
       setName('')
       setDescription('')

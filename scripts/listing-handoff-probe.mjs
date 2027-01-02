@@ -403,6 +403,7 @@ const readForm = () =>
     hash: location.hash,
     error: document.querySelector('[data-testid="trade-listing-error"]')?.textContent ?? '',
     mismatch: document.querySelector('[data-testid="trade-listing-seller-mismatch"]')?.textContent ?? '',
+    prefilled: document.querySelector('[data-testid="trade-listing-prefilled"]')?.textContent ?? '',
     panel: Boolean(document.querySelector('[data-testid="trade-panel"]')),
     role: document.querySelector('[data-testid="trade-panel"]')?.getAttribute('data-role') ?? '',
     maxNameLen: document.querySelector('[data-testid="trade-product-name"]')?.getAttribute('maxlength') ?? '',
@@ -512,6 +513,7 @@ try {
   assert.equal(prefill.panel, true, '交易面板可见')
   assert.equal(prefill.error, '', '合法 listing 无错误提示')
   assert.equal(prefill.mismatch, '', '同卖家无提示')
+  assert.ok(prefill.prefilled.includes('@alice'), `同卖家显示预填来源提示：${prefill.prefilled}`)
   assert.equal(prefill.hash.includes('listing='), false, `URL 应清理 listing 参数：${prefill.hash}`)
   assert.ok(prefill.hash.includes('panel=trade'), '仍保留交易面板参数')
   assert.ok(prefill.hash.includes('tab=products'), '仍保留 tab=products')
@@ -527,6 +529,7 @@ try {
   assert.equal(reloaded.name, '加法器', '刷新后无 listing 参数：不二次预填（默认示例值）')
   assert.equal(reloaded.error, '', '刷新后无错误提示')
   assert.equal(reloaded.mismatch, '', '刷新后无卖家提示')
+  assert.equal(reloaded.prefilled, '', '刷新后无预填来源提示')
   console.log('PASS chrome: 刷新后不二次预填/不重复提示（URL 清理生效）')
 
   // ---- 2.3 非法深链：可读错误 + 表单不预填 + 不白屏 ----
@@ -577,13 +580,17 @@ try {
   await waitFor(`document.querySelector('[data-testid="trade-product-id"]')`, 6_000, 'product id shown')
   const created = await evaluate(`(() => ({
     success: document.querySelector('[data-testid="trade-product-create-success"]').textContent,
-    id: document.querySelector('[data-testid="trade-product-id"] code')?.textContent ?? '',
+    id: document.querySelector('[data-testid="trade-product-id"]')?.textContent?.trim() ?? '',
+    idRow: Boolean(document.querySelector('[data-testid="trade-product-id-row"]')),
+    stalePrefill: Boolean(document.querySelector('[data-testid="trade-listing-prefilled"]')),
     mineId: document.querySelector('[data-testid="trade-product-mine"]')?.getAttribute('data-product-id') ?? '',
     copyBtn: Boolean(document.querySelector('[data-testid="trade-product-id-copy"]')),
   }))()`)
   assert.ok(created.success.includes('已上架商品'), `成功文案: ${created.success}`)
   assert.ok(created.success.includes('体彩预测服务·验证版'), '成功文案含商品名')
   assert.ok(created.id.length > 0, '成功提示旁显示 productId')
+  assert.equal(created.idRow, true, '显示 productId 行')
+  assert.equal(created.stalePrefill, false, '上架成功后清除上架包预填提示')
   assert.equal(created.id, created.mineId, 'productId 与我的商品列表一致')
   assert.equal(created.copyBtn, true, '显示复制按钮')
   await clickTestId('trade-product-id-copy')
