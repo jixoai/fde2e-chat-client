@@ -164,8 +164,8 @@ const { presets, inject, hive, rechargeRefresh } = mod
 assert.ok(!presets.MINI_APP_PRESETS.some((item) => item.id === 'trade-market'), 'trade-market 预设应已下线')
 assert.deepEqual(
   presets.MINI_APP_PRESETS.map((item) => item.id).sort(),
-  ['dice-3d', 'doudizhu-3d', 'gomoku-3d', 'guandan-3d', 'math-3d', 'xiangqi-3d'],
-  '其余 6 个预设应精确保留'
+  ['dice-3d', 'doudizhu-3d', 'gomoku-3d', 'guandan-3d', 'math-3d', 'mbti', 'xiangqi-3d'],
+  '其余 7 个预设应精确保留'
 )
 for (const item of presets.MINI_APP_PRESETS) {
   assert.ok(!('html' in item), `${item.id} 元数据不应内联 html（按需加载）`)

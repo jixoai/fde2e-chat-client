@@ -3,7 +3,7 @@
  *   node scripts/agent-games-presets-probe.mjs
  *
  * 覆盖：
- * 1) presets.ts 编译导入：6 个预设通过 validateSingleFileHtml + injectHtmlApp，actionCount 与预设声明一致；
+ * 1) presets.ts 编译导入：7 个预设通过 validateSingleFileHtml + injectHtmlApp，actionCount 与预设声明一致；
  * 2) 静态协议检查：棋类/牌类预设的 AI 走棋路径不再调用 FDE2E_HOST.call("chat") / requestChatAction 文本 JSON；
  *    notify 调用为协议 v2（name/description/shortDescription/text/command），不再出现「思考中」用户文案；
  *    人类落子/出牌事件通知（run:false）+ 终局结果通知（kind:'result'）+ AI 回合通知；

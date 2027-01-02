@@ -1096,7 +1096,7 @@ try {
     })()`)
     assert.equal(desktopState.hasDesktop, true, '桌面容器存在')
     assert.equal(desktopState.hasPresets, true, '桌面含内置预设区')
-    assert.equal(desktopState.presetCount, 6, '预设 6 个')
+    assert.equal(desktopState.presetCount, 7, '预设 7 个')
     assert.equal(desktopState.presetsAllIcon, true, '预设项均显示图标')
     assert.equal(desktopState.search, true, '桌面含搜索框')
     assert.equal(desktopState.importBtn, true, '桌面含导入按钮')
@@ -2595,7 +2595,7 @@ try {
     await waitFor(`document.querySelector('[data-testid="miniapp-presets"]')`, 8_000, 'desktop presets after retry')
     const recovered = await evaluate(`({ error: Boolean(document.querySelector('[data-testid="miniapp-desktop-error"]')), presets: document.querySelectorAll('[data-testid^="miniapp-preset-"]').length })`)
     assert.equal(recovered.error, false, '重试后错误态消失')
-    assert.equal(recovered.presets, 6, '重试后预设区恢复（6）')
+    assert.equal(recovered.presets, 7, '重试后预设区恢复（7）')
     shotFiles.push(await screenshot('16-desktop-load-recovered'))
   }
 

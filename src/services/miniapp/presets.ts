@@ -5,7 +5,7 @@
  *   已存在则复用记录并保留原有 meta（标题/语义动作）。
  * - HTML 不再内联在 `MINI_APP_PRESETS`：`loadPresetHtml(id)` 动态 import 独立 chunk（构建后
  *   `dist/static/js/async/` 7 个预设 chunk），内存缓存；`preloadAllPresets()` 在空闲时按体积升序
- *   预取（dice → math → gomoku → doudizhu → guandan → xiangqi），不阻塞首屏。
+ *   预取（math → dice → gomoku → mbti → doudizhu → guandan → xiangqi），不阻塞首屏。
  * - 未知 id 抛 `PRESET_NOT_FOUND`；动态 import 失败抛 `PRESET_LOAD_FAILED`（code 挂在 Error 上）。
  */
 import type { MiniAppIcon } from './iconGen/types.js'

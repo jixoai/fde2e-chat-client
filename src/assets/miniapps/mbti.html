@@ -1269,7 +1269,7 @@ window.MBTI_BANK_STATS = {"scenes":{"social":{"count":28,"dims":{"EI":7,"SN":7,"
         rows.forEach(function (r) { if (r.pct > hi.pct) hi = r; });
         var lo = null;
         rows.forEach(function (r) { if (r.letter !== hi.letter && (!lo || r.pct > lo.pct)) lo = r; });
-        var text = '同一维在「' + hi.name + '」更偏 ' + hi.letter + '（' + hi.pct + '%）' + (lo ? '，在「' + lo.name + '」更偏 ' + lo.letter + '（' + lo.pct + '%）' : '') + '：你会按场合切换这一维的表现，因此标记为「切换型」。';
+        var text = '同一维在「' + hi.name + '」更偏 ' + hi.letter + '（' + hi.pct + '%）' + (lo ? '，在「' + lo.name + '」更偏 ' + lo.letter + '（' + lo.pct + '%）' : '') + '：你会按场合切换这一维的表现；任一场景的该端占比越过 50% 中位即算「切换型」。';
         out.push({
           dim: dim,
           kind: 'switch',
@@ -1340,7 +1340,7 @@ window.MBTI_BANK_STATS = {"scenes":{"social":{"count":28,"dims":{"EI":7,"SN":7,"
     }
     if (switches.length) {
       switches.forEach(function (sw) {
-        out.push('场景切换（' + sw.dim + '）：' + sw.detail + '。同一维度在不同场景里换了方向，因此标注「切换型」；这通常说明你会根据场合调整策略，而不是自相矛盾。');
+        out.push('场景切换（' + sw.dim + '）：' + sw.detail + '。同一维度在不同场景里换了方向（任一场景越过 50% 中位即算方向不同，不设最小差值），因此标注「切换型」；这通常说明你会根据场合调整策略，而不是自相矛盾。');
       });
     } else {
       out.push('四个场景之间没有出现维度方向翻转：你在哪里都更像同一个自己。');

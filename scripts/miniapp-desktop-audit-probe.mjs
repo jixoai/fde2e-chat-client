@@ -324,7 +324,7 @@ try {
   assert.equal(afterOpen.desktop, true, '打开面板默认显示桌面')
   assert.equal(afterOpen.dock, false, '默认不在运行实例视图（无 Dock）')
   assert.ok(afterOpen.headerTitle.includes('桌面') || afterOpen.headerTitle.includes('desktop'), `桌面标题可读（${afterOpen.headerTitle}）`)
-  assert.equal(afterOpen.presets, 6, '桌面展示 6 个内置预设')
+  assert.equal(afterOpen.presets, 7, '桌面展示 7 个内置预设')
   assert.equal(afterOpen.presetsIconVisible, true, '桌面图标非空可见')
   assert.equal(afterOpen.search, true, '桌面含搜索')
   assert.equal(afterOpen.importBtn, true, '桌面含导入入口')
@@ -678,8 +678,8 @@ try {
       };
     })()`)
     assert.equal(state.desktopVisible, true, `${vp.name} 桌面可见`)
-    assert.equal(state.presets, 6, `${vp.name} 6 预设`)
-    assert.ok(state.iconsVisible >= 6, `${vp.name} 桌面图标可见（${state.iconsVisible}）`)
+    assert.equal(state.presets, 7, `${vp.name} 7 预设`)
+    assert.ok(state.iconsVisible >= 7, `${vp.name} 桌面图标可见（${state.iconsVisible}）`)
     if (vp.mobile) {
       assert.equal(state.mobile, '1', `${vp.name} data-mobile=1`)
       assert.equal(state.panelRect.width, state.innerW, `${vp.name} 移动端面板全宽（${state.panelRect.width} vs ${state.innerW}）`)

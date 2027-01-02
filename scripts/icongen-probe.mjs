@@ -488,7 +488,7 @@ const mod2 = mod
   assert.equal(typeof cancel1, 'function', 'preloadAllPresets 返回 cancel 函数')
   const cancel2 = presets.preloadAllPresets()
   assert.equal(typeof cancel2, 'function', '重复调用仍返回 cancel')
-  // 共享 run：先释放一个消费者的引用（cancel1），仍持有引用的 cancel2 应让 run 完整加载 6/6（不被任一 unmount 取消）
+  // 共享 run：先释放一个消费者的引用（cancel1），仍持有引用的 cancel2 应让 run 完整加载 7/7（不被任一 unmount 取消）
   cancel1()
   await presets.waitForPreloadIdle()
   for (const id of presets.PRESET_PRELOAD_ORDER) {
@@ -505,7 +505,7 @@ const mod2 = mod
   await presets.waitForPreloadIdle()
   const afterCancel = presets.PRESET_PRELOAD_ORDER.filter((id) => presets.peekPresetHtml(id) !== undefined)
   assert.ok(afterCancel.length < presets.PRESET_PRELOAD_ORDER.length, `返回的 cancel 必须真正取消（已加载 ${afterCancel.length}/6）`)
-  // 引用计数：一个消费者 unmount 而另一个仍活跃 → 不被取消，完整加载 6/6（T4）
+  // 引用计数：一个消费者 unmount 而另一个仍活跃 → 不被取消，完整加载 7/7（T4）
   presets.__resetPresetCache()
   const cancelA = presets.preloadAllPresets()
   const cancelB = presets.preloadAllPresets()

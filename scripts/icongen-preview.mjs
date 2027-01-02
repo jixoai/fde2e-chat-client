@@ -224,7 +224,7 @@ try {
   }
   assert.ok(await evaluate(`Boolean(window.__preview)`), 'preview 入口已加载')
 
-  // 3) 6 个预设图标渲染 1024 PNG + 像素断言
+  // 3) 7 个预设图标渲染 1024 PNG + 像素断言
   const results = await evaluate(`(async () => {
     const P = window.__preview
     const out = []
@@ -295,7 +295,7 @@ try {
     return { webgl: P.isWebGl2Available(), items: out }
   })()`)
 
-  assert.equal(results.items.length, 6, '6 个预设图标')
+  assert.equal(results.items.length, 7, '7 个预设图标')
   console.log(`WebGL2 available: ${results.webgl}`)
   writeFileSync(path.join(previewDir, 'summary.json'), JSON.stringify(results, null, 2))
   for (const item of results.items) {
@@ -393,8 +393,8 @@ try {
   await sleep(1500)
   const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true })
   writeFileSync(path.join(previewDir, 'preview.png'), Buffer.from(shot.data, 'base64'))
-  console.log(`screenshots: ${previewDir}/preview.png + ${previewDir}/<id>.png ×6`)
-  console.log('OK: 6 个预置图标渲染 + 预览截图完成')
+  console.log(`screenshots: ${previewDir}/preview.png + ${previewDir}/<id>.png ×7`)
+  console.log('OK: 7 个预置图标渲染 + 预览截图完成')
 } catch (error) {
   console.error('PREVIEW FAIL:', error)
   exitCode = 1

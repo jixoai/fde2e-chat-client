@@ -11,7 +11,7 @@ application backend.
 ## Import and storage
 
 - Open a built-in preset from the "小程序" desktop (3D Xiangqi human-vs-AI, Gomoku,
-  Dou Dizhu, Guandan, dice, math exercise) or import an `.html` / `.htm` file. Presets
+  Dou Dizhu, Guandan, dice, math exercise, MBTI personality-perfume test) or import an `.html` / `.htm` file. Presets
   use the same validation/injection/storage path as imports and deduplicate by content
   hash (existing records keep their meta). Files are validated (single file, no
   relative/resource URLs, size ≤ 4 MB) and stored in IndexedDB database `fde2e-miniapp`
@@ -22,10 +22,10 @@ application backend.
   `loadPresetHtml(id)` dynamically imports it with an in-memory cache (unknown id rejects
   with `PRESET_NOT_FOUND`, load failure with `PRESET_LOAD_FAILED`); `preloadPreset(id)` /
   `preloadAllPresets()` prefetch via `requestIdleCallback` (fallback `setTimeout`) in
-  ascending actual-size order `math-3d → dice-3d → gomoku-3d → doudizhu-3d → guandan-3d →
+  ascending actual-size order `math-3d → dice-3d → gomoku-3d → mbti → doudizhu-3d → guandan-3d →
   xiangqi-3d`, one preset per idle slice (segmented, never blocking first paint), deduped,
   shared-run with reference counting (each consumer's returned cancel fn only releases its own
-  reference; the shared run keeps loading 6/6 while other consumers remain mounted, and stops
+  reference; the shared run keeps loading 7/7 while other consumers remain mounted, and stops
   when the last reference is released or `cancelPreloadAllPresets()` is called; panel/desktop
   effect cleanup calls the returned cancel) and retryable after cancel/failure. The main
   bundle does not carry the ~2.1 MB of preset HTML.
@@ -93,7 +93,7 @@ application backend.
   translucent slab material by that tone, not by z-order, and the rest render as crisp foreground);
   `loadKubaiLayers(name)` + `searchKubaiDuotoneIcons`
   expose them, `miniapp_generate_icon base:{kind:'kubai-layers',name}` renders a multi-layer glass
-  recipe (translucent back glass + crisp foreground glass), and the 6 built-in presets are now
+  recipe (translucent back glass + crisp foreground glass), and the 7 built-in presets are now
   multi-layer duotone glass composites; the IconDesigner's `kubai-layers` mode previews them.
   Glyph target ratio is 0.74 of the canvas (was 0.64 — Owner said the margins were too large);
   `validate.ts` whitelist validation — unknown fields are rejected with `E_VALIDATION` +
@@ -101,7 +101,7 @@ application backend.
   `iconSpecHash`; internal render cache is LRU 16). Glass rendering is the Liquid Composer engine
   ported verbatim (MIT, Copyright (c) 2026 Eddu, https://github.com/frontedu/liquid-composer);
   continuous-corner outline construction is shared with the same project and Vitro
-  (MIT, https://github.com/jhao941/Vitro). The 6 built-in presets ship designed icons
+  (MIT, https://github.com/jhao941/Vitro). The 7 built-in presets ship designed icons
   (`PRESET_ICONS` in `presetIcons.ts`), imported with `importMiniAppFromText(..., { icon })`
   (new records only) and written via `updateMiniAppIcon(id, icon, png)`.
 - **Desktop wallpaper**: `MiniAppDesktop` mounts a live `@paper-design/shaders` Mesh gradient

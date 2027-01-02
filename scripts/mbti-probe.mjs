@@ -99,6 +99,7 @@ function mockInitScript() {
     if (window.__mbtiMock.chatMode === 'none') return Promise.reject(new Error('MOCK_CHAT_OFFLINE'));
     if (window.__mbtiMock.chatMode === 'timeout') return new Promise(function () {});
     if (window.__mbtiMock.chatMode === 'invalid') return Promise.resolve({ text: '这不是 JSON：{oops' });
+    if (window.__mbtiMock.chatMode === 'invalidBracket') return Promise.resolve({ text: '题目如下：[{oops not json}]' });
     if (window.__mbtiMock.chatMode === 'short') {
       const pool = window.__mbtiMock.validPool.slice(0, 3);
       return Promise.resolve({ text: JSON.stringify(pool) });
@@ -490,6 +491,43 @@ const pass = (msg) => { lines.push('PASS ' + msg); console.log('PASS ' + msg); }
   await ctx.close();
 }
 
+/* ================= 3b) 近中位边界：2 个百分点越线也必须计为切换型（阈值=越过 50% 中位） ================= */
+{
+  const { ctx, page, errors } = await newPage();
+  const bank = await getBank(page);
+  await api(page, 'start_test');
+  const eiPts = [4, 4, 4, 1, 0, 0, 0]; // alone 场景 EI：I 端 13/28 ≈ 46.4%，仅比中位多 1 分
+  const seen = {};
+  const picked = {};
+  await answerAll(page, (q) => {
+    let v = 3; // 其余场景/维度一律中性：50/50，方向与 alone 一致
+    if (q.scene === 'alone' && q.dim === 'EI') {
+      const key = q.id;
+      seen.EI = (seen.EI || 0);
+      const idx = seen.EI;
+      seen.EI += 1;
+      const supported = q.reverse ? OPP[q.pole] : q.pole;
+      const pts = eiPts[idx] ?? 0; // 目标：E 端 13/28 ≈ 46%，I 端 15/28 ≈ 54%
+      v = supported === 'E' ? pts + 1 : 5 - pts;
+    }
+    picked[q.id] = v;
+    return v;
+  });
+  const res = await getResult(page);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const r = res.result;
+  dimsEqual(r.dims, goldenDims([...bank.base, ...(r.deepItems || [])], picked), 'near-median');
+  const socialEI = r.scenes.social.dims.EI;
+  const aloneEI = r.scenes.alone.dims.EI;
+  assert.equal(socialEI.leftPct, 50, 'social EI 恰在中位：' + socialEI.leftPct);
+  assert.ok(Math.abs(aloneEI.leftPct - 46) <= 1 || Math.abs(aloneEI.leftPct - 54) <= 1, 'alone EI 近中位：' + JSON.stringify(aloneEI));
+  assert.deepEqual(r.switches.map((sw) => sw.dim), ['EI'], '2 个百分点越线也计切换型：' + r.switches.map((sw) => sw.dim).join(','));
+  assert.ok(r.explanation.some((p) => p.includes('50%')), '说明文案给出切换型阈值（50% 中位）');
+  assert.deepEqual(errors, []);
+  pass('near-median switch: social EI 50/50 vs alone EI ~46/54 → exactly 1 switch (EI) + copy states 50% threshold');
+  await ctx.close();
+}
+
 /* ================= 4) 续答：答 10 题 reload → 第 11 题 ================= */
 {
   const { ctx, page, errors } = await newPage();
@@ -686,6 +724,17 @@ const pass = (msg) => { lines.push('PASS ' + msg); console.log('PASS ' + msg); }
   assert.equal(await page.locator('[data-testid="mbti-continue"]').count(), 0, 'bad answer value not resumed');
   const d2 = await page.evaluate(() => JSON.parse(sessionStorage.getItem('__mbti_mock_store__') || '{}'));
   assert.equal(d2['mbti:progress:v1:p_me'], undefined, 'bad answer progress cleaned');
+  // 2b) 仅版本不符、其余字段全部合法 → 必须拒绝续答（版本守卫不可被其它校验掩盖）
+  await page.evaluate(() => {
+    const d = JSON.parse(sessionStorage.getItem('__mbti_mock_store__') || '{}');
+    d['mbti:progress:v1:p_me'] = { version: 99, profileId: 'p_me', index: 3, answers: {} };
+    sessionStorage.setItem('__mbti_mock_store__', JSON.stringify(d));
+  });
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('[data-testid="mbti-start"]', { timeout: 5000 });
+  assert.equal(await page.locator('[data-testid="mbti-continue"]').count(), 0, 'version-only mismatch not resumed');
+  const d2b = await page.evaluate(() => JSON.parse(sessionStorage.getItem('__mbti_mock_store__') || '{}'));
+  assert.equal(d2b['mbti:progress:v1:p_me'], undefined, 'version-only mismatch progress cleaned');
   // 3) storage.get 抛错 → 回退内存存储并提示
   const { ctx: c3, page: p3, errors: e3 } = await newPage();
   await p3.evaluate(() => {
@@ -780,6 +829,18 @@ async function runToDeepPrep(mode) {
   await ctx.close();
 }
 {
+  // 8.2b 含方括号的坏 JSON（走到 JSON.parse catch 分支）→ 必须本地回退，不得返回任何"合法池"
+  const { ctx, page, errors } = await runToDeepPrep('invalidBracket');
+  await page.waitForSelector('[data-testid="mbti-question"]', { timeout: 6000 });
+  const pr = await getProgress(page);
+  assert.equal(pr.deep.source, 'local', 'bracket-bad JSON → local fallback');
+  assert.equal(pr.deep.count, 10);
+  assert.equal(pr.deep.items.filter((it) => it.source === 'ai').length, 0, 'catch 分支不得产出 AI 题');
+  assert.deepEqual(errors, []);
+  pass('AI bracket-bad JSON: parse catch → local fallback 10, zero AI items');
+  await ctx.close();
+}
+{
   // 8.3 超时 8s → 本地回退
   const { ctx, page, errors } = await runToDeepPrep('timeout');
   const t0 = Date.now();
@@ -813,6 +874,7 @@ async function runToDeepPrep(mode) {
   // 非法项过滤
   for (const it of pr.deep.items) {
     assert.ok(!/MBTI/i.test(it.text), 'filtered MBTI text');
+    assert.ok(!it.text.includes('这条无效'), `非法池条目不得混入：${it.text}`);
     assert.ok(DIM_ENDS[it.dim].includes(it.pole), 'valid dim/pole');
     assert.equal(typeof it.reverse, 'boolean');
     assert.ok(it.text.length >= 10 && it.text.length <= 48);
