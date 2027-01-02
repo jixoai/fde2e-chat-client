@@ -73,7 +73,7 @@ const hashString = (text: string): string => {
 export const iconSpecHash = (icon: MiniAppIcon | { layers?: unknown }): string =>
   hashString(JSON.stringify(canonical(icon)))
 
-/** 默认图标调色板（与 AppIcon 占位一致）：首字按名称哈希选色；mesh = Paper Shaders 渐变 5 色 */
+/** 默认图标调色板（与 AppIcon 占位一致）：首字按名称哈希选色；mesh = Paper Shaders 渐变 7 色（多色相） */
 export const DEFAULT_ICON_PALETTE: { from: string; to: string; mesh: string[] }[] = [
   { from: '#6366F1', to: '#A855F7', mesh: ['#6366F1', '#A855F7', '#C4B5FD', '#4C1D95', '#4338CA', '#EC4899', '#22D3EE'] },
   { from: '#0EA5E9', to: '#22D3EE', mesh: ['#0EA5E9', '#22D3EE', '#BAE6FD', '#1E3A8A', '#0369A1', '#2DD4BF', '#818CF8'] },

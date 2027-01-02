@@ -5,7 +5,7 @@
  * 读取 `kubai-icons@0.38.0`（kubai-icons-react 的子依赖，MIT）的：
  *   1) line 图标目录与 2px 档 `<path d>`（单色线稿；AI 的参考素材之一）→
  *      `iconGen/kubaiCatalog.json` + `iconGen/kubaiPaths.json`
- *   2) duotone 分层图标（每个图标 2..4 个语义层，天生适合做液态玻璃分层改造）→
+ *   2) duotone 分层图标（每个图标 2..7 个语义层，back 为淡色 tone，天生适合做液态玻璃分层改造）→
  *      `iconGen/kubaiLayers.json`（name → [{ d, mode: 'fill'|'stroke', strokeWidth? }] 按层序）
  *   3) duotone 目录 → `iconGen/kubaiDuotoneCatalog.json`（name/category/tags）
  *

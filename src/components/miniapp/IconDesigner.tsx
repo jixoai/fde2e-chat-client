@@ -570,7 +570,11 @@ export const IconDesigner = ({
                     className={styles.input}
                     value={pathViewBox}
                     data-testid="icon-designer-path-viewbox"
-                    onChange={(event) => setPathViewBox(event.target.value)}
+                    onChange={(event) => {
+                    // viewBox 也属于主体：改了必须生效（否则 preserveOriginalLayers 分支会静默忽略）
+                    markBodyDirty()
+                    setPathViewBox(event.target.value)
+                  }}
                   />
                 </label>
               </>
