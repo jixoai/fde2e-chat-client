@@ -441,7 +441,7 @@ const CreateProductForm = () => {
   const [createdProductId, setCreatedProductId] = useState<string | null>(null)
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   /** 上架交接提示：非法 listing 错误 / 卖家不一致提示（一次性消费后保留到用户操作） */
-  const [handoffNotice, setHandoffNotice] = useState<{ kind: 'error' | 'warn'; text: string } | null>(null)
+  const [handoffNotice, setHandoffNotice] = useState<{ kind: 'error' | 'warn' | 'ok'; text: string } | null>(null)
   const consumedHandoffRef = useRef<unknown>(null)
 
   // 上架交接深链（listing 参数）：预填表单（名称/描述/价格）或显示可读错误；消费后清空一次性状态
@@ -457,7 +457,11 @@ const CreateProductForm = () => {
       setPrice(String(listing.priceCents))
       setError(null)
       const mismatch = listingSellerMismatch(listing, accountUsername)
-      setHandoffNotice(mismatch ? { kind: 'warn', text: mismatch } : null)
+      setHandoffNotice(
+        mismatch
+          ? { kind: 'warn', text: mismatch }
+          : { kind: 'ok', text: `已按 @${listing.seller} 的上架包预填，确认后点「上架商品」` }
+      )
     } else {
       // 非法/损坏 listing：不预填、给出可读错误，表单清空（不保留默认示例值）
       setName('')
@@ -546,7 +550,9 @@ const CreateProductForm = () => {
           data-testid={
             handoffNotice.kind === 'error'
               ? 'trade-listing-error'
-              : 'trade-listing-seller-mismatch'
+              : handoffNotice.kind === 'warn'
+                ? 'trade-listing-seller-mismatch'
+                : 'trade-listing-prefilled'
           }
         >
           <p className={handoffNotice.kind === 'error' ? styles.error : styles.notice}>
@@ -622,9 +628,9 @@ const CreateProductForm = () => {
         <div className={styles.successBox} role="status" data-testid="trade-product-create-success">
           <span>{success}</span>
           {createdProductId ? (
-            <span className={styles.successIdRow} data-testid="trade-product-id">
+            <span className={styles.successIdRow} data-testid="trade-product-id-row">
               <span className={styles.successIdLabel}>商品 ID：</span>
-              <code className={styles.successIdValue}>{createdProductId}</code>
+              <code className={styles.successIdValue} data-testid="trade-product-id">{createdProductId}</code>
               <Button
                 size="s"
                 variant="outlined"
