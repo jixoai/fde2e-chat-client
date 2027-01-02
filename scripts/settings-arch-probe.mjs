@@ -11,8 +11,7 @@
  *      ensureApiKey Hive 模式 openHiveLogin；backup.ts fde2e_chat_；store.ts 提示词；package.json/README 标题；
  *      `.importProgress` 用 label-secondary（AA）；非 Hive 保留本地 Key 表单。
  *    - N2 回归（P1-B1）：Hive 构建即使 localStorage 残留 `chat-demo:api-key` 也不进 /v1/models、
- *      Hive 401 后不回退本地 Key（config.ts HIVE_ENABLED 门），遗留 key 不被隐式删除；
- *      ensureApiKey Hive→登录弹窗、非 Hive→设置数据管理。
+ *      Hive 401 后不回退本地 Key（config.ts HIVE_ENABLED 门），遗留 key 不被隐式删除。
  * 2) Chrome 段（真实构建 + 本地 mock Hive API + CDP）：
  *    - Hive 模式（HIVE_API_ORIGIN=ORIGIN）：设置→数据管理无 password 输入框/无「输入 API Key」文案，
  *      有 settings-account-entry（已登录=显示名+积分/我的账号），点击打开账号弹窗；导出下载文件名 fde2e_chat_*.zip
@@ -21,7 +20,7 @@
  *    - 未登录 Hive（含残留旧本地 Key）：仍走 Hive 登录门，数据管理入口显示「前往 FDE2E 登录」，点击打开 Hive 登录弹窗；
  *    - 375×667 / 768×1024 / 1440 暗色：设置数据管理可用，`.description` 与 label-secondary 令牌对比度 ≥4.5:1；
  *    - 非 Hive 构建（HIVE_API_ORIGIN=''）：数据管理保留本地 API Key 表单（输入并校验保存成功、localStorage 写入），
- *      无账号入口行；不渲染 Hive 登录门，对话框外聊天输入框可见且可输入。
+ *      无账号入口行；不渲染 Hive 登录门，对话框外聊天输入框可见且可输入；`ensureApiKey` 非 Hive 时自动打开设置数据管理。
  * 3) 反向突变自证（默认跑；SETTINGS_ARCH_PROBE_NO_MUTATION=1 跳过）：name / prompt / apikey / contrast 四个突变都必须使探针失败。
  */
 import assert from 'node:assert/strict'
@@ -1096,13 +1095,20 @@ try {
     const dataTab = tabs.find((el) => (el.textContent || '').includes('数据管理'));
     const input = dialog.querySelector('input[type="password"]');
     const text = dialog.textContent || '';
-    // 对话框外的聊天输入框：必须真实可见且未禁用（不是登录门挡住/被禁用的壳）
+    // 对话框外的聊天输入框：必须真实可见且未禁用（不是登录门挡住/被禁用的壳）。
+    // 逐级检查 computed display/visibility/opacity，visibility:hidden 与 opacity:0
+    // 的祖先都会让 getBoundingClientRect 仍然非零，必须单独排除。
+    const shown = (el) => {
+      for (let node = el; node; node = node.parentElement) {
+        const cs = getComputedStyle(node);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
+      }
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
     const composer = [...document.querySelectorAll('textarea')]
       .filter((el) => !dialog.contains(el))
-      .find((el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && !el.disabled;
-      });
+      .find((el) => !el.disabled && shown(el));
     return {
       dataSelected: dataTab?.getAttribute('aria-selected') === 'true',
       hasAccountEntry: Boolean(dialog.querySelector('[data-testid="settings-account-entry"]')),
