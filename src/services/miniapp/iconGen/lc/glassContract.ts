@@ -86,6 +86,6 @@ export interface LiquidGlassParams {
 
 export interface GlassRenderer {
   readonly canvas: HTMLCanvasElement;
-  render(layer: TexImageSource, lighting: TexImageSource, bg: TexImageSource, params: LiquidGlassParams, bgKey?: string, shadow?: TexImageSource): void;
+  render(layer: TexImageSource, lighting: TexImageSource, bg: TexImageSource, params: LiquidGlassParams, bgKey?: string, shadow?: TexImageSource, mask?: TexImageSource): void;
   dispose(): void;
 }

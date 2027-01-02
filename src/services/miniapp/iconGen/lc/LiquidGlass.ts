@@ -170,6 +170,7 @@ interface Targets {
   keyedBg: WebGLTexture;            // background of the first painted layer (bgKey)
   runningBg: WebGLTexture | null;   // background of the next layers
   layerTex: WebGLTexture;
+  maskTex: WebGLTexture;            // 轮廓蒙版（SDF 播种/模糊用）；扩展：可与本体 alpha 分离
   lightingTex: WebGLTexture | null; // fallback seeds and edge normals, null with the field
   shadowTex: WebGLTexture;
   sdfTex: [WebGLTexture, WebGLTexture];
@@ -189,6 +190,8 @@ export class LiquidGlassRenderer implements GlassRenderer {
   private posBuf: WebGLBuffer;
   private uvBuf: WebGLBuffer;
   private hdr: boolean;
+  /** 是否有浮点渲染目标（SDF_FIELD 精确距离场路径）；探针据此判断走了哪条分支 */
+  get hasHdrTargets(): boolean { return this.hdr; }
   private targets: Targets;
   readonly canvas: HTMLCanvasElement;
   private _lastBgKey: string = '';
@@ -330,6 +333,7 @@ export class LiquidGlassRenderer implements GlassRenderer {
       keyedBg: this.createBgTexture(size),
       runningBg: null,
       layerTex: makeTexture(gl, size, size),
+      maskTex: makeTexture(gl, size, size),
       lightingTex: field ? null : makeTexture(gl, size, size),
       shadowTex: makeTexture(gl, size, size),
       sdfTex,
@@ -349,7 +353,7 @@ export class LiquidGlassRenderer implements GlassRenderer {
   private releaseTargets() {
     const { gl, targets: t } = this;
     const f = t.field;
-    for (const tex of [t.texA, t.texR, t.keyedBg, t.runningBg, t.layerTex, t.lightingTex, t.shadowTex, ...t.sdfTex, f?.tex, f?.mask]) if (tex) gl.deleteTexture(tex);
+    for (const tex of [t.texA, t.texR, t.keyedBg, t.runningBg, t.layerTex, t.maskTex, t.lightingTex, t.shadowTex, ...t.sdfTex, f?.tex, f?.mask]) if (tex) gl.deleteTexture(tex);
     for (const fbo of [t.fboA, t.fboR, ...t.sdfFbo, f?.fbo, f?.maskFbo]) if (fbo) gl.deleteFramebuffer(fbo);
   }
 
@@ -375,7 +379,9 @@ export class LiquidGlassRenderer implements GlassRenderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, dst);
     setScissor(gl, n, rect, false);
     gl.bindTexture(gl.TEXTURE_2D, tmp);
-    if (Math.ceil(radius * 3) > 24) gl.generateMipmap(gl.TEXTURE_2D);
+    // 无条件生成 mip 链：纹理是 LINEAR_MIPMAP_LINEAR，链不完整时采样返回 (0,0,0,1)（黑），
+    // 参考实现只在 radius×3 > 24 时生成，小半径/部分驱动下玻璃背景会整体变黑。
+    gl.generateMipmap(gl.TEXTURE_2D);
     gl.uniform1i(u.blur_uHorizontal, 0);
     drawFullscreenQuad(gl, this.vao);
 
@@ -404,7 +410,7 @@ export class LiquidGlassRenderer implements GlassRenderer {
       gl.disable(gl.SCISSOR_TEST);
       gl.bindFramebuffer(gl.FRAMEBUFFER, f.maskFbo);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      this.blur(t.layerTex, f.maskFbo, Math.min(SDF_SMOOTHING * t.size, SDF_SMOOTHING_MAX) * n / t.size, rect, n, f.tex, f.fbo);
+      this.blur(t.maskTex, f.maskFbo, Math.min(SDF_SMOOTHING * t.size, SDF_SMOOTHING_MAX) * n / t.size, rect, n, f.tex, f.fbo);
     }
 
     gl.disable(gl.SCISSOR_TEST);
@@ -461,7 +467,7 @@ export class LiquidGlassRenderer implements GlassRenderer {
     });
   }
 
-  render(layerSource: TexImageSource, lightingSource: TexImageSource, bgSource: TexImageSource, params: LiquidGlassParams, bgKey = '', shadow?: TexImageSource) {
+  render(layerSource: TexImageSource, lightingSource: TexImageSource, bgSource: TexImageSource, params: LiquidGlassParams, bgKey = '', shadow?: TexImageSource, maskSource?: TexImageSource) {
     const { gl, targets: t } = this;
     const sz = t.size;
     const refract = params.refractionStrengthPx !== 0;
@@ -469,10 +475,11 @@ export class LiquidGlassRenderer implements GlassRenderer {
     gl.disable(gl.SCISSOR_TEST);
     gl.clearColor(0, 0, 0, 0);
 
-    const bgMips = blurred && !refract;
-    const bg = this.uploadBackground(bgSource, bgMips, bgKey && `${bgKey}:${bgMips}`);
+    // 背景始终生成 mip：pass 1 用隐式 LOD 采样它，mip 链不完整会被采样成黑色
+    const bg = this.uploadBackground(bgSource, true, bgKey && `${bgKey}:mips`);
 
     uploadSourceTexture(gl, t.layerTex, layerSource, false);
+    uploadSourceTexture(gl, t.maskTex, maskSource ?? layerSource, false);
     if (t.lightingTex) uploadSourceTexture(gl, t.lightingTex, lightingSource, false);
     if (shadow) uploadSourceTexture(gl, t.shadowTex, shadow, false);
 
@@ -510,7 +517,7 @@ export class LiquidGlassRenderer implements GlassRenderer {
       gl.disable(gl.SCISSOR_TEST);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, t.texR);
-      if (Math.ceil(params.blurRadiusPx * n / sz * 3) > 24) gl.generateMipmap(gl.TEXTURE_2D);
+      gl.generateMipmap(gl.TEXTURE_2D);
       this.blur(t.texR, t.fboR, params.blurRadiusPx * n / sz, rect);
       gl.useProgram(this.glassProg);
     }

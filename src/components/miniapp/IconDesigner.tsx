@@ -246,7 +246,7 @@ export const IconDesigner = ({
           d: layer.d,
           viewBox: kubaiLayers.viewBox,
           ...(stroke ? { stroke: bodyColor, strokeWidth: layer.strokeWidth ?? 1.25 } : { fill: bodyColor }),
-          opacity: back ? 0.62 : 0.97,
+          opacity: 1,
           glass: back
             ? GLASS_BACK
             : { ...GLASS_FRONT, specular: glass.specular, shadow: glass.shadow },
